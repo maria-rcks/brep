@@ -7,9 +7,23 @@ pub fn main() -> u8 {
         let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
         match move plan {
             .Some(p) => p.run(args),
-            .None => textlib.become_original("find", args),
+            .None => without_us(args),
         }
     }
+}
+
+/// Whether a word ends the starting points. `)` and `,` are names there, and so is a lone `-`.
+pub fn begins_expression(a: [u8]) -> bool { (a.len > 1 && a[0] == '-') || std.bytes.eq(a, b"(") || std.bytes.eq(a, b"!") }
+
+/// Hands the call to the original. Without one, says what is wrong with it, or that we can't answer it.
+priv fn without_us(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
+    textlib.try_original("find", args)
+    let utf8: bool = match textlib.read_locale() { .Some(l) => l.utf8, .None => true }
+    let f: Fault = find_fault(args, utf8)
+    if f.text.len() > 0 { std.os.write_stderr(f.text); return 1 }
+    textlib.say_missing("find")
+    // To a script 127 means that the call may be right.
+    if f.unsure { 1 } else { 127 }
 }
 
 priv struct Plan { roots: Vec<std.bytes.Bytes>, expression: Expression, utf8: bool }
@@ -25,12 +39,14 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     while i < args.len() {
         let a: [u8] = args[i].view_of()
         if a.len == 0 { fail Defer {} }
-        if a[0] == '-' || a[0] == '(' || a[0] == ')' || a[0] == '!' || a[0] == ',' { break }
+        if begins_expression(a) { break }
         roots.push(args[i].clone())
         i += 1
     }
     let expression: Expression = read_expression(args, i, roots, utf8)?
     for c in expression.commands { if c.in_folder && !is_safe_path() { fail Defer {} } }
+    expression.english = locale.english
+    expression.serial = expression.is_serial()
     expression.shown = textlib.Sys.is_terminal(1) != 0
     if roots.len() == 0 { roots.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
     Plan { roots, expression, utf8 }
@@ -46,12 +62,14 @@ priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.
         e.home = textlib.open_path(b".", 0x90000) catch { std.os.Errno { .. } => -1 }
     }
     if e.shown { o.show_at_once() }
+    o.stops = e.changes()
     if e.warnings.len() > 0 { o.message(e.warnings, false) }
     for i in 0..p.roots.len() {
         e = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
     }
     let waiting: Pending = std.mem.replace(mut e.pending, Pending.new())
     e.complete_all(mut waiting, false, p.utf8, mut o)
+    waiting.give_back()
     finish(mut o)
     0
 }

@@ -92,3 +92,14 @@ int core_put_back(int memory, int onto, const char *data, long size, int at_end)
   if (memory != onto) close(memory);
   return done;
 }
+
+/* Whether standard output is a pipe that nobody reads any more. If that would end a program that writes,
+   it ends this one. */
+struct ask { int fd; short events, revents; };
+extern int poll(struct ask *, ul, int), raise(int);
+int core_reader_gone(void) {
+  struct ask a = {1, 0, 0};
+  if (poll(&a, 1, 0) != 1 || !(a.revents & 8)) return 0;
+  raise(13);
+  return 1;
+}

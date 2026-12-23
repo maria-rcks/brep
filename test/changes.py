@@ -31,7 +31,7 @@ def grow(r, base):
         d = base + b'/t/deep'
         for _ in range(r.choice([99, 130, 230])): d += b'/d'
         os.makedirs(d); open(d + b'/end', 'w').close()
-    for d in r.sample(dirs[1:], min(len(dirs) - 1, r.choice([0, 0, 0, 1]))): os.chmod(d, r.choice([0, 0o500, 0o300]))
+    for d in r.sample(dirs[1:], min(len(dirs) - 1, r.choice([0, 0, 0, 1]))): os.chmod(d, r.choice([0, 0o500, 0o300, 0o600, 0o400]))
 
 
 def state(base):
@@ -47,7 +47,8 @@ def state(base):
 
 
 def call(r):
-    a = r.choice([['.'], ['.'], [], ['a'], ['a', 'b'], ['./'], ['a/'], ['../t'], ['../t/'], ['b.ts', 'nofile', '.'], ['../t/a', 'b'], ['./.'], ['deep']])
+    a = r.choice([['.'], ['.'], [], ['a'], ['a', 'b'], ['./'], ['a/'], ['../t'], ['../t/'], ['b.ts', 'nofile', '.'], ['../t/a', 'b'], ['./.'], ['deep'], ['a//'], ['../t//']])
+    if r.random() < .04: return [r.choice(['/', '//', '///', '/etc/', '/etc//', '//etc']), '-maxdepth', '0', r.choice(['-execdir', '-okdir', '-exec']), 'sh', '-c', 'echo "$1 in $(pwd)"', '_', '{}', r.choice([';', ';', '+'])]
     for _ in range(r.choice([0, 1, 1, 2])): a = a + r.choice(TESTS)
     for _ in range(r.choice([1, 1, 1, 2])):
         k = r.random(); w = r.choice(['-exec', '-exec', '-execdir'])
@@ -61,11 +62,13 @@ def call(r):
     return a
 
 
-def run(exe, args, base, typed, files):
-    env = {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/bin', 'OUT': os.fsdecode(base + b'/out')}
-    try: p = subprocess.run(['find'] + args, executable=exe, cwd=base + b'/t', env=env, input=typed, capture_output=True, timeout=20, preexec_fn=files and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))))
+def run(exe, args, base, typed, files, lc):
+    env = {'LC_ALL': lc, 'PATH': '/usr/bin:/bin', 'OUT': os.fsdecode(base + b'/out')}
+    # From a file, where what is left for the next reader counts too.
+    given = tempfile.TemporaryFile(); given.write(typed); given.seek(0)
+    try: p = subprocess.run(['find'] + args, executable=exe, cwd=base + b'/t', env=env, stdin=given, capture_output=True, timeout=20, preexec_fn=files and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))))
     except subprocess.TimeoutExpired: return 'TIMEOUT', b'', b''
-    return p.returncode, p.stdout.replace(base, b'BASE'), p.stderr.replace(base, b'BASE')
+    return p.returncode, p.stdout.replace(base, b'BASE') + b'INPUT LEFT AT %d' % given.tell(), p.stderr.replace(base, b'BASE')
 
 
 def worker(job):
@@ -74,12 +77,10 @@ def worker(job):
     top = tempfile.mkdtemp(prefix='chg.', dir='/dev/shm').encode()
     while time.time() < end and len(bad) < 25:
         tree = r.random(); args = call(r)
-        # GNU find gives up at a point that varies when the folder at hand is locked.
-        if any(args[i:i + 3] == ['-execdir', 'chmod', '0'] for i in range(len(args))): continue
-        typed = r.choice([b'', b'y\n' * 9, b'y\nn\nyes\n\nY\n' * 5, b'n']); got = []; files = r.choice([None] * 5 + [12, 20])  # With few files to open GNU find leaves things out, so it gets all it wants.
+        typed = r.choice([b'', b'y\n' * 9, b'y\nn\nyes\n\nY\n' * 5, b'1\n+\n0\n-\ny\n1\n' * 3, b'n', b'1\nrest', b'y\n' * 3000]); lc = r.choice(['C.UTF-8', 'C', 'en_US.UTF-8', 'en_US.UTF-8']); got = []; files = r.choice([None] * 5 + [12, 20])  # With few files to open GNU find leaves things out, so it gets all it wants.
         for exe in (real, ours):
             base = top + b'/w'; grow(random.Random(tree), base)
-            res = run(exe, args, base, typed, files if exe == ours else None); left = state(base); got.append((res, left)); shutil.rmtree(base)
+            res = run(exe, args, base, typed, files if exe == ours else None, lc); left = state(base); got.append((res, left)); shutil.rmtree(base)
         n += 1
         if b"can't do this itself" in got[1][0][2]: continue
         own += 1
@@ -88,7 +89,7 @@ def worker(job):
         if back in got[0][0][2]: got[0] = ((got[1][0][0], got[0][0][1], got[0][0][2].replace(back, b'')), got[0][1])
         # When a program locked the folder it began in, GNU find may stop halfway, and says so.
         if any(x in got[0][0][2] for x in (b'failed to read file names from file system', b'failed to return to initial working directory')): continue
-        if got[0] != got[1]: bad.append((args + (['WITH FILES', files] if files else []), typed, got))
+        if got[0] != got[1]: bad.append((args + (['WITH FILES', files] if files else []) + [lc], typed, got))
     subprocess.run(['chmod', '-R', 'u+rwX', top]); shutil.rmtree(top, ignore_errors=True); return n, own, bad
 
 

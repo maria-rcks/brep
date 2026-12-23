@@ -8,12 +8,17 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
 | `put-back.sh` | `-f` with large lists, slow, shared and repeated pipes, and no room to keep what was read |
 | `pattern-files.py` | `-f` with files, standard input and pipes, also for calls that go to the original after ours read them |
+| `wrong.py` | broken patterns, options and expressions, without an original: messages, codes, and no file lost |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
 | `locales.py` | every mix of locale variables a login may set, installed or not |
 | `terminal.py` | colour, and input and output on a terminal, with names that it can't show |
 | `changes.py` | `-exec`, `-ok`, `-delete` and `-depth` on made-up trees: output, exit code and everything that is left |
+| `loops.sh` | folders mounted below themselves: every walk, `-delete` and `-exec` |
+| `early.sh` | how soon output comes, and how much is walked when the reader leaves |
+| `stops.sh` | find is stopped while it deletes: what is left, and what the record says |
+| `failing.sh` | one call to the kernel fails while find deletes |
 | `swapped.py` | `-delete` while somebody swaps folders for links |
 | `few-files.sh` | few open files allowed, in a container where all threads share them |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |

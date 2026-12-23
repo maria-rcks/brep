@@ -60,16 +60,28 @@ pub fn FilePart.part_size(f: FilePart, threads: u64) -> u64 {
 
 /// Part of the walk, for another thread. Its folders all lie on `path`. With `file`, the file at `path`
 /// comes first.
-pub struct Job { id: u64, after: u64, path: std.bytes.Bytes, levels: Vec<Level>, file: Option<FilePart> }
+pub struct Job { id: u64, after: u64, path: std.bytes.Bytes, trail: Vec<FolderId>, levels: Vec<Level>, file: Option<FilePart> }
 
 /// No piece comes after this one.
 priv const END: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Device and number of a folder. One that is on its own path is a loop, as when a folder is mounted
+/// somewhere below itself.
+@derive(Copy, Eq)
+pub struct FolderId { device: u64, number: u64 }
+
+pub fn FolderId.of(st: std.sys.CStat) -> FolderId { FolderId { device: std.sys.stat_dev(st), number: std.sys.stat_ino(st) } }
+
+/// The code in [[Event]] for a folder that is on its own path already.
+pub const LOOP: i32 = -1
 
 /// One thread's place in the walk. `levels` keeps its memory, `used` says how many count.
 pub struct Walker {
     manner: Manner
     levels: Vec<Level>
     used: u64
+    /// The folders on the way to the file at hand, from the starting point down.
+    trail: Vec<FolderId>
     /// Of the file at hand. Its name starts at `name_from`.
     path: std.bytes.Bytes
     name_from: u64
@@ -90,16 +102,35 @@ pub struct Walker {
 
 pub fn Walker.new(m: Manner, move out: Out) -> Walker {
     Walker {
-        manner: m, levels: [], used: 0, path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
+        manner: m, levels: [], used: 0, trail: [], path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
         trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0, file: .None,
     }
 }
 
-/// Opens and lists the folder at `path`, whose files are `depth` deep. They come next.
-pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool) needs { std.os.Libc, Sys } {
+/// How deep the folder on the way is that `id` is the same as, if there is one.
+pub fn Walker.loops_to(w: Walker, id: FolderId, depth: u64) -> Option<u64> {
+    for i in 0..(if depth < w.trail.len() { depth } else { w.trail.len() }) { if w.trail[i] == id { return .Some(i) } }
+    .None
+}
+
+/// Opens and lists the folder at `path`, whose files are `depth` deep. They come next. With `known` the
+/// caller has looked for a loop.
+pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool, known: Option<FolderId>) needs { std.os.Libc, Sys } {
     let dir: std.os.DirFd = open_folder(w.path, follow) catch {
         std.os.Errno { code } => { w.trouble = code; return }
     }
+    let id: FolderId = known ?? {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let _ = std.os.Libc.fstat(dir.raw_fd(), mut st) catch { std.os.Errno { .. } => 0 }
+        FolderId.of(st)
+    }
+    if known is .None && w.loops_to(id, depth - 1) is .Some(_) {
+        std.os.DirFd.close_quiet(move dir)
+        w.trouble = LOOP
+        return
+    }
+    w.trail.truncate(depth - 1)
+    w.trail.push(id)
     let i: u64 = w.used
     if i == w.levels.len() { w.levels.push(Level { list: Listing.new(), next: 0, path_len: 0, slash: false, depth: 0, note: 0 }) }
     w.levels[i].list.fill(dir)
@@ -155,6 +186,7 @@ pub fn Walker.keep_note(mut w: Walker, note: i32) { w.levels[w.used - 1].note = 
 pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, Sys, std.tasks.Tasks } {
     w.steps += 1
     if w.steps % 16 != 0 { return false }
+    w.out.keep_up()
     let now: u64 = std.perf.now_ns()
     if now - began < w.manner.alone_ns { return false }
     // Too busy now? Look again after as long.
@@ -221,6 +253,7 @@ pub fn Crew.look(c: Crew, mut w: Walker) needs { std.os.Libc, Sys } {
     w.steps += 1
     if w.steps % 8 != 0 { return }
     c.take_turn(mut w)
+    w.out.keep_up()
     if !c.stocked.load(.Relaxed) { c.stock(mut w, .None) }
 }
 
@@ -309,7 +342,7 @@ pub fn Crew.stock(c: Crew, mut w: Walker, file: Option<FilePart>) needs { std.os
 priv fn Crew.lay(c: Crew, mut w: Walker, file: Option<FilePart>, keep: u64) needs { std.os.Libc, Sys } {
     if w.used == 0 && file is .None { return }
     let top: u64 = if w.used > 0 { w.used - 1 } else { 0 }
-    let r: Job = Job { id: c.ids.fetch_add(1, .Relaxed), after: w.after, path: std.bytes.Bytes.new(), levels: [], file }
+    let r: Job = Job { id: c.ids.fetch_add(1, .Relaxed), after: w.after, path: std.bytes.Bytes.new(), trail: w.trail.clone(), levels: [], file }
     if file is .Some(_) { r.path.push_bytes(w.path) } else {
         // After entering, the path still lacks its slash.
         let len: u64 = w.levels[top].path_len
@@ -375,7 +408,7 @@ priv fn Crew.first_of(c: Crew, mut all: Vec<Job>) -> Option<Job> {
     if all.len() == 0 { return .None }
     let place: u64 = c.place_of_first(all)
     let r: Job = all.swap_remove(if place < all.len() { place } else { all.len() - 1 }) catch { NotFound => return .None }
-    let piece: Job = Job { id: r.id, after: r.after, path: std.bytes.Bytes.new(), levels: [], file: .None }
+    let piece: Job = Job { id: r.id, after: r.after, path: std.bytes.Bytes.new(), trail: r.trail.clone(), levels: [], file: .None }
     piece.path.push_bytes(r.path)
     if r.file is .Some(f) {
         let end: u64 = if f.to < f.size { f.to } else { f.size }
@@ -399,6 +432,7 @@ priv fn Crew.first_of(c: Crew, mut all: Vec<Job>) -> Option<Job> {
             r.levels.truncate(low)
         }
         piece.path.truncate(l.path_len)
+        piece.trail.truncate(l.depth)
         piece.levels.push(l)
     }
     if r.file is .Some(_) || r.levels.len() > 0 {
@@ -433,6 +467,7 @@ pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
     w.id = j.id
     w.after = j.after
     w.path = j.path
+    w.trail = j.trail
     w.used = j.levels.len()
     w.levels = j.levels
     w.trouble = 0

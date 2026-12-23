@@ -36,6 +36,8 @@ pub shareable extern service Sys {
     fn delete(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 = "core_delete";
     /// From run.c: a file in memory, and putting what was read from a pipe back in its place.
     @target(os = "linux")
+    fn reader_gone() -> i32 = "core_reader_gone";
+    @target(os = "linux")
     fn memory() -> i32 = "core_memory";
     @target(os = "linux")
     fn put_back(memory: i32, onto: i32, @ptr data: [u8], size: i64, at_end: i32) -> i32 = "core_put_back";
@@ -75,9 +77,11 @@ pub fn try_original(name: str, args: Vec<std.bytes.Bytes>) needs { std.os.Libc, 
 pub fn become_original(name: str, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
     try_original(name, args)
     // 0 and 1 would be an answer.
-    std.os.write_stderr("${name}: brep can't do this itself, and there is no original at /usr/bin/${name}\n")
+    say_missing(name)
     127
 }
+
+pub fn say_missing(name: str) needs { std.os.Libc } { std.os.write_stderr("${name}: brep can't do this itself, and there is no original at /usr/bin/${name}\n") }
 
 /// Gives this thread a table of open files of its own. Opening and closing files otherwise takes a
 /// lock that all threads share. Files opened from here on can't be used by the others.

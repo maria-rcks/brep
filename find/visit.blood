@@ -14,6 +14,7 @@ pub struct Visit {
     root_len: u64
     stat: Option<std.sys.CStat>
     stat_failed: bool
+    why: i32
     /// The open folder that it is in, for [[Serial]]. Otherwise its path leads to it.
     folder: Option<i32>
     /// The depth of the file before, and what waits for `{} +`.
@@ -23,9 +24,33 @@ pub struct Visit {
     quit: bool
 }
 
+/// Of a folder that was looked at.
+pub fn Visit.id(v: Visit) -> Option<textlib.FolderId> { match v.stat { .Some(st) => .Some(textlib.FolderId.of(st)), .None => .None } }
+
+/// `path` is a folder on its own way: the one `up` steps below the starting point.
+pub fn loop_text(path: [u8], root_len: u64, up: u64, utf8: bool) -> std.bytes.Bytes {
+    let end: u64 = root_len
+    if up > 0 {
+        if end < path.len && path[end] == '/' { end += 1 }
+        for _i in 0..up { end = std.bytes.find_byte(path, end, path.len, '/') + 1 }
+        end -= 1
+    }
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: File system loop detected; ")
+    textlib.push_quoted(mut t, path, utf8)
+    t.push_str(" is part of the same file system loop as ")
+    textlib.push_quoted(mut t, path[..end], utf8)
+    t.push_str(".\n")
+    t
+}
+
 pub fn kind_of_mode(mode: u16) -> u8 { ((mode.to_u32() & S_IFMT) >> 12u32).to_u8() }
 
-pub fn Visit.lstat(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+/// Asks a second time when it fails, as the original does. A folder that failed to answer once must not
+/// pass for a file.
+pub fn Visit.lstat(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } { v.look_once() catch { std.os.Errno { .. } => v.look_once()? } }
+
+priv fn Visit.look_once(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = v.folder else { return textlib.stat_path(v.path)? }
     let dir: std.os.DirFd = std.os.DirFd.from_raw(fd)
     let st: std.sys.CStat = dir.fstatat_bytes(v.path.view_range(v.name_from, v.path.len()), 0x100) catch {
@@ -42,6 +67,7 @@ pub fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs 
     let st: std.sys.CStat = v.lstat() catch {
         std.os.Errno { code } => {
             v.stat_failed = true
+            v.why = code
             o.message(trouble(v.path, code, utf8), true)
             return false
         }
@@ -100,19 +126,22 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Print | .Print0 => {
             if e.shown && t.what is .Print { textlib.push_shown(mut o.data, v.path, utf8) } else { o.data.push_bytes(v.path) }
             o.data.push_byte(if t.what is .Print { '\n' } else { 0u8 })
-            if e.shown { o.room() }
+            if e.shown { o.room() } else if e.serial { o.spill() }
             true
         }
         .Printf => {
             for i in 0..e.formats[t.a].len() {
-                if e.formats[t.a][i].field is .Size { if !v.status(utf8, mut o) { return false } }
+                let f: Field = e.formats[t.a][i].field
+                if f is .Size || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
             for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o, e.shown, utf8) }
-            if e.shown { o.room() }
+            if e.shown { o.room() } else if e.serial { o.spill() }
             true
         }
         .Prune => {
             if v.kind == textlib.DT_UNKNOWN { return false }
+            // A program may have deleted it.
+            if v.folder is .Some(_) && !e.depth_first && !v.status(utf8, mut o) { return false }
             v.pruned = true
             true
         }

@@ -9,9 +9,20 @@ pub fn main() -> u8 {
         let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
         match move plan {
             .Some(p) => p.run(),
-            .None => textlib.become_original("grep", args),
+            .None => without_us(args),
         }
     }
+}
+
+/// Hands the call to the original. Without one, says what is wrong with it, or that we can't answer it.
+priv fn without_us(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
+    textlib.try_original("grep", args)
+    let (sorts, utf8) = match textlib.read_locale() { .Some(l) => (l.sorts, l.utf8), .None => (true, true) }
+    let f: Fault = find_fault(args, sorts, utf8)
+    if f.text.len() > 0 { std.os.write_stderr(f.text); return f.code }
+    textlib.say_missing("grep")
+    // To a script 127 means that the call may be right.
+    if f.unsure { 2 } else { 127 }
 }
 
 /// Everything one call asks for.

@@ -1,0 +1,277 @@
+/// What is wrong with a call, in GNU find's words. This runs only when we can't answer a call and there is
+/// no original, so nothing here can change an answer.
+namespace gnufind
+
+/// `text` ends with a newline. Without text the call is right, or `unsure` whether it is.
+pub struct Fault { text: std.bytes.Bytes, unsure: bool = false }
+
+priv const ALONE: [str; 28] = ["-true", "-false", "-print", "-print0", "-ls", "-delete", "-prune", "-quit", "-depth", "-d", "-daystart", "-empty", "-executable", "-readable", "-writable", "-follow", "-mount", "-xdev",
+    "-noleaf", "-nouser", "-nogroup", "-nowarn", "-warn", "-ignore_readdir_race", "-noignore_readdir_race", "-help", "-version", "-xautofs"]
+priv const ONE: [str; 43] = ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname", "-regex", "-iregex", "-type", "-xtype", "-size", "-mtime", "-atime", "-ctime", "-mmin", "-amin", "-cmin", "-maxdepth", "-mindepth",
+    "-perm", "-user", "-group", "-uid", "-gid", "-links", "-inum", "-samefile", "-newer", "-anewer", "-cnewer", "-fstype", "-used", "-regextype", "-printf", "-fprint", "-fprint0", "-fls", "-context", "-files0-from", "-fprintf", "-newermt"]
+
+priv fn is_one_of(w: [u8], list: [str]) -> bool { for x in list { if std.bytes.eq(w, std.bytes.of_str(x)) { return true } }; false }
+
+priv fn wrong(a: str, w: [u8], b: str) -> Fault {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    t.push_str(a)
+    t.push_bytes(w)
+    t.push_str(b)
+    t.push_byte('\n')
+    Fault { text: t }
+}
+
+priv fn quoted(a: str, w: [u8], utf8: bool) -> Fault {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    t.push_str(a)
+    textlib.push_quoted(mut t, w, utf8)
+    t.push_byte('\n')
+    Fault { text: t }
+}
+
+priv fn is_digits(d: [u8]) -> bool {
+    if d.len == 0 { return false }
+    for b in d { if b < '0' || b > '9' { return false } }
+    true
+}
+
+pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.os.Libc } {
+    let unsure: Fault = Fault { text: std.bytes.Bytes.new(), unsure: true }
+    let i: u64 = 0
+    if i < args.len() && (std.bytes.eq(args[i], b"-P") || std.bytes.eq(args[i], b"-L") || std.bytes.eq(args[i], b"-H") || std.bytes.eq(args[i], b"-D") || std.bytes.starts_with(args[i], b"-O")) { return unsure }
+    while i < args.len() && !begins_expression(args[i]) { i += 1 }
+    // Each word that stands for itself: an operator, or `-` for a test or action.
+    let words: Vec<std.bytes.Bytes> = []
+    let deep: bool = false
+    let asked: bool = false
+    let prunes: bool = false
+    let acts: bool = false
+    let doubt: bool = false
+    let last: std.bytes.Bytes = std.bytes.Bytes.new()
+    while i < args.len() {
+        let w: std.bytes.Bytes = args[i].clone()
+        i += 1
+        let operator: bool = is_one_of(w, ["(", ")", "!", ",", "-not", "-a", "-and", "-o", "-or"])
+        if operator { last = w.clone(); words.push(w); continue }
+        if w.len() < 2 || w.byte(0) != '-' {
+            let f: Fault = wrong("paths must precede expression: `", w, "'")
+            // It may have been a pattern that the shell filled in.
+            if last.len() > 0 && w.len() > 0 {
+                let there: bool = try { let _ = textlib.stat_path(w)?; true } catch { std.os.Errno { .. } => false }
+                if there { f.text.push_str("find: possible unquoted pattern after predicate `"); f.text.push_bytes(last); f.text.push_str("'?\n") }
+            }
+            return f
+        }
+        last = w.clone()
+        let one: std.bytes.Bytes = std.bytes.Bytes.new()
+        one.push_byte('-')
+        words.push(one)
+        acts = acts || is_one_of(w, ["-print", "-print0", "-printf", "-fprint", "-fprint0", "-fprintf", "-fls", "-ls", "-delete", "-exec", "-execdir", "-ok", "-okdir"])
+        if is_one_of(w, ["-exec", "-execdir", "-ok", "-okdir"]) {
+            match command_fault(args, mut i, w, utf8) { .Some(f) => return f, .None => {} }
+            continue
+        }
+        if is_one_of(w, ALONE) {
+            if std.bytes.eq(w, b"-delete") { deep = true }
+            if std.bytes.eq(w, b"-depth") || std.bytes.eq(w, b"-d") { asked = true }
+            if std.bytes.eq(w, b"-prune") { prunes = true }
+            if std.bytes.eq(w, b"-help") || std.bytes.eq(w, b"-version") || std.bytes.eq(w, b"-d") || std.bytes.eq(w, b"-xautofs") { return unsure }
+            continue
+        }
+        if std.bytes.eq(w, b"--help") || std.bytes.eq(w, b"--version") || std.bytes.starts_with(w, b"-newer") && w.len() == 8 && !std.bytes.eq(w, b"-newermt") { return unsure }
+        if !is_one_of(w, ONE) {
+            // `--name` counts as `-name`.
+            if w.byte(1) == '-' { return unsure }
+            return wrong("unknown predicate `", w, "'")
+        }
+        if i >= args.len() { return wrong("missing argument to `", w, "'") }
+        let v: std.bytes.Bytes = args[i].clone()
+        i += 1
+        match value_fault(w, v, utf8) {
+            .Wrong(f) => return f,
+            .Unsure => doubt = true,
+            .Fine => {}
+        }
+        // What this one says comes while the words are read, so what is wrong later may never show.
+        if doubt { return unsure }
+    }
+    if deep && !asked && prunes { return wrong("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.", b"", "") }
+    if words.len() > 0 {
+        // Without an action the original puts all in parentheses, with `-print` behind them.
+        let all: Vec<std.bytes.Bytes> = []
+        if !acts { all.push(std.bytes.Bytes.from_vec(std.bytes.of_str("("))) }
+        for x in words { all.push(x.clone()) }
+        if !acts { for x in [HIDDEN, "-"] { all.push(std.bytes.Bytes.from_vec(std.bytes.of_str(x))) } }
+        let at: u64 = 0
+        if list_fault(all, mut at, 0) is .Some(f) { return f }
+    }
+    Fault { text: std.bytes.Bytes.new() }
+}
+
+priv enum Look { Fine, Unsure, Wrong(Fault) }
+
+priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
+    if is_one_of(w, ["-maxdepth", "-mindepth"]) {
+        if is_digits(v) { return if v.len > 9 { .Unsure } else { .Fine } }
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str("Expected a positive decimal integer argument to ")
+        t.push_bytes(w)
+        t.push_str(", but got ")
+        return .Wrong(quoted(std.bytes.to_str(t) catch { std.Malformed { .. } => "" }, v, utf8))
+    }
+    if is_one_of(w, ["-mtime", "-atime", "-ctime", "-mmin", "-amin", "-cmin"]) {
+        let d: [u8] = if v.len > 0 && (v[0] == '+' || v[0] == '-') { v[1..] } else { v }
+        if is_digits(d) { return if d.len > 9 { .Unsure } else { .Fine } }
+        // It also takes fractions and what `strtod` takes.
+        for b in d { if (b >= '0' && b <= '9') || b == '.' || b == '+' || b == '-' || b == 'n' || b == 'N' || b == 'i' || b == 'I' { return .Unsure } }
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str("find: invalid argument `")
+        t.push_bytes(v)
+        t.push_str("' to `")
+        t.push_bytes(w)
+        t.push_str("'\n")
+        return .Wrong(Fault { text: t })
+    }
+    if std.bytes.eq(w, b"-size") {
+        if v.len == 0 { return .Wrong(wrong("invalid null argument to -size", b"", "")) }
+        let c: u8 = v[v.len - 1]
+        let unit: bool = false
+        for x in b"bcwkMG" { unit = unit || c == x }
+        if !unit && (c < '0' || c > '9') { return .Wrong(wrong("invalid -size type `", [c], "'")) }
+        let n: [u8] = if unit { v[..v.len - 1] } else { v }
+        let d: [u8] = if n.len > 0 && (n[0] == '+' || n[0] == '-') { n[1..] } else { n }
+        if is_digits(d) { return if d.len > 9 { .Unsure } else { .Fine } }
+        return .Wrong(wrong("Invalid argument `", v, "' to -size"))
+    }
+    if is_one_of(w, ["-type", "-xtype"]) {
+        if v.len == 0 { return .Wrong(wrong("Arguments to ", w, " should contain at least one letter")) }
+        let seen: Vec<u8> = []
+        let k: u64 = 0
+        while k < v.len {
+            let known: bool = false
+            for x in b"bcdflps" { known = known || v[k] == x }
+            let t: std.bytes.Bytes = std.bytes.Bytes.new()
+            if !known {
+                // `D` is a door, which this system hasn't.
+                if v[k] == 'D' { return .Unsure }
+                t.push_str("find: Unknown argument to ")
+                t.push_bytes(w)
+                t.push_str(": ")
+                t.push_byte(v[k])
+                t.push_byte('\n')
+                return .Wrong(Fault { text: t })
+            }
+            for x in seen { if x == v[k] { return .Unsure } }
+            seen.push(v[k])
+            k += 1
+            if k == v.len { break }
+            if v[k] != ',' { return .Wrong(wrong("Must separate multiple arguments to ", w, " using: ','")) }
+            k += 1
+            if k == v.len { return .Wrong(wrong("Last file type in list argument to ", w, " is missing, i.e., list is ending on: ','")) }
+        }
+        return .Fine
+    }
+    if std.bytes.eq(w, b"-perm") {
+        let d: [u8] = if v.len > 0 && (v[0] == '-' || v[0] == '/') { v[1..] } else { v }
+        let octal: bool = d.len > 0 && d.len < 5
+        let letters: bool = d.len > 0
+        for b in d { octal = octal && b >= '0' && b <= '7'; letters = letters && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) }
+        if octal { return .Fine }
+        return if letters || v.len == 0 { .Wrong(quoted("invalid mode ", v, utf8)) } else { .Unsure }
+    }
+    if is_one_of(w, ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname"]) { return .Fine }
+    if std.bytes.eq(w, b"-printf") {
+        let k: u64 = 0
+        while k < v.len {
+            if v[k] == '\\' { return .Unsure }
+            if v[k] == '%' {
+                if k + 1 == v.len { return .Wrong(wrong("error: % at end of format string", b"", "")) }
+                let known: bool = false
+                for x in b"%pfhPsydHlmMnugUGikbDFSt" { known = known || v[k + 1] == x }
+                if !known { return .Unsure }
+                k += 1
+            }
+            k += 1
+        }
+        return .Fine
+    }
+    .Unsure
+}
+
+/// `-exec` and its like, `i` being past the word itself.
+priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: bool) -> Option<Fault> {
+    let from: u64 = i
+    let asks: bool = is_one_of(w, ["-ok", "-okdir"])
+    while i < args.len() {
+        let a: std.bytes.Bytes = args[i].clone()
+        if std.bytes.eq(a, b";") { break }
+        if !asks && std.bytes.eq(a, b"+") && i > from && std.bytes.eq(args[i - 1], b"{}") {
+            let count: u64 = 0
+            for k in from..i {
+                if std.bytes.find(args[k], 0, args[k].len(), b"{}") < args[k].len() {
+                    count += 1
+                    if !std.bytes.eq(args[k], b"{}") {
+                        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                        let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
+                        t.push_str("find: In ${l}")
+                        t.push_bytes(w)
+                        t.push_str(" ... {} +${q} the ${l}{}${q} must appear by itself, but you specified ")
+                        textlib.push_quoted(mut t, args[k], utf8)
+                        t.push_byte('\n')
+                        return .Some(Fault { text: t })
+                    }
+                }
+            }
+            if count > 1 { return .Some(wrong("Only one instance of {} is supported with ", w, " ... +")) }
+            i += 1
+            return if i - from <= 2 { .Some(Fault { text: std.bytes.Bytes.new(), unsure: true }) } else { .None }
+        }
+        i += 1
+    }
+    if i >= args.len() { return .Some(wrong("missing argument to `", w, "'")) }
+    i += 1
+    if i - from == 1 { return .Some(wrong("invalid argument `;' to `", w, "'")) }
+    .None
+}
+
+/// The `)` that nobody wrote.
+priv const HIDDEN: str = "hidden"
+
+priv const NO_END: str = "invalid expression; expected to find a ')' but didn't see one. Perhaps you need an extra predicate after '('"
+
+/// The first fault in how tests, operators and parentheses follow each other, from `at` on.
+priv fn list_fault(w: Vec<std.bytes.Bytes>, mut at: u64, depth: u64) -> Option<Fault> {
+    // The operator that still needs something behind it.
+    let open: Option<std.bytes.Bytes> = .None
+    let any: bool = false
+    while at < w.len() {
+        let x: std.bytes.Bytes = w[at].clone()
+        at += 1
+        if std.bytes.eq(x, std.bytes.of_str(HIDDEN)) {
+            if open is .Some(o) { return .Some(wrong("expected an expression after '", o, "'")) }
+            if depth == 0 { return .Some(wrong("you have too many ')'", b"", "")) }
+            if !any { return .Some(wrong(NO_END, b"", "")) }
+            return .None
+        }
+        if std.bytes.eq(x, b")") {
+            if open is .Some(o) { return .Some(wrong("expected an expression between '", o, "' and ')'")) }
+            if depth == 0 { return .Some(wrong("you have too many ')'", b"", "")) }
+            if !any { return .Some(wrong("invalid expression; empty parentheses are not allowed.", b"", "")) }
+            return .None
+        }
+        if is_one_of(x, ["-a", "-and", "-o", "-or", ","]) {
+            if !any || open is .Some(_) { return .Some(wrong("invalid expression; you have used a binary operator '", x, "' with nothing before it.")) }
+            open = .Some(x)
+        } else if std.bytes.eq(x, b"!") || std.bytes.eq(x, b"-not") { open = .Some(x) } else if std.bytes.eq(x, b"(") {
+            if at == w.len() { return .Some(wrong(NO_END, b"", "")) }
+            if list_fault(w, mut at, depth + 1) is .Some(f) { return .Some(f) }
+            open = .None
+            any = true
+        } else { open = .None; any = true }
+    }
+    if open is .Some(_) { return .Some(wrong("invalid expression", b"", "")) }
+    if depth > 0 { return .Some(wrong("invalid expression; I was expecting to find a ')' somewhere but did not see one.", b"", "")) }
+    .None
+}

@@ -42,6 +42,8 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. `run.c` starts the programs.
 
+When the output can't be written any more, because the reader is gone or the disk is full, find ends before it changes the next file. GNU find goes on to the end on a full disk. brep also writes what it printed before each deletion, so a record is never behind.
+
 ## The original, or none
 
 A call that brep doesn't cover starts the original, before anything is printed or read. Only patterns from a pipe, as in `-f -` or `-f <(...)`, are read before that is known. A file in memory with the same content then takes the pipe's number, so the original finds them. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
@@ -58,4 +60,4 @@ A call that brep doesn't cover starts the original, before anything is printed o
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
 - `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.
-- find, when `-exec` or `-execdir` locks the folder that find began in or the one at hand, as `chmod 0 {}` does: GNU find gives up at varying points, with messages about its working directory.
+- find, when `-exec` or `-execdir` locks the folder that find began in, as `chmod 0 {}` does: GNU find gives up at varying points, with messages about its working directory.

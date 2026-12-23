@@ -72,6 +72,12 @@ pub struct Out {
     odd: bool
     /// Bytes to write at once. Fewer wait for more.
     full_at: u64
+    /// When something was last written.
+    written_at: u64
+    /// A write that fails ends the process at once: whoever changes files must not go on without a record.
+    stops: bool
+    /// Bytes written so far.
+    sent: u64
     /// Why the last write that failed did, or 0.
     broken: i32
     /// Some output since the last message couldn't be written.
@@ -108,7 +114,7 @@ pub fn Out.forget(mut o: Out) {
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: if direct { BLOCK } else { FLUSH_AT }, written_at: 0, stops: false, sent: 0, broken: 0, lost: false,
     }
 }
 
@@ -116,7 +122,7 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 pub fn Out.empty() -> Out {
     Out {
         failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct: false, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, written_at: 0, stops: false, sent: 0, broken: 0, lost: false,
     }
 }
 
@@ -137,6 +143,10 @@ priv fn Out.broke(mut o: Out, code: i32) needs { std.os.Libc, Sys } {
     }
     o.broken = code
     o.lost = true
+    if o.stops {
+        o.data.clear()
+        o.end()
+    }
 }
 
 /// 0, or why it failed.
@@ -156,6 +166,8 @@ priv fn write_out(data: [u8]) -> i32 needs { std.os.Libc } {
 
 pub fn Out.flush(mut o: Out) needs { std.os.Libc, Sys } {
     if o.data.len() > 0 {
+        // Early lines come early, and more at a time once there are many.
+        if o.full_at == BLOCK && o.sent >= FLUSH_AT { o.full_at = FLUSH_AT }
         o.written = true
         let code: i32 = o.write(o.data.len())
         o.data.clear()
@@ -169,7 +181,7 @@ priv fn Out.flush_quietly(mut o: Out) needs { std.os.Libc, Sys } {
     if o.data.len() > BLOCK { o.flush() } else if o.data.len() > 0 {
         let code: i32 = o.write(o.data.len())
         o.data.clear()
-        if code != 0 { o.broken = code }
+        if code != 0 { if o.stops { o.broke(code) } else { o.broken = code } }
     }
     o.lost = false
 }
@@ -187,6 +199,7 @@ pub fn Out.end(mut o: Out) needs { std.os.Libc, Sys } {
 
 /// Writes the first `n` bytes held. 0, or why it failed.
 priv fn Out.write(mut o: Out, n: u64) -> i32 needs { std.os.Libc, Sys } {
+    o.sent += n
     let at: u64 = 0
     while at < n && o.in_blocks > 0 {
         let to: u64 = if n - at > BLOCK { at + BLOCK } else { n }
@@ -205,6 +218,33 @@ pub fn Out.show_at_once(mut o: Out) { o.full_at = 1 }
 pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
     let n: u64 = if o.full_at < BLOCK { o.data.len() } else { o.data.len() / BLOCK * BLOCK }
     if !o.direct || n == 0 { return }
+    o.written = true
+    let code: i32 = o.write(n)
+    o.data.consume(n)
+    if code != 0 { o.broke(code) }
+}
+
+/// Before a file is changed: writes what was printed. Doesn't return when that fails, or when whoever
+/// read it is gone.
+pub fn Out.settle_up(mut o: Out) needs { std.os.Libc, Sys } {
+    o.flush()
+    if o.sent > 0 && Sys.reader_gone() != 0 { o.broke(32) }
+}
+
+/// Now and then during a walk: whoever reads along shouldn't wait for more than a block for long.
+pub fn Out.keep_up(mut o: Out) needs { std.os.Libc, Sys } {
+    if !o.direct || o.data.len() <= BLOCK { return }
+    let now: u64 = std.perf.now_ns()
+    if now - o.written_at < 5000000 { return }
+    o.written_at = now
+    o.flush()
+}
+
+/// Writes each block as soon as one more byte follows it, as the C library does. For whoever changes
+/// files: when the reader is gone, or a signal comes, the record goes as far as the changes do.
+pub fn Out.spill(mut o: Out) needs { std.os.Libc, Sys } {
+    if !o.direct || o.data.len() <= BLOCK { return }
+    let n: u64 = (o.data.len() - 1) / BLOCK * BLOCK
     o.written = true
     let code: i32 = o.write(n)
     o.data.consume(n)
@@ -418,6 +458,27 @@ pub fn push_error_text(mut out: std.bytes.Bytes, code: i32) needs { Sys } {
             36 => "File name too long",
             40 => "Too many levels of symbolic links",
             116 => "Stale file handle",
+            10 => "No child processes",
+            16 => "Device or resource busy",
+            18 => "Invalid cross-device link",
+            25 => "Inappropriate ioctl for device",
+            29 => "Illegal seek",
+            34 => "Numerical result out of range",
+            35 => "Resource deadlock avoided",
+            62 => "Timer expired",
+            75 => "Value too large for defined data type",
+            79 => "Can not access a needed shared library",
+            80 => "Accessing a corrupted shared library",
+            81 => ".lib section in a.out corrupted",
+            82 => "Attempting to link in too many shared libraries",
+            83 => "Cannot exec a shared library directly",
+            84 => "Invalid or incomplete multibyte or wide character",
+            95 => "Operation not supported",
+            107 => "Transport endpoint is not connected",
+            110 => "Connection timed out",
+            113 => "No route to host",
+            117 => "Structure needs cleaning",
+            133 => "Memory page has hardware error",
             122 => "Disk quota exceeded",
             _ => "",
         }

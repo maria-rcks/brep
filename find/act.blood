@@ -16,6 +16,11 @@ pub struct Pending { batches: Vec<Batch>, typed: std.bytes.Bytes, at: u64, ended
 
 pub fn Pending.new() -> Pending { Pending { batches: [], typed: std.bytes.Bytes.new(), at: 0, ended: false } }
 
+/// Leaves input behind the last answer, for whoever reads it next. Not possible in a pipe.
+pub fn Pending.give_back(p: Pending) needs { textlib.Sys } {
+    if p.at < p.typed.len() { let _ = textlib.Sys.seek(0, 0 - (p.typed.len() - p.at).to_i64(), 1) }
+}
+
 /// The next line of input.
 priv fn Pending.line(mut p: Pending) -> std.bytes.Bytes needs { std.os.Libc } {
     let line: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -40,7 +45,7 @@ priv fn Pending.line(mut p: Pending) -> std.bytes.Bytes needs { std.os.Libc } {
 /// Runs a program and waits for it. Whether it ended with 0. `many` when find's own status shows
 /// that it didn't.
 priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
-    o.flush()
+    o.settle_up()
     let fate: textlib.Fate = textlib.Fate { status: 0, why: 0 }
     provide { std.mem.Arena } {
         try {
@@ -99,18 +104,28 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
     let folder: i32 = e.home
     let opened: Option<i32> = .None
     if e.commands[i].in_folder {
+        // `/` is its own folder. Of several slashes at the end one stays.
+        let end: u64 = v.path.len()
+        while end > v.name_from + 1 && v.path.byte(end - 1) == '/' && v.path.byte(end - 2) == '/' { end -= 1 }
         if v.path.byte(v.name_from) != '/' { name.push_str("./") }
-        name.push_bytes(v.path.view_range(v.name_from, v.path.len()))
-        if v.folder is .Some(fd) { folder = fd } else {
+        name.push_bytes(v.path.view_range(v.name_from, end))
+        if v.folder is .Some(fd) {
+            folder = fd
+            // The original opens the folder at hand before a program runs there, and when it can't, all
+            // ends at once.
+            if !e.commands[i].many || i >= v.pending.batches.len() || v.pending.batches[i].files.len() == 0 {
+                let here: std.os.DirFd = std.os.DirFd.from_raw(fd)
+                let code: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b".")?; std.os.DirFd.close_quiet(move d); 0 } catch { std.os.Errno { code } => code }
+                let _ = here.into_raw()
+                // Too many open files don't keep a program from running there.
+                if code != 0 && code != 24 && code != 23 { give_up(v.path.view_range(v.name_from, v.path.len()), code, utf8, mut o) }
+            }
+        } else {
             let place: std.bytes.Bytes = std.bytes.Bytes.new()
-            if v.name_from > 0 { place.push_bytes(v.path.view_range(0, v.name_from)) } else { place.push_byte('.') }
+            if v.name_from > 0 { place.push_bytes(v.path.view_range(0, v.name_from)) } else { place.push_byte(if v.path.byte(0) == '/' { '/' } else { '.' }) }
             folder = textlib.open_path(place, 0x90000) catch {
                 std.os.Errno { code } => {
-                    let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                    t.push_str("Failed to save working directory in order to run a command on ")
-                    textlib.push_quoted(mut t, v.path, utf8)
-                    o.message(said(t, code), true)
-                    v.quit = true
+                    give_up(v.path, code, utf8, mut o)
                     return false
                 }
             }
@@ -135,6 +150,15 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
     }
     if opened is .Some(fd) { std.os.close_quiet(std.os.from_raw(fd)) }
     done
+}
+
+/// Ends the process because no program can run in the folder of `name`.
+priv fn give_up(name: [u8], code: i32, utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("Failed to save working directory in order to run a command on ")
+    textlib.push_quoted(mut t, name, utf8)
+    o.message(said(t, code), true)
+    finish(mut o)
 }
 
 /// `word` with `name` for each `{}`.
@@ -162,12 +186,17 @@ priv fn Expression.is_wanted(e: Expression, i: u64, mut v: Visit, mut o: textlib
     t.push_str(" > ? ")
     o.message(t, false)
     let line: std.bytes.Bytes = v.pending.line()
-    line.len() > 0 && (line.byte(0) == 'y' || line.byte(0) == 'Y')
+    if line.len() == 0 { return false }
+    let b: u8 = line.byte(0)
+    // What the locale says for yes.
+    b == 'y' || b == 'Y' || (e.english && (b == '1' || b == '+'))
 }
 
 /// `-delete`, always through the open folder that the file is in: its path could lead elsewhere by now.
 pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
     if std.bytes.eq(v.path, b".") { return true }
+    // What was printed goes out first. When that fails, or the reader is gone, nothing more is deleted.
+    o.settle_up()
     let code: i32 = 22
     let folder: i32 = v.folder ?? -100
     let from: u64 = if v.folder is .Some(_) { v.name_from } else { 0 }

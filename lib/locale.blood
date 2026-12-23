@@ -6,6 +6,8 @@ pub struct Locale {
     utf8: bool
     /// Ranges such as `[a-z]` follow a language's order of letters, which only glibc knows.
     sorts: bool
+    /// Messages are those of en_US, where `1` and `+` mean yes too.
+    english: bool
 }
 
 priv const KINDS: [str; 12] = ["LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_NUMERIC", "LC_TIME", "LC_MONETARY", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"]
@@ -17,7 +19,7 @@ priv const HOME: str = "/usr/lib/locale/"
 pub fn read_locale() -> Option<Locale> needs { std.sys.Env, std.os.Libc } {
     // The locales lie somewhere else.
     if is_set("LOCPATH") || is_set("LOCALE_ARCHIVE") { return .None }
-    let l: Locale = Locale { utf8: false, sorts: false }
+    let l: Locale = Locale { utf8: false, sorts: false, english: false }
     let all: std.bytes.Bytes = value_of("LC_ALL")
     let lang: std.bytes.Bytes = if all.len() > 0 { std.bytes.Bytes.new() } else { value_of("LANG") }
     // The last name that was found installed.
@@ -32,7 +34,7 @@ pub fn read_locale() -> Option<Locale> needs { std.sys.Env, std.os.Libc } {
         let plain: bool = std.bytes.eq(language, b"C")
         if !plain && !std.bytes.eq(name, found) {
             let .Some(there) = is_installed(name, language) else { return .None }
-            if !there { return .Some(Locale { utf8: false, sorts: false }) }
+            if !there { return .Some(Locale { utf8: false, sorts: false, english: false }) }
             found = name.clone()
         }
         let american: bool = std.bytes.eq(language, b"en_US")
@@ -43,6 +45,7 @@ pub fn read_locale() -> Option<Locale> needs { std.sys.Env, std.os.Libc } {
         } else if kind == "LC_MESSAGES" {
             // `LANGUAGE` counts only in a locale that has a language.
             if !plain && (!american || !is_english(value_of("LANGUAGE"))) { return .None }
+            l.english = american
         } else if kind == "LC_COLLATE" { l.sorts = l.sorts || !plain }
         if all.len() > 0 { l.sorts = !plain }
     }

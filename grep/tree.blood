@@ -23,7 +23,7 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
     let end: u64 = root.len
     while end > 2 && root[end - 1] == '/' && root[end - 2] == '/' { end -= 1 }
     w.path.push_bytes(root[..end])
-    w.enter(1, true)
+    w.enter(1, true, .None)
     hunt(c, mut m, mut s, mut o, rules, move w, if hide_dot { 2 } else { 0 }, c.with_name ?? true, false, last)
 }
 
@@ -110,7 +110,7 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
             let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.path) } else { known }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
-                if !h.rules.folders.skips(name, false) { w.enter(w.depth + 1, false) }
+                if !h.rules.folders.skips(name, false) { w.enter(w.depth + 1, false, .None) }
             } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
                 let shown: [u8] = shown_name(w.path, h.hide)
                 s.name.clear()
@@ -120,7 +120,15 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
                 if s.large > 0 { w.file = .Some(textlib.FilePart { from: 0, to: std.u64.MAX, size: s.large }) }
             }
         }
-        .Unread(code) => if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), code), true) },
+        .Unread(code) => if code == textlib.LOOP {
+            if !h.c.silent {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("grep: ")
+                t.push_bytes(shown_name(w.path, h.hide))
+                t.push_str(": warning: recursive directory loop\n")
+                w.out.message(t, false)
+            }
+        } else if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), code), true) },
         .Done => return false,
     }
     !w.out.quit

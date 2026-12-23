@@ -1,0 +1,416 @@
+/// What is wrong with a call, in GNU grep's words. This runs only when we can't answer a call and there
+/// is no original, so nothing here can change an answer.
+namespace gnugrep
+
+/// `text` ends with a newline. Without text the call is right, or `unsure` whether it is.
+pub struct Fault { text: std.bytes.Bytes, code: u8 = 2, unsure: bool = false }
+
+priv const HINT: str = "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n"
+
+/// Long options in GNU grep's order, with what they stand for: a letter where there is one. `:` takes a
+/// value, `?` may have one behind `=`.
+priv const LONG: [str; 50] = [
+    "basic-regexp G", "extended-regexp E", "fixed-regexp F", "fixed-strings F", "perl-regexp P", "after-context:A", "before-context:B", "binary-files:#",
+    "byte-offset b", "context:C", "color?%", "colour?%", "count c", "devices:D", "directories:d", "exclude:_", "exclude-from:@", "exclude-dir:_",
+    "file:f", "files-with-matches l", "files-without-match L", "group-separator:_", "help &", "include:_", "ignore-case i", "no-ignore-case +", "initial-tab T",
+    "label:_", "line-buffered +", "line-number n", "line-regexp x", "max-count:m", "no-filename h", "no-group-separator +", "no-messages s", "null Z", "null-data z",
+    "only-matching o", "quiet q", "recursive r", "dereference-recursive R", "regexp:e", "invert-match v", "silent q", "text a", "binary U", "unix-byte-offsets u", "version V", "with-filename H", "word-regexp w",
+]
+
+priv const TAKES: str = "ABCDXefmd"
+priv const KNOWN: str = "EFGPHILTUVZabchilLnoqRrsuvwxyz0123456789"
+
+priv fn has(s: str, b: u8) -> bool { for x in std.bytes.of_str(s) { if x == b { return true } }; false }
+
+priv fn Fault.of(text: str) -> Fault {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("grep: ")
+    t.push_str(text)
+    t.push_byte('\n')
+    Fault { text: t }
+}
+
+priv fn Fault.with(a: str, value: [u8], b: str) -> Fault {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("grep: ")
+    t.push_str(a)
+    t.push_bytes(value)
+    t.push_str(b)
+    t.push_byte('\n')
+    Fault { text: t }
+}
+
+priv fn Fault.hint(move f: Fault) -> Fault { f.text.push_str(HINT); f }
+
+/// Everything a check of the patterns needs.
+priv struct Said { syntax: u8 = 0u8, patterns: Vec<(std.bytes.Bytes, std.bytes.Bytes)>, given: bool = false, operands: Vec<std.bytes.Bytes>, unsure: bool = false, done: bool = false, old: u64 = 0, utf8: bool = true }
+
+pub fn find_fault(args: Vec<std.bytes.Bytes>, sorts: bool, utf8: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
+    let s: Said = Said { patterns: [], operands: [], utf8 }
+    let f: Fault = s.check(args, sorts)
+    if s.old > 0 && f.text.len() > 0 {
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        for _i in 0..s.old { t.push_str("grep: warning: --unix-byte-offsets (-u) is obsolete\n") }
+        t.push_bytes(f.text)
+        f.text = t
+    }
+    f
+}
+
+priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
+    let i: u64 = 0
+    while i < args.len() {
+        let a: std.bytes.Bytes = args[i].clone()
+        i += 1
+        if a.len() < 2 || a.byte(0) != '-' { s.operands.push(a); continue }
+        if std.bytes.eq(a, b"--") {
+            while i < args.len() { s.operands.push(args[i].clone()); i += 1 }
+            break
+        }
+        if a.byte(1) == '-' {
+            let eq: u64 = std.bytes.find_byte(a, 2, a.len(), '=')
+            let name: [u8] = a.view_range(2, eq)
+            let found: Vec<u64> = []
+            let exact: Option<u64> = .None
+            for k in 0..LONG.len {
+                let l: Vec<u8> = std.bytes.of_str(LONG[k])
+                if std.bytes.eq(l[..l.len() - 2], name) { exact = .Some(k) }
+                if l.len() - 2 >= name.len && std.bytes.eq(l[..name.len], name) { found.push(k) }
+            }
+            if exact is .Some(k) { found = [k] }
+            let same: bool = found.len() > 0
+            for k in found { same = same && std.bytes.eq(std.bytes.of_str(LONG[k])[std.bytes.of_str(LONG[k]).len() - 2..], std.bytes.of_str(LONG[found[0]])[std.bytes.of_str(LONG[found[0]]).len() - 2..]) }
+            if found.len() == 0 { return Fault.with("unrecognized option '", a, "'").hint() }
+            if !same {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("grep: option '")
+                t.push_bytes(a)
+                t.push_str("' is ambiguous; possibilities:")
+                for k in found { let l: Vec<u8> = std.bytes.of_str(LONG[k]); t.push_str(" '--"); t.push_bytes(l[..l.len() - 2]); t.push_byte('\'') }
+                t.push_byte('\n')
+                return Fault { text: t }.hint()
+            }
+            let l: Vec<u8> = std.bytes.of_str(LONG[found[0]])
+            let kind: u8 = l[l.len() - 2]
+            let full: std.bytes.Bytes = std.bytes.Bytes.new()
+            full.push_bytes(l[..l.len() - 2])
+            let value: std.bytes.Bytes = std.bytes.Bytes.new()
+            if eq < a.len() {
+                if kind == ' ' { return Fault.with("option '--", full, "' doesn't allow an argument").hint() }
+                value.push_bytes(a.view_range(eq + 1, a.len()))
+            } else if kind == ':' {
+                if i >= args.len() { return Fault.with("option '--", full, "' requires an argument").hint() }
+                value = args[i].clone()
+                i += 1
+            }
+            if s.take(l[l.len() - 1], value) is .Some(f) { return f }
+        } else {
+            let j: u64 = 1
+            while j < a.len() {
+                let b: u8 = a.byte(j)
+                j += 1
+                let value: std.bytes.Bytes = std.bytes.Bytes.new()
+                if has(TAKES, b) {
+                    if j < a.len() { value.push_bytes(a.view_range(j, a.len())) } else {
+                        if i >= args.len() { return Fault.with("option requires an argument -- '", [b], "'").hint() }
+                        value = args[i].clone()
+                        i += 1
+                    }
+                    j = a.len()
+                } else if !has(KNOWN, b) { return Fault.with("invalid option -- '", [b], "'").hint() }
+                if s.take(b, value) is .Some(f) { return f }
+            }
+        }
+        if s.done { return Fault { text: std.bytes.Bytes.new() } }
+    }
+    if !s.given {
+        if s.operands.len() == 0 { return Fault { text: std.bytes.Bytes.new() }.hint() }
+        s.patterns.push((s.operands[0].clone(), std.bytes.Bytes.new()))
+    }
+    let all: Fault = Fault { text: std.bytes.Bytes.new(), unsure: s.unsure }
+    if s.syntax == 'P' { all.unsure = true }
+    if s.syntax == 'F' || s.syntax == 'P' || s.unsure { return all }
+    // The original looks for this one only when all the rest is right.
+    let swapped: bool = false
+    let wrong: Vec<std.bytes.Bytes> = []
+    for (text, file) in s.patterns {
+        let at: u64 = 0
+        let line: u64 = 1
+        while true {
+            let end: u64 = std.bytes.find_byte(text, at, text.len(), '\n')
+            match pattern_fault(text.view_range(at, end), s.syntax == 'E', sorts) {
+                .Wrong(why) => {
+                    // It reads each line only once.
+                    let again: bool = false
+                    for x in wrong { again = again || std.bytes.eq(x, text.view_range(at, end)) }
+                    if again { if end >= text.len() { break }; continue_line(mut at, mut line, end); continue }
+                    let w: std.bytes.Bytes = std.bytes.Bytes.new()
+                    w.push_bytes(text.view_range(at, end))
+                    wrong.push(w)
+                    if why == "Trailing backslash" && (s.patterns.len() > 1 || std.bytes.count_byte(text, '\n') > 0) { all.unsure = true; continue_line(mut at, mut line, end); if end >= text.len() { break }; continue }
+                    all.text.push_str("grep: ")
+                    if file.len() > 0 { all.text.push_bytes(file); all.text.push_byte(':'); all.text.push_u64(line); all.text.push_str(": ") }
+                    all.text.push_str(why)
+                    all.text.push_byte('\n')
+                }
+                .Unsure => all.unsure = true,
+                .Swapped => swapped = true,
+                .Fine => {}
+            }
+            if end >= text.len() { break }
+            continue_line(mut at, mut line, end)
+        }
+    }
+    if all.text.len() == 0 && !all.unsure && swapped { return Fault.of("character class syntax is [[:space:]], not [:space:]") }
+    if all.unsure { all.text.clear() }
+    all
+}
+
+priv fn continue_line(mut at: u64, mut line: u64, end: u64) { at = end + 1; line += 1 }
+
+/// Takes one option. A fault ends the reading at once, as in the original.
+priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.os.Libc, textlib.Sys } {
+    if b == 'E' || b == 'F' || b == 'G' || b == 'P' {
+        if s.syntax != 0u8 && s.syntax != b { return .Some(Fault.of("conflicting matchers specified")) }
+        s.syntax = b
+    } else if b == 'm' {
+        let digits: [u8] = if value.len > 1 && (value[0] == '-' || value[0] == '+') { value[1..] } else { value }
+        if !is_number(digits) { return .Some(Fault.of("invalid max count")) }
+        // With 0 the original looks at nothing else.
+        let zero: bool = true
+        for d in digits { zero = zero && d == '0' }
+        if zero { s.unsure = true }
+    } else if b == 'A' || b == 'B' || b == 'C' {
+        if !is_number(value) { return .Some(Fault.with("", value, ": invalid context length argument")) }
+    } else if b == 'e' {
+        s.given = true
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_bytes(value)
+        s.patterns.push((t, std.bytes.Bytes.new()))
+    } else if b == 'f' {
+        s.given = true
+        // What came from a pipe was read already.
+        if std.bytes.eq(value, b"-") || std.bytes.starts_with(value, b"/dev/") || std.bytes.starts_with(value, b"/proc/") { s.unsure = true; return .None }
+        let fd: i32 = textlib.open_path(value, 0x80800) catch { std.os.Errno { code } => return .Some(Fault { text: error_line(value, code) }) }
+        let text: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got: i64 = 1
+        while got > 0 {
+            let have: u64 = text.len()
+            text.resize(have + 65536, 0)
+            got = read_some(fd, mut text.slice_mut(have, have + 65536))
+            text.truncate(have + (if got > 0 { got.to_u64() } else { 0 }))
+        }
+        std.os.close_quiet(std.os.from_raw(fd))
+        if got < 0 { return .Some(Fault { text: error_line(value, (0 - got).to_i32()) }) }
+        if text.len() == 0 { return .None }
+        if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
+        let name: std.bytes.Bytes = std.bytes.Bytes.new()
+        name.push_bytes(value)
+        s.patterns.push((text, name))
+    } else if b == 'D' {
+        if !std.bytes.eq(value, b"read") && !std.bytes.eq(value, b"skip") { return .Some(Fault.of("unknown devices method")) }
+    } else if b == '#' {
+        if !std.bytes.eq(value, b"binary") && !std.bytes.eq(value, b"text") && !std.bytes.eq(value, b"without-match") { return .Some(Fault.of("unknown binary-files type")) }
+    } else if b == '&' || b == 'V' { s.done = true } else if b == 'u' { s.old += 1 } else if b == 'X' {
+        let known: bool = false
+        for x in ["grep", "egrep", "fgrep", "awk", "gawk", "posixawk", "perl"] { known = known || std.bytes.eq(value, std.bytes.of_str(x)) }
+        if !known { return .Some(Fault.with("invalid matcher ", value, "")) }
+        s.unsure = true
+    } else if b == 'd' {
+        for x in ["read", "recurse", "skip"] { if value.len > 0 && std.bytes.starts_with(std.bytes.of_str(x), value) { return .None } }
+        let (l, q) = if s.utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str("grep: ")
+        t.push_str(if value.len == 0 || std.bytes.eq(value, b"re") || std.bytes.eq(value, b"r") { "ambiguous argument " } else { "invalid argument " })
+        textlib.push_quoted(mut t, value, s.utf8)
+        t.push_str(" for ${l}--directories${q}\nValid arguments are:\n  - ${l}read${q}\n  - ${l}recurse${q}\n  - ${l}skip${q}\n")
+        let f: Fault = Fault { text: t, code: 1u8 }
+        return .Some(f.hint())
+    } else if b == '@' || b == '%' { s.unsure = true }
+    .None
+}
+
+/// As `strtol` reads it, but not below 0.
+priv fn is_number(all: [u8]) -> bool {
+    let at: u64 = 0
+    while at < all.len && (all[at] == ' ' || (all[at] >= 9u8 && all[at] <= 13u8)) { at += 1 }
+    let minus: bool = at < all.len && all[at] == '-'
+    if at < all.len && (minus || all[at] == '+') { at += 1 }
+    let d: [u8] = all[at..]
+    if d.len == 0 { return false }
+    if minus { for b in d { if b != '0' { return false } } }
+    for b in d { if b < '0' || b > '9' { return false } }
+    true
+}
+
+priv enum Verdict { Fine, Unsure, Wrong(str), Swapped }
+
+priv const OPEN_SET: str = "Unmatched [, [^, [:, [., or [="
+
+/// The first fault in one pattern.
+priv fn pattern_fault(p: [u8], extended: bool, sorts: bool) -> Verdict {
+    let open: Vec<u64> = []
+    let whole: [bool; 10] = [false; 10]
+    let groups: u64 = 0
+    let unsure: bool = false
+    let swapped: bool = false
+    let odd: bool = false
+    // Where a repeat has nothing before it, and is plain text or a warning.
+    let start: bool = true
+    let at: u64 = 0
+    while at < p.len {
+        let c: u8 = p[at]
+        let escaped: bool = c == '\\'
+        if escaped {
+            if at + 1 == p.len { return .Wrong("Trailing backslash") }
+            c = p[at + 1]
+            if c >= '1' && c <= '9' && !whole[(c - '0').to_u64()] { return .Wrong("Invalid back reference") }
+        }
+        let begins: bool = start
+        start = (c == '(' || c == '|') && escaped != extended || (c == '^' && !escaped && (begins || extended)) || (c == '$' && !escaped && extended)
+        // The original warns about these, or reads what follows in its own way.
+        if extended && begins && !escaped && (c == '*' || c == '+' || c == '?') { return .Unsure }
+        if escaped && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '<' || c == '>' || c == '`' || c == '\'') { odd = true } else if odd && c == '{' { return .Unsure } else { odd = false }
+        at += if escaped { 2 } else { 1 }
+        if c == '[' && !escaped {
+            match set_fault(p, at, sorts) {
+                .Ok(next, sure) => {
+                    swapped = swapped || (p[at] == ':' && next > at + 2 && p[next - 2] == ':')
+                    at = next
+                    unsure = unsure || !sure
+                }
+                .Bad(why) => return .Wrong(why),
+                .Unknown => return .Unsure,
+            }
+        } else if c == '(' && escaped != extended {
+            groups += 1
+            open.push(groups)
+        } else if c == ')' && escaped != extended {
+            if open.len() == 0 { if !extended { return .Wrong("Unmatched ) or \\)") } } else {
+                let g: u64 = open[open.len() - 1]
+                open.truncate(open.len() - 1)
+                if g < 10 { whole[g] = true }
+            }
+        } else if c == '{' && escaped != extended {
+            if begins { unsure = unsure || extended; continue }
+            let i: u64 = at
+            if extended {
+                let (low, a) = digits(p, mut i)
+                let (high, b) = (low, a)
+                let comma: bool = i < p.len && p[i] == ','
+                if comma { i += 1; let (h, n) = digits(p, mut i); high = h; b = n }
+                // Anything else is plain text.
+                if i >= p.len || p[i] != '}' || (a == 0 && !comma) { continue }
+                if comma && b > 0 && low > high { return .Wrong("Invalid content of \\{\\}") }
+                if low > 32767 || (b > 0 && high > 32767) { return .Wrong("Regular expression too big") }
+                at = i + 1
+            } else {
+                let low: Option<u64> = bound(p, mut i)
+                let high: Option<u64> = low
+                let empty: bool = false
+                if i < p.len && p[i] == ',' {
+                    if low is .None { return .Wrong("Invalid content of \\{\\}") }
+                    i += 1
+                    empty = i + 1 < p.len && p[i] == '\\' && p[i + 1] == '}'
+                    high = bound(p, mut i)
+                } else if i == at { low = .None }
+                if i >= p.len { return .Wrong("Unmatched \\{") }
+                if p[i] == ',' { return .Wrong("Invalid content of \\{\\}") }
+                let .Some(l) = low else { return .Wrong("Invalid content of \\{\\}") }
+                let .Some(h) = high else { return .Wrong("Invalid content of \\{\\}") }
+                if !empty && l > h { return .Wrong("Invalid content of \\{\\}") }
+                if l > 32767 || h > 32767 { return .Wrong("Regular expression too big") }
+                at = i + 2
+            }
+        }
+    }
+    if open.len() > 0 { return .Wrong("Unmatched ( or \\(") }
+    if unsure { .Unsure } else if swapped { .Swapped } else { .Fine }
+}
+
+/// The number up to the next `,` or `\}`, 0 without any digit, or `.None` if something else is there.
+priv fn bound(p: [u8], mut i: u64) -> Option<u64> {
+    let n: Option<u64> = .Some(0)
+    while i < p.len && p[i] != ',' {
+        if p[i] == '\\' {
+            if i + 1 < p.len && p[i + 1] == '}' { break }
+            n = .None
+            i += if i + 1 < p.len { 2 } else { 1 }
+            continue
+        }
+        if p[i] < '0' || p[i] > '9' { n = .None } else if n is .Some(k) { n = .Some(if k < 1000000 { k * 10 + (p[i] - '0').to_u64() } else { k }) }
+        i += 1
+    }
+    n
+}
+
+/// A number at `i` and how many digits it has.
+priv fn digits(p: [u8], mut i: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let k: u64 = 0
+    while i < p.len && p[i] >= '0' && p[i] <= '9' {
+        if n < 1000000 { n = n * 10 + (p[i] - '0').to_u64() }
+        i += 1
+        k += 1
+    }
+    (n, k)
+}
+
+/// Two small letters, two capitals or two digits, whose order is the same everywhere.
+priv fn is_alike(a: u32, b: u32) -> bool {
+    for (from, to) in [(97u32, 122u32), (65u32, 90u32), (48u32, 57u32)] { if a >= from && a <= to && b >= from && b <= to { return true } }
+    false
+}
+
+priv enum Set { Ok(u64, bool), Bad(str), Unknown }
+
+/// The set that begins before `from`: where it ends, or what is wrong with it.
+priv fn set_fault(p: [u8], from: u64, sorts: bool) -> Set {
+    let i: u64 = from
+    if i < p.len && p[i] == '^' { i += 1 }
+    if i >= p.len { return .Bad("Invalid regular expression") }
+    let sure: bool = true
+    let first: bool = true
+    let last: Option<u32> = .None
+    while true {
+        if i >= p.len { return .Bad(OPEN_SET) }
+        if p[i] == ']' && !first { break }
+        first = false
+        let here: Option<u32> = .None
+        let class: bool = false
+        if p[i] == '[' && i + 1 < p.len && (p[i + 1] == ':' || p[i + 1] == '.' || p[i + 1] == '=') {
+            let kind: u8 = p[i + 1]
+            let end: u64 = i + 2
+            while end + 1 < p.len && !(p[end] == kind && p[end + 1] == ']') { end += 1 }
+            if end + 1 >= p.len { return .Bad(OPEN_SET) }
+            let name: [u8] = p[i + 2..end]
+            if kind == ':' {
+                let known: bool = false
+                for x in ["alpha", "digit", "alnum", "upper", "lower", "space", "blank", "punct", "print", "graph", "xdigit", "cntrl"] { known = known || std.bytes.eq(name, std.bytes.of_str(x)) }
+                if !known { return .Bad("Invalid character class name") }
+                class = true
+            } else {
+                let width: u64 = if name.len == 0 { 0 } else { std.bytes.utf8_step(name, 0) catch { std.Malformed { .. } => 1 } }
+                if width != name.len || name.len == 0 { return .Bad("Invalid collation character") }
+                here = .Some(textlib.decode(name, 0, width))
+            }
+            i = end + 2
+        } else {
+            let width: u64 = std.bytes.utf8_step(p, i) catch { std.Malformed { .. } => 0 }
+            if width == 0 { sure = false; i += 1 } else { here = .Some(textlib.decode(p, i, width)); i += width }
+        }
+        if last is .Some(low) {
+            last = .None
+            if class { return .Bad("Invalid range end") }
+            if here is .Some(high) { if low > high { return if low > 127u32 { .Unknown } else if !sorts || is_alike(low, high) { .Bad("Invalid range end") } else { .Unknown } } else if sorts && !is_alike(low, high) { return .Unknown } } else { sure = false }
+            continue
+        }
+        if i + 1 < p.len && p[i] == '-' && p[i + 1] != ']' {
+            if class { return .Bad("Invalid range end") }
+            i += 1
+            last = here
+            if here is .None { sure = false }
+        }
+    }
+    .Ok(i + 1, sure)
+}

@@ -39,6 +39,10 @@ pub struct Expression {
     pending: Pending
     /// The folder that find began in, open, or -1.
     home: i32 = -1
+    /// Messages, and so answers, are those of en_US.
+    english: bool = false
+    /// One file at a time: see [[Expression.is_serial]].
+    serial: bool = false
     root: u64
     /// What a folder holds comes before the folder.
     depth_first: bool = false

@@ -161,7 +161,21 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
             v.stat_failed = false
             v.pruned = false
             if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR {
-                if v.status(r.utf8, mut o) { if v.stat is .Some(st) { v.kind = kind_of_mode(std.sys.stat_mode(st)) } } else { v.kind = textlib.DT_UNKNOWN }
+                if v.status(r.utf8, mut o) { if v.stat is .Some(st) { v.kind = kind_of_mode(std.sys.stat_mode(st)) } }
+                // What the kernel called a folder stays one, unless it is gone or closed to us: better too
+                // few deletions than one too many.
+                else if e.kind != textlib.DT_DIR || v.why == 13 || v.why == 2 { v.kind = textlib.DT_UNKNOWN }
+            }
+        }
+        if !fresh && v.kind == textlib.DT_DIR {
+            if v.id() is .Some(id) {
+                let up: Option<u64> = .None
+                for i in 0..levels.len() { if levels[i].device == id.device && levels[i].number == id.number { up = .Some(i); break } }
+                if up is .Some(i) {
+                    let _ = r.turn(mut v, mut o, false)
+                    o.message(loop_text(v.path, v.root_len, i, r.utf8), true)
+                    continue
+                }
             }
         }
         fresh = false
@@ -175,7 +189,7 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
     // What waits for the starting point itself runs at the very end, in the order of the words.
     if v.quit { r.expression.complete_all(mut v.pending, false, r.utf8, mut o) }
     for l in levels { if l.fd >= 0 { std.os.close_quiet(std.os.from_raw(l.fd)) } }
-    if v.quit { finish(mut o) }
+    if v.quit { v.pending.give_back(); finish(mut o) }
     r.expression.pending = std.mem.replace(mut v.pending, Pending.new())
     move r.expression
 }

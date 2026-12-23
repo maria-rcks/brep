@@ -14,7 +14,7 @@ priv const FEW_NS: u64 = 2000000
 priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: true, least: 1024, folder: 128 }
 
 priv fn Visit.new(root_len: u64) -> Visit {
-    Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, folder: .None, last_depth: 0, pending: Pending.new(), pruned: false, quit: false }
+    Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, why: 0, folder: .None, last_depth: 0, pending: Pending.new(), pruned: false, quit: false }
 }
 
 /// Deals with the next file of the walk in `w`. False when there is none, or `-quit` ended it.
@@ -25,7 +25,8 @@ priv fn Run.step(r: Run, mut v: Visit, mut w: textlib.Walker) -> bool needs { st
             let inside: bool = r.look(mut v, mut w, kind)
             std.mem.swap(mut v.path, mut w.path)
             if v.quit { w.out.quit = true; return false }
-            if inside { w.enter(w.depth + 1, false) }
+            w.out.room()
+            if inside { w.enter(w.depth + 1, false, v.id()) }
         }
         .Unread(code) => w.out.message(trouble(w.path, code, r.utf8), true),
         .Done => return false,
@@ -45,23 +46,31 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     // The same thread may have met `-quit` in an earlier piece that wasn't printed.
     v.quit = false
     // Without search permission in a folder the original can't tell what it holds and says so.
-    if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && w.note == 0) {
-        let st: Option<std.sys.CStat> = try { .Some(textlib.stat_path(v.path)?) } catch {
-            std.os.Errno { code } => { w.note = code; .None }
-        }
+    let failed: i32 = if w.note > 0 { w.note } else { 0 }
+    if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && failed == 0) {
+        let st: Option<std.sys.CStat> = try { .Some(v.lstat()?) } catch { std.os.Errno { code } => { failed = code; .None } }
         if st is .Some(s) {
             v.stat = .Some(s)
             v.kind = kind_of_mode(std.sys.stat_mode(s))
-            w.note = SEARCHABLE
         }
+        if w.note == 0 { w.note = if failed > 0 { failed } else { SEARCHABLE } }
         w.keep_note(w.note)
     }
-    if kind == textlib.DT_DIR && w.note > 0 {
+    if kind == textlib.DT_DIR && failed > 0 {
         w.out.odd = true
-        w.out.message(trouble(v.path, w.note, r.utf8), true)
+        w.out.message(trouble(v.path, failed, r.utf8), true)
         v.stat_failed = true
         // The original no longer knows what this is.
         v.kind = textlib.DT_UNKNOWN
+    }
+    // A folder on its own path is left out before anything else is asked about it.
+    if v.kind == textlib.DT_DIR {
+        if v.id() is .Some(id) {
+            if w.loops_to(id, v.depth) is .Some(up) {
+                w.out.message(loop_text(v.path, r.root_len, up, r.utf8), true)
+                return false
+            }
+        }
     }
     if v.depth >= r.expression.min_depth {
         let _ = r.expression.holds(r.expression.root, mut v, r.utf8, mut w.out)
@@ -100,7 +109,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
 
     let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
     w.path.push_bytes(root)
-    w.enter(1, false)
+    w.enter(1, false, v.id())
     v = Visit.new(root.len)
     let began: u64 = std.perf.now_ns()
     let done: bool = true
