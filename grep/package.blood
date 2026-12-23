@@ -1,0 +1,11 @@
+/// `grep` with GNU grep's options and output, on bgrep's matching engine.
+Package {
+    name: "gnugrep"
+    entry: "gnugrep.main"
+    deps: [
+        Dep { name: "textlib", source: .Path { path: "../lib" }, allow_ffi: true }
+        Dep { name: "bgrep", source: .Git { url: "https://github.com/anomalyco/blood.git", tag: "v0.0.19", path: "apps/bgrep" }, caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "regex", source: .Blood }
+    ]
+    ffi: Ffi {}
+}

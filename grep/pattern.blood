@@ -1,0 +1,699 @@
+/// Reads GNU basic, extended and fixed patterns into a small tree.
+///
+/// Anything whose meaning in GNU grep is unusual, an error or a warning fails with [[Defer]],
+/// and the caller runs the original instead.
+namespace gnugrep
+
+/// This call belongs to the original program.
+@derive(Copy)
+pub struct Defer {}
+
+pub const NONE: u32 = 0xFFFFFFFFu32
+
+priv const MAX_DEPTH: u64 = 60
+priv const MAX_REPEAT: u32 = 1000u32
+priv const MAX_PATTERN: u64 = 20000
+
+@derive(Copy, Eq)
+pub enum Syntax { Basic, Extended, Fixed }
+
+@derive(Copy, Eq)
+pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, WordStart, WordEnd }
+
+/// `Char`: `a` is the character. `Set`: `a` is its index. `Cat` and `Alt`: `a` and `b` are nodes.
+/// `Repeat`: `a` is a node, repeated `lo` to `hi` times ([[NONE]] for no limit).
+@derive(Copy)
+pub struct Node { kind: Kind, a: u32 = 0, b: u32 = 0, lo: u32 = 0, hi: u32 = 0 }
+
+pub const CLASS_WORD: u32 = 1u32
+pub const CLASS_SPACE: u32 = 2u32
+pub const CLASS_ALPHA: u32 = 4u32
+pub const CLASS_NOT_WORD: u32 = 8u32
+pub const CLASS_NOT_SPACE: u32 = 16u32
+
+/// Characters in any of the ranges `lo[i]..=hi[i]` or `classes`, or all others when `neg`.
+pub struct CharSet { neg: bool, classes: u32, lo: Vec<u32>, hi: Vec<u32> }
+
+pub struct Tree {
+    utf8: bool
+    nodes: Vec<Node>
+    sets: Vec<CharSet>
+    root: u32
+    /// How many patterns were given, one a line.
+    patterns: u64
+    /// The alternatives, when every one is plain text.
+    literals: Vec<str>
+    all_literal: bool
+    /// Something here can match a character past ASCII, or cares what kind of character is there.
+    wide: bool
+    /// Has a word boundary.
+    edges: bool
+    /// Has one of those, `^` or `$`.
+    anchors: bool
+    /// Holds a character past ASCII itself.
+    non_ascii: bool
+    /// Holds `i` or `s`, whose other cases include `ı` and `ſ`.
+    odd_case: bool
+}
+
+priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool }
+
+@derive(Copy, Eq)
+priv enum Token { End, Open, Close, Bar, Star, Plus, Quest, Brace, Hat, Dollar, Dot, Bracket, Escape, Char }
+
+/// Every line of every pattern in `texts` is one alternative.
+pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, fold: bool) -> Tree fails { Defer } {
+    let t: Tree = Tree {
+        utf8,
+        nodes: [], sets: [], root: NONE, patterns: 0, literals: [], all_literal: true, wide: false, edges: false, anchors: false,
+        non_ascii: false, odd_case: false,
+    }
+    let total: u64 = 0
+    for text in texts {
+        total += text.len
+        if total > MAX_PATTERN { fail Defer {} }
+        for line in text.split("\n") {
+            let bytes: Vec<u8> = std.bytes.of_str(line)
+            if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { fail Defer {} }
+            let one: u32 = if syntax is .Fixed {
+                t.literals.push(line.clone())
+                read_fixed(mut t, bytes, utf8)
+            } else {
+                read_line(mut t, bytes, syntax, utf8, fold)?
+            }
+            t.patterns += 1
+            t.root = if t.root == NONE { one } else { t.node(Node { kind: .Alt, a: t.root, b: one }) }
+        }
+    }
+    t
+}
+
+priv fn Tree.node(mut t: Tree, n: Node) -> u32 {
+    t.nodes.push(n)
+    (t.nodes.len() - 1).to_u32()
+}
+
+priv fn Tree.char(mut t: Tree, c: u32) -> u32 {
+    if c >= 128u32 { t.non_ascii = true }
+    if c == 105u32 || c == 73u32 || c == 115u32 || c == 83u32 { t.odd_case = true }
+    t.node(Node { kind: .Char, a: c })
+}
+
+priv fn Tree.join(mut t: Tree, left: u32, right: u32) -> u32 {
+    if left == NONE { return right }
+    if right == NONE { return left }
+    t.node(Node { kind: .Cat, a: left, b: right })
+}
+
+/// Whether the node at `root` holds `^`, `$` or a word's edge.
+priv fn Tree.has_anchor(t: Tree, root: u32) -> bool {
+    if !t.anchors { return false }
+    let work: Vec<u32> = [root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        match n.kind {
+            .LineStart | .LineEnd | .Edge | .WordStart | .WordEnd => return true,
+            .Cat | .Alt => {
+                work.push(n.a)
+                work.push(n.b)
+            }
+            .Repeat => work.push(n.a),
+            _ => {}
+        }
+    }
+    false
+}
+
+priv fn read_fixed(mut t: Tree, bytes: Vec<u8>, utf8: bool) -> u32 {
+    let r: Reader = Reader { text: bytes.clone(), at: 0, syntax: .Fixed, utf8, fold: false }
+    let all: u32 = NONE
+    while r.at < r.text.len() {
+        let c: u32 = r.take_char()
+        let one: u32 = t.char(c)
+        all = t.join(all, one)
+    }
+    if all == NONE { t.node(Node { kind: .Empty }) } else { all }
+}
+
+priv fn read_line(mut t: Tree, bytes: Vec<u8>, syntax: Syntax, utf8: bool, fold: bool) -> u32 fails { Defer } {
+    let r: Reader = Reader { text: bytes.clone(), at: 0, syntax, utf8, fold }
+    let root: u32 = read_alt(mut t, mut r, 0)?
+    if r.at < r.text.len() { fail Defer {} }
+    if t.all_literal { t.collect_literals(root, utf8) }
+    root
+}
+
+/// Adds the alternatives under `root` to `literals`, or clears `all_literal`.
+priv fn Tree.collect_literals(mut t: Tree, root: u32, utf8: bool) {
+    let work: Vec<u32> = [root]
+    let found: Vec<str> = []
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        if n.kind is .Alt {
+            work.push(n.b)
+            work.push(n.a)
+            continue
+        }
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        if !t.plain_text(at, utf8, mut out) || out.len() == 0 {
+            t.all_literal = false
+            return
+        }
+        found.push(out.to_str() catch { std.Malformed { .. } => { t.all_literal = false; return } })
+    }
+    for f in found { t.literals.push(f.clone()) }
+}
+
+priv fn Tree.plain_text(t: Tree, root: u32, utf8: bool, mut out: std.bytes.Bytes) -> bool {
+    let work: Vec<u32> = [root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        match n.kind {
+            .Cat => {
+                work.push(n.b)
+                work.push(n.a)
+            }
+            .Char => if utf8 { let _ = out.push_scalar(n.a) } else { out.push_byte(n.a.to_u8()) },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The next character. Outside UTF-8 each byte is one.
+priv fn Reader.take_char(mut r: Reader) -> u32 {
+    let b: u8 = r.text[r.at]
+    if b < 128u8 || !r.utf8 {
+        r.at += 1
+        return b.to_u32()
+    }
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(r.text, r.at) catch {
+        std.Malformed { .. } => { r.at += 1; return b.to_u32() }
+    }
+    r.at += d.len
+    d.c
+}
+
+/// The token at `at`, and how many bytes it takes.
+priv fn Reader.peek(r: Reader, at: u64) -> (Token, u64) {
+    if at >= r.text.len() { return (.End, 0) }
+    let c: u8 = r.text[at]
+    let basic: bool = r.syntax is .Basic
+    if c == '\\' {
+        if at + 1 >= r.text.len() { return (.Escape, 1) }
+        let d: u8 = r.text[at + 1]
+        if basic {
+            let t: Token = if d == '(' { .Open } else if d == ')' { .Close } else if d == '|' { .Bar }
+                else if d == '+' { .Plus } else if d == '?' { .Quest } else if d == '{' { .Brace } else { .Escape }
+            return (t, 2)
+        }
+        return (.Escape, 2)
+    }
+    if c == '*' { return (.Star, 1) }
+    if c == '.' { return (.Dot, 1) }
+    if c == '[' { return (.Bracket, 1) }
+    if c == '^' { return (.Hat, 1) }
+    if c == '$' { return (.Dollar, 1) }
+    if !basic {
+        if c == '(' { return (.Open, 1) }
+        if c == ')' { return (.Close, 1) }
+        if c == '|' { return (.Bar, 1) }
+        if c == '+' { return (.Plus, 1) }
+        if c == '?' { return (.Quest, 1) }
+        if c == '{' { return (.Brace, 1) }
+    }
+    (.Char, 1)
+}
+
+priv fn read_alt(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer } {
+    if depth > MAX_DEPTH { fail Defer {} }
+    let all: u32 = read_branch(mut t, mut r, depth)?
+    loop {
+        let (tok, width) = r.peek(r.at)
+        if !(tok is .Bar) { break }
+        r.at += width
+        let next: u32 = read_branch(mut t, mut r, depth)?
+        all = t.node(Node { kind: .Alt, a: all, b: next })
+        continue
+    }
+    all
+}
+
+priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer } {
+    // `done` holds everything before `last`, the piece a repeat would apply to.
+    let done: u32 = NONE
+    let last: u32 = NONE
+    let first: bool = true
+    let repeatable: bool = false
+    while true {
+        let (tok, width) = r.peek(r.at)
+        if tok is .End | .Close | .Bar { break }
+        if tok is .Star | .Plus | .Quest | .Brace {
+            if tok is .Brace {
+                let from: u64 = r.at + width
+                let (ok, lo, hi, after) = r.interval(from)
+                if !repeatable { fail Defer {} }
+                if !ok {
+                    if r.syntax is .Basic { fail Defer {} }
+                    // Only a brace that can't be meant as a count is an ordinary character.
+                    let next: u8 = if from < r.text.len() { r.text[from] } else { 0u8 }
+                    if next == ',' || next == '}' || (next >= '0' && next <= '9') { fail Defer {} }
+                    r.at += 1
+                    done = t.join(done, last)
+                    last = t.char(123u32)
+                    repeatable = true
+                    first = false
+                    continue
+                }
+                if lo > MAX_REPEAT || (hi != NONE && (hi > MAX_REPEAT || hi < lo)) { fail Defer {} }
+                // glibc drops the piece, and then reads the rest of the pattern in another way.
+                if hi == 0u32 { fail Defer {} }
+                if t.has_anchor(last) { fail Defer {} }
+                last = t.node(Node { kind: .Repeat, a: last, lo, hi })
+                r.at = after
+                continue
+            }
+            if !repeatable {
+                if !(r.syntax is .Basic && tok is .Star) { fail Defer {} }
+                r.at += 1
+                done = t.join(done, last)
+                last = t.char(42u32)
+                repeatable = true
+                first = false
+                continue
+            }
+            let lo: u32 = if tok is .Plus { 1u32 } else { 0u32 }
+            let hi: u32 = if tok is .Quest { 1u32 } else { NONE }
+            // glibc misses matches when an anchor is in a piece that repeats, except with `*` and `?`.
+            if lo > 0u32 && t.has_anchor(last) { fail Defer {} }
+            last = t.node(Node { kind: .Repeat, a: last, lo, hi })
+            r.at += width
+            continue
+        }
+        let piece: u32 = NONE
+        let can_repeat: bool = true
+        let anchor: bool = false
+        match tok {
+            .Open => {
+                r.at += width
+                piece = read_alt(mut t, mut r, depth + 1)?
+                let (close, close_width) = r.peek(r.at)
+                if !(close is .Close) { fail Defer {} }
+                r.at += close_width
+            }
+            .Dot => {
+                r.at += 1
+                t.wide = true
+                piece = t.node(Node { kind: .Any })
+            }
+            .Bracket => {
+                r.at += 1
+                piece = read_bracket(mut t, mut r)?
+            }
+            .Hat => {
+                r.at += 1
+                if r.syntax is .Extended || first {
+                    t.anchors = true
+                    piece = t.node(Node { kind: .LineStart })
+                    can_repeat = false
+                    anchor = true
+                } else {
+                    piece = t.char(94u32)
+                }
+            }
+            .Dollar => {
+                r.at += 1
+                let (after, _w) = r.peek(r.at)
+                if r.syntax is .Extended || after is .End | .Close | .Bar {
+                    // `^$x` can't match, yet with `-x` GNU grep takes it for `x`.
+                    if last != NONE && t.nodes[last.to_u64()].kind is .LineStart && !(after is .End | .Close | .Bar) { fail Defer {} }
+                    t.anchors = true
+                    piece = t.node(Node { kind: .LineEnd })
+                    can_repeat = false
+                } else {
+                    piece = t.char(36u32)
+                }
+            }
+            .Escape => {
+                if width < 2 { fail Defer {} }
+                r.at += 1
+                let (node, rep) = read_escape(mut t, mut r)?
+                piece = node
+                can_repeat = rep
+            }
+            _ => {
+                let c: u32 = r.take_char()
+                piece = t.char(c)
+            }
+        }
+        done = t.join(done, last)
+        last = piece
+        // In a basic pattern `*` right after a leading `^` is an ordinary character.
+        repeatable = can_repeat
+        if !anchor { first = false }
+        if !can_repeat && !(anchor && r.syntax is .Basic) {
+            let (next, _w) = r.peek(r.at)
+            if next is .Star | .Plus | .Quest { fail Defer {} }
+        }
+        if anchor { first = false }
+    }
+    let all: u32 = t.join(done, last)
+    if all == NONE { t.node(Node { kind: .Empty }) } else { all }
+}
+
+/// Reads `N}`, `N,}`, `,N}`, `,}` or `N,N}` (closed by `\}` in a basic pattern) from `from`:
+/// whether it is one, both limits, and the byte after it.
+priv fn Reader.interval(r: Reader, from: u64) -> (bool, u32, u32, u64) {
+    let bad: (bool, u32, u32, u64) = (false, 0u32, 0u32, 0)
+    let at: u64 = from
+    let n: u64 = r.text.len()
+    let lo: u32 = 0u32
+    let digits: u64 = 0
+    while at < n && r.text[at] >= '0' && r.text[at] <= '9' {
+        if digits > 6 { return bad }
+        lo = lo * 10u32 + (r.text[at] - '0').to_u32()
+        digits += 1
+        at += 1
+    }
+    let hi: u32 = lo
+    if at < n && r.text[at] == ',' {
+        at += 1
+        hi = NONE
+        let more: u64 = 0
+        let v: u32 = 0u32
+        while at < n && r.text[at] >= '0' && r.text[at] <= '9' {
+            if more > 6 { return bad }
+            v = v * 10u32 + (r.text[at] - '0').to_u32()
+            more += 1
+            at += 1
+        }
+        if more > 0 { hi = v }
+    } else if digits == 0 {
+        return bad
+    }
+    if r.syntax is .Basic {
+        if at + 1 < n && r.text[at] == '\\' && r.text[at + 1] == '}' { return (true, lo, hi, at + 2) }
+        return bad
+    }
+    if at < n && r.text[at] == '}' { return (true, lo, hi, at + 1) }
+    bad
+}
+
+/// The character after a backslash. Returns its node and whether a repeat may follow.
+priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
+    let c: u8 = r.text[r.at]
+    if c >= '1' && c <= '9' { fail Defer {} }
+    if c == '`' || c == '\'' || c == 'B' || c >= 128u8 { fail Defer {} }
+    if c == '{' || c == '}' {
+        if r.syntax is .Basic { fail Defer {} }
+    }
+    if c == 'w' || c == 'W' || c == 's' || c == 'S' {
+        r.at += 1
+        t.wide = true
+        let classes: u32 = if c == 'w' || c == 'W' { CLASS_WORD } else { CLASS_SPACE }
+        t.sets.push(CharSet { neg: c == 'W' || c == 'S', classes, lo: [], hi: [] })
+        return (t.node(Node { kind: .Set, a: (t.sets.len() - 1).to_u32() }), true)
+    }
+    // glibc's answer for `\<` and `\>` in UTF-8 can depend on the lines before.
+    if (c == '<' || c == '>') && r.utf8 { fail Defer {} }
+    if c == 'b' || c == '<' || c == '>' {
+        r.at += 1
+        t.edges = true
+        t.anchors = true
+        t.wide = true
+        let kind: Kind = if c == 'b' { .Edge } else if c == '<' { .WordStart } else { .WordEnd }
+        return (t.node(Node { kind }), false)
+    }
+    // With `-i`, GNU grep finds the exact text of `\a` differently from that of `a`.
+    if r.fold && c >= 'a' && c <= 'z' { fail Defer {} }
+    let v: u32 = r.take_char()
+    (t.char(v), true)
+}
+
+priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
+    let n: u64 = r.text.len()
+    let set: CharSet = CharSet { neg: false, classes: 0u32, lo: [], hi: [] }
+    if r.at < n && r.text[r.at] == '^' {
+        set.neg = true
+        r.at += 1
+    }
+    let open: u64 = r.at
+    // `[:space:]` on its own is an error in GNU grep.
+    if open < n && r.text[open] == ':' { fail Defer {} }
+    while true {
+        if r.at >= n { fail Defer {} }
+        let b: u8 = r.text[r.at]
+        if b == ']' && r.at > open {
+            r.at += 1
+            break
+        }
+        if b == '[' && r.at + 1 < n {
+            let kind: u8 = r.text[r.at + 1]
+            if kind == '.' || kind == '=' { fail Defer {} }
+            if kind == ':' {
+                let end: u64 = std.bytes.find(r.text, r.at + 2, n, b":]")
+                if end >= n { fail Defer {} }
+                let name: Vec<u8> = r.text.slice(r.at + 2, end)
+                if !add_class(mut set, name) { fail Defer {} }
+                if std.bytes.eq(name, b"alpha") || std.bytes.eq(name, b"alnum") || std.bytes.eq(name, b"space") { t.wide = true }
+                r.at = end + 2
+                // A class can't start a range.
+                if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
+                continue
+            }
+        }
+        let lo: u32 = r.take_char()
+        let hi: u32 = lo
+        if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' {
+            r.at += 1
+            if r.text[r.at] == '[' && r.at + 1 < n {
+                let kind: u8 = r.text[r.at + 1]
+                if kind == '.' || kind == '=' || kind == ':' { fail Defer {} }
+            }
+            hi = r.take_char()
+            // glibc has no order for characters past ASCII here and reports an error.
+            if hi < lo || hi >= 128u32 { fail Defer {} }
+        }
+        if hi >= 128u32 {
+            t.non_ascii = true
+            t.wide = true
+        }
+        set.lo.push(lo)
+        set.hi.push(hi)
+    }
+    if set.neg { t.wide = true }
+    if ascii_in_set(set, 105u32) || ascii_in_set(set, 115u32) || ascii_in_set(set, 73u32) || ascii_in_set(set, 83u32) { t.odd_case = true }
+    t.sets.push(set)
+    t.node(Node { kind: .Set, a: (t.sets.len() - 1).to_u32() })
+}
+
+/// Adds a named class. False for one whose members past ASCII aren't known here.
+priv fn add_class(mut set: CharSet, name: [u8]) -> bool {
+    if std.bytes.eq(name, b"alpha") { set.classes = set.classes | CLASS_ALPHA; return true }
+    if std.bytes.eq(name, b"space") { set.classes = set.classes | CLASS_SPACE; return true }
+    if std.bytes.eq(name, b"alnum") {
+        set.classes = set.classes | CLASS_ALPHA
+        set.lo.push(48u32)
+        set.hi.push(57u32)
+        return true
+    }
+    if std.bytes.eq(name, b"digit") {
+        set.lo.push(48u32)
+        set.hi.push(57u32)
+        return true
+    }
+    if std.bytes.eq(name, b"xdigit") {
+        for r in [(48u32, 57u32), (65u32, 70u32), (97u32, 102u32)] {
+            set.lo.push(r.0)
+            set.hi.push(r.1)
+        }
+        return true
+    }
+    false
+}
+
+priv fn is_ascii_letter(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
+
+/// Whether the ASCII character `c` is listed in `set`, before `neg` applies.
+pub fn ascii_in_set(set: CharSet, c: u32) -> bool {
+    for i in 0..set.lo.len() {
+        if c >= set.lo[i] && c <= set.hi[i] { return true }
+    }
+    let word: bool = is_ascii_letter(c) || (c >= 48u32 && c <= 57u32) || c == 95u32
+    if (set.classes & CLASS_WORD) != 0u32 && word { return true }
+    if (set.classes & CLASS_SPACE) != 0u32 && (c == 32u32 || (c >= 9u32 && c <= 13u32)) { return true }
+    (set.classes & CLASS_ALPHA) != 0u32 && is_ascii_letter(c)
+}
+
+/// How [[Tree.engine_text]] writes a pattern.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// For the engine's byte mode, on input where only ASCII matters.
+    Bytes
+    /// For its Unicode mode, with glibc's idea of letters, spaces and case.
+    Unicode
+}
+
+/// The pattern in the engine's own syntax.
+pub fn Tree.engine_text(t: Tree, reading: Reading, fold: bool, whole_line: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if whole_line { out.push_str("^(?:") }
+    t.write(t.root, reading, fold, mut out)
+    if whole_line { out.push_str(")$") }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn push_code(mut out: std.bytes.Bytes, c: u32) {
+    let plain: bool = is_ascii_letter(c) || (c >= 48u32 && c <= 57u32) || c == 95u32
+    if plain {
+        out.push_byte(c.to_u8())
+        return
+    }
+    if c < 128u32 {
+        out.push_str("\\x")
+        out.push_hex(c.to_u64(), 2, .Lower)
+        return
+    }
+    out.push_str("\\x{")
+    out.push_hex(c.to_u64(), 4, .Lower)
+    out.push_byte('}')
+}
+
+priv fn Tree.write(t: Tree, at: u32, reading: Reading, fold: bool, mut out: std.bytes.Bytes) {
+    let n: Node = t.nodes[at.to_u64()]
+    match n.kind {
+        .Empty => out.push_str("(?:)"),
+        .Char => t.write_char(n.a, reading, fold, mut out),
+        .Any => out.push_byte('.'),
+        .Set => write_set(t.sets[n.a.to_u64()], reading, fold, mut out),
+        .Cat => {
+            t.write(n.a, reading, fold, mut out)
+            t.write(n.b, reading, fold, mut out)
+        }
+        .Alt => {
+            out.push_str("(?:")
+            t.write(n.a, reading, fold, mut out)
+            out.push_byte('|')
+            t.write(n.b, reading, fold, mut out)
+            out.push_byte(')')
+        }
+        .Repeat => {
+            out.push_str("(?:")
+            t.write(n.a, reading, fold, mut out)
+            out.push_byte(')')
+            if n.lo == 0u32 && n.hi == NONE { out.push_byte('*') }
+            else if n.lo == 1u32 && n.hi == NONE { out.push_byte('+') }
+            else if n.lo == 0u32 && n.hi == 1u32 { out.push_byte('?') }
+            else {
+                out.push_byte('{')
+                out.push_u64(n.lo.to_u64())
+                if n.hi != n.lo {
+                    out.push_byte(',')
+                    if n.hi != NONE { out.push_u64(n.hi.to_u64()) }
+                }
+                out.push_byte('}')
+            }
+        }
+        .LineStart => out.push_byte('^'),
+        .LineEnd => out.push_byte('$'),
+        .Edge => out.push_str("\\b"),
+        .WordStart => out.push_str("\\b{start}"),
+        .WordEnd => out.push_str("\\b{end}"),
+    }
+}
+
+priv fn Tree.write_char(t: Tree, c: u32, reading: Reading, fold: bool, mut out: std.bytes.Bytes) {
+    if fold && reading is .Unicode && is_ascii_letter(c) {
+        let low: u32 = c | 32u32
+        out.push_byte('[')
+        out.push_byte(low.to_u8())
+        out.push_byte((low - 32u32).to_u8())
+        if low == 105u32 { out.push_str("\\x{0131}") }
+        if low == 115u32 { out.push_str("\\x{017f}") }
+        out.push_byte(']')
+        return
+    }
+    if c < 128u32 {
+        if is_ascii_letter(c) || (c >= 48u32 && c <= 57u32) || c == 32u32 || c == 95u32 {
+            out.push_byte(c.to_u8())
+        } else {
+            push_code(mut out, c)
+        }
+        return
+    }
+    if t.utf8 {
+        let _ = out.push_scalar(c)
+    } else {
+        // One raw byte.
+        out.push_str("\\x")
+        out.push_hex(c.to_u64(), 2, .Lower)
+    }
+}
+
+priv fn write_set(set: CharSet, reading: Reading, fold: bool, mut out: std.bytes.Bytes) {
+    // The ASCII half, as a table so that case and classes are settled here.
+    let has: [bool; 128] = [false; 128]
+    for c: u32 in 0..128 {
+        if ascii_in_set(set, c) { has[c.to_u64()] = true }
+    }
+    if fold {
+        for c: u64 in 65..91 {
+            if has[c] || has[c + 32] {
+                has[c] = true
+                has[c + 32] = true
+            }
+        }
+    }
+    out.push_byte('[')
+    // A match never spans lines.
+    if set.neg { out.push_byte('^'); has[10] = true } else { has[10] = false }
+    let any: bool = false
+    let c: u64 = 0
+    while c < 128 {
+        if !has[c] { c += 1; continue }
+        let from: u64 = c
+        while c < 128 && has[c] { c += 1 }
+        any = true
+        push_code(mut out, from.to_u32())
+        if c - from > 1 {
+            out.push_byte('-')
+            push_code(mut out, (c - 1).to_u32())
+        }
+    }
+    if reading is .Unicode {
+        for i in 0..set.lo.len() {
+            if set.hi[i] < 128u32 { continue }
+            any = true
+            push_code(mut out, if set.lo[i] < 128u32 { 128u32 } else { set.lo[i] })
+            out.push_byte('-')
+            push_code(mut out, set.hi[i])
+        }
+        if (set.classes & (CLASS_WORD | CLASS_ALPHA)) != 0u32 { any = true; push_wide_letters(mut out, has[48]) }
+        if (set.classes & CLASS_SPACE) != 0u32 {
+            any = true
+            out.push_str("\\x{1680}\\x{2000}-\\x{2006}\\x{2008}-\\x{200a}\\x{2028}\\x{2029}\\x{205f}\\x{3000}")
+        }
+        if fold && has[105] { any = true; out.push_str("\\x{0131}") }
+        if fold && has[115] { any = true; out.push_str("\\x{017f}") }
+    }
+    // An empty set can only be a listed newline, which no line holds.
+    if !any { out.push_str("\\n") }
+    out.push_byte(']')
+}
+
+/// glibc counts digits past ASCII as letters. The ASCII digits are already settled.
+priv fn push_wide_letters(mut out: std.bytes.Bytes, _digits: bool) {
+    out.push_str("\\p{Alphabetic}")
+    // `\p{Nd}` without 0-9.
+    for r in WIDE_DIGITS {
+        push_code(mut out, r)
+        out.push_byte('-')
+        push_code(mut out, r + 9u32)
+    }
+}

@@ -1,0 +1,104 @@
+/// The C library calls the tools make beyond Blood's own, and handing a call to the original.
+namespace textlib
+
+/// Set to anything to hand every call to the original.
+pub const OFF: str = "BLOOD_TOOLS_OFF"
+
+@derive(Copy)
+@repr(C)
+pub struct TimeSpec { sec: i64, nsec: i64 }
+
+pub shareable extern service Sys {
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    fn seek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";
+    fn pause(micros: u32) -> i32 = "usleep";
+    fn clock(id: i32, mut at: TimeSpec) -> i32 = "clock_gettime";
+    fn exit_now(code: i32) = "_exit";
+    fn is_terminal(fd: i32) -> i32 = "isatty";
+    @target(os = "linux")
+    fn error_text_linux(code: i32, mut buf: [u8]) -> i32 = "__xpg_strerror_r";
+    @target(os = "macos")
+    fn error_text_macos(code: i32, mut buf: [u8]) -> i32 = "strerror_r";
+}
+
+pub fn is_set(name: str) -> bool needs { std.sys.Env } {
+    match std.os.env_bytes(name) { .Some(v) => v.len() > 0, .None => false }
+}
+
+/// Runs the real program at `path` in this process, as `name`.
+pub fn become_original(name: std.ffi.CStr, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
+    provide { std.mem.Arena } {
+        try {
+            let words: Vec<u64> = Vec.with_capacity(args.len() + 2)
+            words.push(name.as_ptr())
+            for a in args { words.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
+            words.push(0)
+            let _ = Sys.execv(path, words)?
+        } catch {
+            std.os.Errno { .. } => {},
+            std.Malformed { .. } => {},
+        }
+    }
+    std.os.write_stderr("can't start the original program\n")
+    127
+}
+
+/// Whether text is UTF-8. `.None` for any other locale than C and UTF-8, which belong to the originals.
+pub fn reads_utf8() -> Option<bool> needs { std.sys.Env } {
+    // Messages must be in English too.
+    if is_set("LANGUAGE") { return .None }
+    let answer: Option<bool> = .None
+    for kind in ["LC_MESSAGES", "LC_CTYPE"] {
+        answer = .Some(false)
+        for name in ["LC_ALL", kind.clone(), "LANG"] {
+            if std.os.env_bytes(name) is .Some(v) {
+                if v.len() == 0 { continue }
+                answer = known_locale(v)
+                break
+            }
+        }
+        if answer is .None { return .None }
+    }
+    answer
+}
+
+priv fn known_locale(v: [u8]) -> Option<bool> {
+    if std.bytes.eq(v, b"C") || std.bytes.eq(v, b"POSIX") { return .Some(false) }
+    if std.bytes.eq(v, b"C.UTF-8") || std.bytes.eq(v, b"C.utf8") { return .Some(true) }
+    .None
+}
+
+/// How long one thread works alone before others are worth waking.
+pub const ALONE_NS: u64 = 4000000
+
+priv const MAX_THREADS: u64 = 8
+
+/// How many more threads would find an idle core just now. On a busy machine one parked thread
+/// holds up the whole answer, so then this is 0.
+pub fn idle_threads() -> u64 needs { std.os.Libc, std.tasks.Tasks } {
+    let cores: u64 = std.tasks.Tasks.width()
+    let busy: u64 = running_now() ?? cores / 2
+    let idle: u64 = if cores > busy { (cores - busy) / 2 } else { 0 }
+    if idle < 2 { 0 } else if idle > MAX_THREADS { MAX_THREADS } else { idle }
+}
+
+/// Threads running or ready to, from the fourth field of `/proc/loadavg`, `RUNNING/ALL`.
+priv fn running_now() -> Option<u64> needs { std.os.Libc } {
+    if !(std.os.target() is .Linux) { return .None }
+    let fd: std.os.Fd = std.os.open_bytes("/proc/loadavg", 0, 0u32) catch { std.os.Errno { .. } => return .None }
+    let raw: i32 = std.os.into_raw(move fd)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(128)
+    let got: i64 = std.os.Libc.read(raw, mut buf.slice_mut(0, 128)) catch { std.os.Errno { .. } => 0 }
+    std.os.close_quiet(std.os.from_raw(raw))
+    let spaces: u64 = 0
+    let n: u64 = 0
+    for i in 0..got.to_u64() {
+        let b: u8 = buf.byte(i)
+        if b == ' ' { spaces += 1; continue }
+        if spaces < 3 { continue }
+        if b == '/' { return .Some(n) }
+        if b < '0' || b > '9' || n > 1000000 { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .None
+}

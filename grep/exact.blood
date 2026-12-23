@@ -1,0 +1,437 @@
+/// A plain matcher that follows glibc's rules to the letter, for the rare lines the engine reads
+/// differently. It is slower than the engine and takes any pattern [[read_patterns]] accepts.
+namespace gnugrep
+
+/// The most steps a pattern may compile to.
+pub const MAX_PROGRAM: u64 = 20000
+
+@derive(Copy, Eq)
+priv enum Op { Char, Any, Set, Split, Jump, Check, Done }
+
+@derive(Copy)
+priv struct Step { op: Op, a: u32 = 0, b: u32 = 0, kind: Kind = .Empty }
+
+/// Whether this is a set that GNU grep's automaton leaves to glibc, marked in `b`.
+priv fn Step.left_open(s: Step) -> bool { s.op is .Set && s.b == 1u32 }
+
+/// How to read a line that holds a character past U+10FFFF.
+@derive(Copy, Eq)
+priv enum View {
+    /// `.` takes no such character.
+    Strict
+    /// The same, but any text will do for a set the automaton leaves open, and word edges are
+    /// everywhere.
+    Open
+    /// glibc's own: `.` takes it.
+    Regex
+}
+
+///
+/// GNU grep answers whether a line matches with its own automaton when it can (then `by_regex` is
+/// false), and with glibc's regex otherwise. The two read broken UTF-8 differently, and glibc has a
+/// simpler way for patterns without ranges, classes, edges or `-i` (`packed`).
+///
+/// A match can only start at a byte in `starts`, unless `any_start`.
+pub struct Exact { steps: Vec<Step>, fold: bool, utf8: bool, whole_line: bool, by_regex: bool, packed: bool, starts: [bool; 256], any_start: bool }
+
+/// Where one match starts and ends.
+@derive(Copy)
+pub struct Hit { from: u64, to: u64 }
+
+pub fn Exact.build(t: Tree, fold: bool, utf8: bool, whole_line: bool) -> Exact {
+    let x: Exact = Exact { steps: [], fold, utf8, whole_line, by_regex: t.edges || t.set_kinds().0, packed: !fold && !t.edges && !t.set_kinds().1, starts: [false; 256], any_start: false }
+    x.compile(t, t.root)
+    x.steps.push(Step { op: .Done })
+    x.find_starts(t)
+    x
+}
+
+/// Whether some set is beyond GNU grep's automaton in UTF-8, and whether some set isn't just a list
+/// of single ASCII characters.
+priv fn Tree.set_kinds(t: Tree) -> (bool, bool) {
+    let hard: bool = false
+    let any: bool = false
+    for i in 0..t.sets.len() {
+        let (h, a) = set_kind(t.sets[i])
+        hard = hard || h
+        any = any || a
+    }
+    (hard, any)
+}
+
+/// The same for one set.
+priv fn set_kind(set: CharSet) -> (bool, bool) {
+    if set.neg || set.classes != 0u32 { return (true, true) }
+    let hard: bool = false
+    let any: bool = false
+    for k in 0..set.lo.len() {
+        let lo: u32 = set.lo[k]
+        let hi: u32 = set.hi[k]
+        if lo == hi && hi < 128u32 { continue }
+        any = true
+        if hi >= 128u32 || lo < 48u32 || hi > 57u32 { hard = true }
+    }
+    (hard, any)
+}
+
+/// About how many steps the node at `at` compiles to, up to a little over [[MAX_PROGRAM]].
+pub fn Tree.weight(t: Tree, at: u32) -> u64 {
+    let n: Node = t.nodes[at.to_u64()]
+    let w: u64 = match n.kind {
+        .Cat | .Alt => 2 + t.weight(n.a) + t.weight(n.b),
+        .Repeat => {
+            let times: u64 = if n.hi == NONE { n.lo.to_u64() + 1 } else { n.hi.to_u64() }
+            2 + times * (2 + t.weight(n.a))
+        }
+        _ => 1,
+    }
+    if w > MAX_PROGRAM { MAX_PROGRAM + 1 } else { w }
+}
+
+priv fn Exact.here(x: Exact) -> u32 { x.steps.len().to_u32() }
+
+priv fn Exact.compile(mut x: Exact, t: Tree, at: u32) {
+    let n: Node = t.nodes[at.to_u64()]
+    match n.kind {
+        .Empty => {}
+        .Char => x.steps.push(Step { op: .Char, a: n.a }),
+        .Any => x.steps.push(Step { op: .Any }),
+        .Set => x.steps.push(Step { op: .Set, a: n.a, b: if set_kind(t.sets[n.a.to_u64()]).0 { 1u32 } else { 0u32 } }),
+        .Cat => {
+            x.compile(t, n.a)
+            x.compile(t, n.b)
+        }
+        .Alt => {
+            let split: u64 = x.steps.len()
+            x.steps.push(Step { op: .Split, a: x.here() + 1u32 })
+            x.compile(t, n.a)
+            let jump: u64 = x.steps.len()
+            x.steps.push(Step { op: .Jump })
+            x.steps[split].b = x.here()
+            x.compile(t, n.b)
+            x.steps[jump].a = x.here()
+        }
+        .Repeat => {
+            for _i in 0..n.lo { x.compile(t, n.a) }
+            if n.hi == NONE {
+                let split: u64 = x.steps.len()
+                x.steps.push(Step { op: .Split, a: x.here() + 1u32 })
+                x.compile(t, n.a)
+                x.steps.push(Step { op: .Jump, a: split.to_u32() })
+                x.steps[split].b = x.here()
+            } else {
+                for _i in n.lo..n.hi {
+                    let split: u64 = x.steps.len()
+                    x.steps.push(Step { op: .Split, a: x.here() + 1u32 })
+                    x.compile(t, n.a)
+                    x.steps[split].b = x.here()
+                }
+            }
+        }
+        _ => x.steps.push(Step { op: .Check, kind: n.kind }),
+    }
+}
+
+/// Fills `starts` from the steps reachable before anything is read.
+priv fn Exact.find_starts(mut x: Exact, t: Tree) {
+    let seen: Vec<bool> = Vec.with_capacity(x.steps.len())
+    for _i in 0..x.steps.len() { seen.push(false) }
+    let stack: Vec<u32> = [0u32]
+    while stack.len() > 0 {
+        let p: u32 = stack.pop() ?? NONE
+        if p == NONE { break }
+        let i: u64 = p.to_u64()
+        if seen[i] { continue }
+        seen[i] = true
+        let s: Step = x.steps[i]
+        match s.op {
+            .Split => {
+                stack.push(s.a)
+                stack.push(s.b)
+            }
+            .Jump => stack.push(s.a),
+            .Check => stack.push(p + 1u32),
+            .Done | .Any => { x.any_start = true; return }
+            .Char => {
+                // Past ASCII any lead byte will do.
+                if s.a >= 128u32 { x.add_high() } else {
+                    x.starts[s.a.to_u64()] = true
+                    if x.fold {
+                        let low: u32 = fold_char(s.a)
+                        if low >= 97u32 && low <= 122u32 {
+                            x.starts[low.to_u64()] = true
+                            x.starts[(low - 32u32).to_u64()] = true
+                            if low == 105u32 || low == 115u32 { x.add_high() }
+                        }
+                    }
+                }
+            }
+            .Set => {
+                for c: u32 in 0..128 {
+                    if set_has(t.sets[s.a.to_u64()], c, x.fold, x.utf8) { x.starts[c.to_u64()] = true }
+                }
+                x.add_high()
+            }
+        }
+    }
+}
+
+priv fn Exact.add_high(mut x: Exact) { for c: u64 in 128..256 { x.starts[c] = true } }
+
+/// The threads alive at one position, each step at most once.
+priv struct Threads { list: Vec<u32>, seen: Vec<u64>, round: u64 }
+
+pub struct ExactWork { now: Threads, next: Threads, stack: Vec<u32> }
+
+pub fn ExactWork.new(x: Exact) -> ExactWork {
+    let n: u64 = x.steps.len()
+    let zero: Vec<u64> = Vec.with_capacity(n)
+    for _i in 0..n { zero.push(0) }
+    ExactWork {
+        now: Threads { list: [], seen: zero.clone(), round: 0 },
+        next: Threads { list: [], seen: zero, round: 0 },
+        stack: [],
+    }
+}
+
+/// A character glibc decodes although it is past U+10FFFF, or a surrogate.
+priv const PAST_UNICODE: u32 = 0x110000u32
+
+/// One character at `at`: its value and width. A byte that isn't part of one has no value.
+priv fn char_at(line: [u8], at: u64, utf8: bool, surrogates: bool) -> (Option<u32>, u64) {
+    let b: u8 = line[at]
+    if b < 128u8 || !utf8 { return (.Some(b.to_u32()), 1) }
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(line, at) catch {
+        std.Malformed { .. } => {
+            let n: u64 = long_form(line, at)
+            if n > 0 { return (.Some(PAST_UNICODE), n) }
+            if surrogates && b == 0xEDu8 && at + 2 < line.len && (line[at + 1] & 0xC0u8) == 0x80u8 && (line[at + 2] & 0xC0u8) == 0x80u8 {
+                return (.Some(PAST_UNICODE), 3)
+            }
+            return (.None, 1)
+        }
+    }
+    (.Some(d.c), d.len)
+}
+
+priv fn word_at(line: [u8], at: u64, utf8: bool) -> bool {
+    if at >= line.len { return false }
+    let (c, _w) = char_at(line, at, utf8, false)
+    match c { .Some(v) => if utf8 { v != PAST_UNICODE && is_word_char(v) } else { v < 128u32 && is_word_char(v) }, 
+        // glibc reads a stray byte as the character with that number.
+        .None => is_word_char(line[at].to_u32()) }
+}
+
+priv fn word_before(line: [u8], at: u64, utf8: bool) -> bool {
+    if at == 0 { return false }
+    if line[at - 1] < 128u8 || !utf8 { return word_at(line, at - 1, utf8) }
+    let back: u64 = 1
+    while back <= 6 && back <= at {
+        if (line[at - back] & 0xC0u8) != 0x80u8 {
+            let (_c, w) = char_at(line, at - back, utf8, false)
+            return if w == back { word_at(line, at - back, utf8) } else { is_word_char(line[at - 1].to_u32()) }
+        }
+        back += 1
+    }
+    is_word_char(line[at - 1].to_u32())
+}
+
+priv fn check(kind: Kind, line: [u8], at: u64, utf8: bool) -> bool {
+    if kind is .LineStart { return at == 0 }
+    if kind is .LineEnd { return at == line.len }
+    let before: bool = word_before(line, at, utf8)
+    let after: bool = word_at(line, at, utf8)
+    match kind {
+        .Edge => before != after,
+        .WordStart => !before && after,
+        .WordEnd => before && !after,
+        _ => true,
+    }
+}
+
+/// Adds the thread at `pc` and everything reachable without reading. True if that ends the pattern.
+priv fn Exact.add(x: Exact, mut into: Threads, mut stack: Vec<u32>, pc: u32, line: [u8], at: u64, open: bool) -> bool {
+    let done: bool = false
+    stack.clear()
+    stack.push(pc)
+    while stack.len() > 0 {
+        let p: u32 = stack.pop() ?? NONE
+        if p == NONE { break }
+        let i: u64 = p.to_u64()
+        if into.seen[i] == into.round { continue }
+        into.seen[i] = into.round
+        let s: Step = x.steps[i]
+        if open && s.left_open() {
+            into.list.push(p)
+            stack.push(p + 1u32)
+            continue
+        }
+        match s.op {
+            .Split => {
+                stack.push(s.b)
+                stack.push(s.a)
+            }
+            .Jump => stack.push(s.a),
+            .Check => if (open && s.kind is .Edge | .WordStart | .WordEnd) || check(s.kind, line, at, x.utf8) { stack.push(p + 1u32) },
+            .Done => done = true,
+            _ => into.list.push(p),
+        }
+    }
+    done
+}
+
+priv fn same_folded(a: u32, b: u32) -> bool {
+    if a == b { return true }
+    fold_char(a) == fold_char(b)
+}
+
+priv fn fold_char(c: u32) -> u32 {
+    if c >= 65u32 && c <= 90u32 { return c + 32u32 }
+    if c == 0x131u32 { return 105u32 }
+    if c == 0x17fu32 { return 115u32 }
+    c
+}
+
+priv fn set_has(set: CharSet, c: u32, fold: bool, utf8: bool) -> bool {
+    let found: bool = lists(set, c, utf8)
+    if fold && !found {
+        let low: u32 = fold_char(c)
+        if low >= 97u32 && low <= 122u32 {
+            found = lists(set, low, utf8) || lists(set, low - 32u32, utf8)
+        }
+    }
+    found != set.neg
+}
+
+priv fn lists(set: CharSet, c: u32, utf8: bool) -> bool {
+    if c < 128u32 { return ascii_in_set(set, c) }
+    // In the C locale a byte past ASCII is in no class.
+    if !utf8 { return false }
+    if c == PAST_UNICODE { return false }
+    for i in 0..set.lo.len() {
+        if c >= set.lo[i] && c <= set.hi[i] { return true }
+    }
+    if (set.classes & (CLASS_WORD | CLASS_ALPHA)) != 0u32 && is_word_char(c) { return true }
+    (set.classes & CLASS_SPACE) != 0u32 && is_space_char(c)
+}
+
+/// The end of the longest match that starts exactly at `from`.
+priv fn Exact.longest(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, spans: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    w.now.list.clear()
+    w.now.round += 1
+    if x.add(mut w.now, mut w.stack, 0u32, line, from, false) && (!x.whole_line || from == line.len) { best = .Some(from) }
+    let regex: bool = spans || x.by_regex
+    let at: u64 = from
+    while at < line.len && w.now.list.len() > 0 {
+        let (c, width) = char_at(line, at, x.utf8, regex && x.packed)
+        let next: u64 = at + width
+        w.next.list.clear()
+        w.next.round += 1
+        let ended: bool = false
+        let v: u32 = c ?? NONE
+        if c is .Some(_) {
+            for i in 0..w.now.list.len() {
+                let p: u32 = w.now.list[i]
+                let s: Step = x.steps[p.to_u64()]
+                let ok: bool = x.takes(t, s, v, regex)
+                if ok && x.add(mut w.next, mut w.stack, p + 1u32, line, next, false) { ended = true }
+            }
+        }
+        if ended && (!x.whole_line || next == line.len) { best = .Some(next) }
+        std.mem.swap(mut w.now, mut w.next)
+        at = next
+    }
+    best
+}
+
+/// Whether anything in `line` matches.
+pub fn Exact.matches(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool {
+    if x.passes(t, mut w, line, .Strict) { return true }
+    // GNU grep asks glibc only about lines that pass its automaton with the open steps left out.
+    if !x.by_regex || !x.utf8 || !has_past(line) { return false }
+    x.passes(t, mut w, line, .Open) && x.passes(t, mut w, line, .Regex)
+}
+
+/// Whether `line` holds a character past U+10FFFF.
+priv fn has_past(line: [u8]) -> bool {
+    let at: u64 = std.bytes.find_non_ascii(line, 0, line.len)
+    while at < line.len {
+        let (c, width) = char_at(line, at, true, false)
+        if c is .Some(v) { if v == PAST_UNICODE { return true } }
+        at = std.bytes.find_non_ascii(line, at + width, line.len)
+    }
+    false
+}
+
+/// One pass, with every possible start under way at once.
+priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View) -> bool {
+    let open: bool = view is .Open
+    let any_start: bool = x.any_start || open
+    w.now.list.clear()
+    w.now.round += 1
+    let at: u64 = 0
+    while true {
+        if w.now.list.len() == 0 && !any_start && at < line.len && !x.starts[line[at].to_u64()] {
+            if x.whole_line { return false }
+            while at < line.len && !x.starts[line[at].to_u64()] { at += 1 }
+            // Threads belong to the position they were added at.
+            w.now.round += 1
+        }
+        if (at == 0 || !x.whole_line) && (any_start || (at < line.len && x.starts[line[at].to_u64()])) {
+            if x.add(mut w.now, mut w.stack, 0u32, line, at, open) && (!x.whole_line || at == line.len) { return true }
+        }
+        if at >= line.len || (x.whole_line && w.now.list.len() == 0) { return false }
+        let (c, width) = char_at(line, at, x.utf8, false)
+        let next: u64 = at + width
+        w.next.list.clear()
+        w.next.round += 1
+        for i in 0..w.now.list.len() {
+            let p: u32 = w.now.list[i]
+            let s: Step = x.steps[p.to_u64()]
+            // An open step stays for as long as it likes.
+            let to: u32 = if open && s.left_open() { p } else {
+                let .Some(v) = c else { continue }
+                if !x.takes(t, s, v, view is .Regex) { continue }
+                p + 1u32
+            }
+            if x.add(mut w.next, mut w.stack, to, line, next, open) {
+                if !x.whole_line || next == line.len { return true }
+            }
+        }
+        std.mem.swap(mut w.now, mut w.next)
+        at = next
+    }
+    false
+}
+
+/// Whether the character `v` satisfies one step.
+@inline
+pub fn Exact.takes(x: Exact, t: Tree, s: Step, v: u32, regex: bool) -> bool {
+    match s.op {
+        .Char => if x.fold { same_folded(s.a, v) } else { s.a == v },
+        .Any => v < PAST_UNICODE || regex,
+        .Set => {
+            set_has(t.sets[s.a.to_u64()], v, x.fold, x.utf8)
+        }
+        _ => false,
+    }
+}
+
+/// The first and then longest match in `line` that starts at `from` or later.
+pub fn Exact.find(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, spans: bool) -> Option<Hit> {
+    let at: u64 = from
+    while at <= line.len {
+        if x.whole_line && at > 0 { return .None }
+        if !x.any_start {
+            while at < line.len && !x.starts[line[at].to_u64()] { at += 1 }
+            if at == line.len { return .None }
+            if x.whole_line && at > 0 { return .None }
+        }
+        if x.longest(t, mut w, line, at, spans) is .Some(to) { return .Some(Hit { from: at, to }) }
+        if at == line.len { break }
+        let (_c, width) = char_at(line, at, x.utf8, (spans || x.by_regex) && x.packed)
+        at += width
+    }
+    .None
+}

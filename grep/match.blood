@@ -1,0 +1,299 @@
+/// Chooses, for each block of input, the fastest matcher that reads it exactly as GNU grep does.
+namespace gnugrep
+
+/// The pattern, and the engine for input where only ASCII matters. Threads share it.
+pub struct Matching {
+    tree: Tree
+    fold: bool
+    utf8: bool
+    whole_line: bool
+    /// Only plain characters and ASCII sets: what surrounds a match, or how it decodes, can't matter.
+    plain: bool
+    options: bgrep.Options
+    engine: Option<bgrep.Engine>
+    /// The pattern, when it is one piece of plain text.
+    text: Option<Vec<u8>>
+    /// Every match holds one of these, unless there are none.
+    needles: Vec<Needle>
+}
+
+/// A run that reads less than this never repays building the engine.
+priv const SMALL: u64 = 393216
+
+/// Blocks smaller than this are quicker without the engine even once it is there.
+priv const TINY: u64 = 32768
+
+/// The same for finding every match within lines.
+priv const SMALL_SPANS: u64 = 2048
+
+/// The matchers one thread has needed so far.
+pub struct MatchWork {
+    /// Bytes matched without the engine so far.
+    spent: u64
+    spent_on_spans: u64
+    engine: Option<bgrep.Engine>
+    engine_refused: bool
+    wide_options: bgrep.Options
+    wide: Option<bgrep.Engine>
+    wide_refused: bool
+    span_bytes: Option<regex.Matcher>
+    span_wide: Option<regex.Matcher>
+    /// The exact matcher, once something needed it.
+    exact: Vec<Exact>
+    exact_work: Vec<ExactWork>
+    lazy: Vec<Lazy>
+}
+
+pub fn MatchWork.new() -> MatchWork {
+    MatchWork {
+        spent: 0, spent_on_spans: 0, engine: .None, engine_refused: false,
+        wide_options: base_options(false, false), wide: .None, wide_refused: false,
+        span_bytes: .None, span_wide: .None, exact: [], exact_work: [], lazy: [],
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Choice { Bytes, Wide, Exact }
+
+pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching fails { Defer } {
+    if fold && tree.non_ascii { fail Defer {} }
+    if !utf8 && tree.non_ascii && !tree.all_literal { fail Defer {} }
+    if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
+    let options: bgrep.Options = base_options(fold, true)
+    if tree.all_literal && !whole_line {
+        options.fixed = true
+        for l in tree.literals { options.patterns.push(l.clone()) }
+    } else {
+        options.patterns.push(tree.engine_text(.Bytes, fold, whole_line))
+    }
+    let plain: bool = !tree.wide
+    let text: Option<Vec<u8>> = if tree.all_literal && !whole_line && !fold && tree.literals.len() == 1 && tree.literals[0].len() > 0 {
+        .Some(std.bytes.of_str(tree.literals[0]))
+    } else { .None }
+    let needles: Vec<Needle> = tree.needles(fold)
+    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles }
+}
+
+/// Builds the engine now, for threads to share.
+pub fn Matching.build(mut m: Matching) {
+    if m.engine is .None { m.engine = try { .Some(bgrep.Engine.new(m.options)?) } catch { regex.Refused { .. } => .None } }
+}
+
+priv fn base_options(fold: bool, no_unicode: bool) -> bgrep.Options {
+    let o: bgrep.Options = bgrep.Options.new()
+    o.ignore_case = fold
+    o.no_unicode = no_unicode
+    o.text = true
+    o
+}
+
+/// Which matcher reads `data` right.
+pub fn Matching.choose(m: Matching, data: [u8]) -> Choice {
+    if !m.utf8 || (m.plain && !(m.fold && m.tree.odd_case)) { return .Bytes }
+    let first: u64 = std.bytes.find_non_ascii(data, 0, data.len)
+    if first == data.len { return .Bytes }
+    if m.plain {
+        // Only `ı` and `ſ` could tell the two apart.
+        let odd: bool = std.bytes.find(data, first, data.len, b"\xc4\xb1") < data.len
+            || std.bytes.find(data, first, data.len, b"\xc5\xbf") < data.len
+        return if odd { .Wide } else { .Bytes }
+    }
+    if m.tree.edges && has_disputed(data, first) { return .Exact }
+    if !std.bytes.is_valid_utf8(data) { return .Exact }
+    .Wide
+}
+
+/// Whether `data` holds a character the engine and glibc sort differently, or isn't UTF-8.
+priv fn has_disputed(data: [u8], from: u64) -> bool {
+    let at: u64 = from
+    while at < data.len {
+        let d: std.text.Decoded = std.bytes.decode_utf8_at(data, at) catch { std.Malformed { .. } => return true }
+        if word_disputed(d.c) { return true }
+        at = std.bytes.find_non_ascii(data, at + d.len, data.len)
+    }
+    false
+}
+
+/// Builds the matcher `choice` needs, and settles on the exact one if the engine refuses.
+priv fn MatchWork.ready(mut w: MatchWork, m: Matching, choice: Choice, spans: bool, size: u64) -> Choice {
+    if spans {
+        // Every place in a line may have to be tried, so the engine pays off sooner.
+        w.spent_on_spans += size
+        if w.spent_on_spans < SMALL_SPANS { return w.use_exact(m) }
+    } else if size < TINY && (w.has_lazy(m) || m.needles.len() > 0) {
+        let _ = w.use_exact(m)
+        return .Exact
+    } else if m.engine is .None && w.engine is .None && !w.engine_refused {
+        w.spent += size
+        if w.spent < SMALL { return w.use_exact(m) }
+        w.engine = try { .Some(bgrep.Engine.new(m.options)?) } catch { regex.Refused { .. } => .None }
+        w.engine_refused = w.engine is .None
+    }
+    if choice is .Wide {
+        if w.wide is .None && !w.wide_refused {
+            w.wide_options.patterns.push(m.tree.engine_text(.Unicode, m.fold, m.whole_line))
+            w.wide = try { .Some(bgrep.Engine.new(w.wide_options)?) } catch { regex.Refused { .. } => .None }
+            w.wide_refused = w.wide is .None
+        }
+        if spans && !w.wide_refused && w.span_wide is .None {
+            w.span_wide = span_matcher(m.tree.engine_text(.Unicode, m.fold, m.whole_line), false, true)
+            if w.span_wide is .None { w.wide_refused = true }
+        }
+        if !w.wide_refused { return .Wide }
+    } else if choice is .Bytes {
+        if !spans { return if w.engine_refused { w.use_exact(m) } else { .Bytes } }
+        if w.span_bytes is .None { w.span_bytes = span_matcher(m.tree.engine_text(.Bytes, m.fold, m.whole_line), m.fold, false) }
+        if w.span_bytes is .Some(_) { return .Bytes }
+    }
+    w.use_exact(m)
+}
+
+/// Whether the pattern has a working automaton, built here if it wasn't yet.
+priv fn MatchWork.has_lazy(mut w: MatchWork, m: Matching) -> bool {
+    if m.tree.edges { return false }
+    let _ = w.use_exact(m)
+    w.lazy.len() > 0 && !w.lazy[0].full
+}
+
+priv fn MatchWork.use_exact(mut w: MatchWork, m: Matching) -> Choice {
+    if w.exact.len() == 0 {
+        let matcher: Exact = Exact.build(m.tree, m.fold, m.utf8, m.whole_line)
+        w.exact_work.push(ExactWork.new(matcher))
+        if !m.tree.edges { w.lazy.push(Lazy.new(matcher, m.tree)) }
+        w.exact.push(matcher)
+    }
+    .Exact
+}
+
+/// Lines holding `text`, found directly.
+priv fn text_lines(text: [u8], data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    let at: u64 = 0
+    while at < data.len {
+        let i: u64 = std.bytes.find(data, at, data.len, text)
+        if i >= data.len { break }
+        let from: u64 = match std.bytes.rfind_byte(data[at..i], '\n') { .Some(k) => at + k + 1, .None => at }
+        let to: u64 = std.bytes.find_byte(data, i, data.len, '\n') + 1
+        out.push(Hit { from, to })
+        if most is .Some(k) { if out.len() >= k { break } }
+        at = to
+    }
+}
+
+priv fn span_matcher(text: str, fold: bool, unicode: bool) -> Option<regex.Matcher> {
+    let full: str = if fold { "(?i)$text" } else { text.clone() }
+    try { .Some(regex.Matcher.compile(full, unicode: unicode, longest: true, budget: .Runtime)?) } catch { regex.Refused { .. } => .None }
+}
+
+/// The lines of `data` that match, each with its newline.
+pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    m.lines_into(mut w, data, most, mut out)
+    out
+}
+
+/// Replaces what `out` held with the lines of `data` that match.
+pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    out.clear()
+    if data.len < TINY || (m.engine is .None && w.engine is .None && w.spent + data.len < SMALL) {
+        if m.text is .Some(text) {
+            w.spent += data.len
+            text_lines(text, data, most, mut out)
+            return
+        }
+    }
+    let choice: Choice = w.ready(m, m.choose(data), false, data.len)
+    if choice is .Exact && w.lazy.len() > 0 {
+        if !w.lazy[0].full && w.lazy[0].lines(w.exact[0], m.tree, mut w.exact_work[0], data, m.needles, most, mut out) { return }
+        out.clear()
+    }
+    if choice is .Exact {
+        let at: u64 = 0
+        let seen: [u64; 8] = [0; 8]
+        while at < data.len {
+            if m.needles.len() > 0 {
+                at = next_line_with(data, at, m.needles, mut seen)
+                if at == data.len { break }
+            }
+            let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+            if w.exact[0].matches(m.tree, mut w.exact_work[0], data[at..nl]) {
+                out.push(Hit { from: at, to: nl + 1 })
+                if most is .Some(k) { if out.len() >= k { break } }
+            }
+            at = nl + 1
+        }
+        return
+    }
+    let scan: bgrep.Scan = w.scan(m, choice, data, most)
+    out.reserve(scan.lines.len())
+    for i in 0..scan.lines.len() {
+        out.push(Hit { from: scan.lines[i].start, to: scan.lines[i].full_end })
+    }
+}
+
+priv fn MatchWork.exact_find(mut w: MatchWork, m: Matching, line: [u8], from: u64) -> Option<Hit> {
+    if w.exact.len() == 0 { return .None }
+    w.exact[0].find(m.tree, mut w.exact_work[0], line, from, true)
+}
+
+priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], most: Option<u64>) -> bgrep.Scan {
+    try {
+        if choice is .Wide {
+            match w.wide {
+                .Some(e) => bgrep.scan_block(data, w.wide_options, e, most, false)?,
+                .None => bgrep.Scan { lines: [], binary: false },
+            }
+        } else {
+            match m.engine {
+                .Some(e) => bgrep.scan_block(data, m.options, e, most, false)?,
+                .None => match w.engine {
+                    .Some(e) => bgrep.scan_block(data, m.options, e, most, false)?,
+                    .None => bgrep.Scan { lines: [], binary: false },
+                },
+            }
+        }
+    } catch {
+        std.os.Errno { .. } => bgrep.Scan { lines: [], binary: false },
+    }
+}
+
+/// How many lines of `data` match.
+pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 {
+    if m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
+    let choice: Choice = w.ready(m, m.choose(data), false, data.len)
+    if choice is .Exact { return m.lines(mut w, data, .None).len() }
+    try {
+        if choice is .Wide {
+            match w.wide {
+                .Some(e) => bgrep.count_block(data, w.wide_options, e, .None)?,
+                .None => 0,
+            }
+        } else {
+            match m.engine {
+                .Some(e) => bgrep.count_block(data, m.options, e, .None)?,
+                .None => match w.engine {
+                    .Some(e) => bgrep.count_block(data, m.options, e, .None)?,
+                    .None => 0,
+                },
+            }
+        }
+    } catch {
+        std.os.Errno { .. } => 0,
+    }
+}
+
+/// Readies the matcher for spans of `line`, to pass to [[Matching.find_span]].
+pub fn Matching.span_choice(m: Matching, mut w: MatchWork, line: [u8]) -> Choice {
+    w.ready(m, m.choose(line), true, line.len)
+}
+
+/// The first match in `line` at or after `from`, as long as it can be.
+pub fn Matching.find_span(m: Matching, choice: Choice, mut w: MatchWork, line: [u8], from: u64) -> Option<Hit> {
+    if from > line.len { return .None }
+    if choice is .Exact { return w.exact_find(m, line, from) }
+    let found: Option<regex.Span> = if choice is .Wide {
+        match w.span_wide { .Some(r) => r.find_bytes_at(line, from), .None => .None }
+    } else {
+        match w.span_bytes { .Some(r) => r.find_bytes_at(line, from), .None => .None }
+    }
+    match found { .Some(f) => .Some(Hit { from: f.lo, to: f.hi }), .None => .None }
+}

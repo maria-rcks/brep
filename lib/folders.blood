@@ -1,0 +1,119 @@
+/// Opening files by paths of any length, and listing folders in the order gnulib's `fts` visits them.
+namespace textlib
+
+priv const LARGE_DIRECTORY: u64 = 10000
+priv const LISTED_AT_ONCE: u64 = 100000
+
+pub const DT_UNKNOWN: u8 = 0u8
+pub const DT_DIR: u8 = 4u8
+pub const DT_REG: u8 = 8u8
+pub const DT_LNK: u8 = 10u8
+
+/// One name in a folder, `from..to` in [[Listing.names]], with the kernel's `DT_*` type.
+@derive(Copy)
+pub struct Entry { from: u64, to: u64, kind: u8, ino: u64 }
+
+/// A folder's entries. `error` is what stopped the listing, or 0.
+pub struct Listing { names: std.bytes.Bytes, entries: Vec<Entry>, error: i32 }
+
+pub fn Listing.new() -> Listing { Listing { names: std.bytes.Bytes.new(), entries: [], error: 0 } }
+
+/// Lists an open folder. `raw` is scratch space of at least 32 KiB.
+pub fn list_folder(dir: std.os.DirFd, mut raw: std.bytes.Bytes) -> Listing needs { std.os.Libc } {
+    let l: Listing = Listing.new()
+    l.fill(dir, mut raw)
+    l
+}
+
+/// Lists an open folder in place of what `l` held, keeping its memory.
+pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd, mut raw: std.bytes.Bytes) needs { std.os.Libc } {
+    l.names.clear()
+    l.entries.clear()
+    l.error = 0
+    let cur: std.os.DirCursor = std.os.DirCursor.new()
+    let from: u64 = 0
+    while true {
+        let e: Option<std.os.RawDirent> = cur.next(dir, mut raw, raw.len()) catch {
+            std.os.Errno { code } => { l.error = code; .None }
+        }
+        let .Some(d) = e else { break }
+        let at: u64 = l.names.len()
+        l.names.push_bytes(raw.view_range(d.name_off, d.name_off + d.name_len))
+        l.entries.push(Entry { from: at, to: l.names.len(), kind: d.dtype, ino: d.ino })
+        if l.entries.len() - from == LISTED_AT_ONCE {
+            sort_by_inode(mut l, from, dir)
+            from = l.entries.len()
+        }
+    }
+    sort_by_inode(mut l, from, dir)
+}
+
+/// fts reads large directories in inode order, except where that can't help.
+priv fn sort_by_inode(mut level: Listing, from: u64, dir: std.os.DirFd) needs { std.os.Libc } {
+    if level.entries.len() - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
+    let magic: u64 = dir.linux_fs_magic() catch { std.os.Errno { .. } => return }
+    // NFS and tmpfs.
+    if magic == 0x6969 || magic == 0x01021994 { return }
+    let tail: Vec<Entry> = level.entries.slice(from, level.entries.len())
+    tail.sort_by { (a: Entry, b: Entry) -> Ordering => a.ino.cmp(b.ino) }
+    level.entries.truncate(from)
+    for e in tail { level.entries.push(e) }
+}
+
+/// The kernel takes shorter paths than this in one call.
+priv const LONG_PATH: u64 = 4000
+
+/// Opens `path` for reading, in steps when it is longer than one call takes.
+pub fn open_path(path: [u8], flags: i32) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    if path.len < LONG_PATH {
+        let f: std.os.Fd = std.os.open_bytes(path, flags, 0u32)?
+        return std.os.into_raw(move f)
+    }
+    let (dir, from) = reach(path)?
+    let f: std.os.Fd = try { dir.open_at_bytes(path[from..], flags, 0u32)? } catch {
+        std.os.Errno { code } => { std.os.DirFd.close_quiet(move dir); fail std.os.Errno { code } }
+    }
+    std.os.DirFd.close_quiet(move dir)
+    std.os.into_raw(move f)
+}
+
+/// Opens folders along `path` until what is left of it, from the returned byte on, is short.
+priv fn reach(path: [u8]) -> (std.os.DirFd, u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let at: u64 = cut(path, 0)
+    let dir: std.os.DirFd = std.os.DirFd.open_dir_bytes(path[..at])?
+    while path.len - at >= LONG_PATH {
+        let next: u64 = cut(path, at)
+        let inner: std.os.DirFd = try { dir.open_dir_at_bytes(path[at..next])? } catch {
+            std.os.Errno { code } => { std.os.DirFd.close_quiet(move dir); fail std.os.Errno { code } }
+        }
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move inner))
+        at = next
+    }
+    (move dir, at)
+}
+
+/// Past the last `/` that leaves a short enough piece from `from`.
+priv fn cut(path: [u8], from: u64) -> u64 {
+    let end: u64 = if path.len - from > LONG_PATH - 100 { from + LONG_PATH - 100 } else { path.len }
+    match std.bytes.rfind_byte(path[from..end], '/') { .Some(i) => from + i + 1, .None => end }
+}
+
+pub fn open_folder(path: [u8], follow: bool) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if path.len >= LONG_PATH {
+        let (dir, from) = reach(path)?
+        let inner: std.os.DirFd = try { dir.open_dir_at_nofollow_bytes(path[from..])? } catch {
+            std.os.Errno { code } => { std.os.DirFd.close_quiet(move dir); fail std.os.Errno { code } }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        return move inner
+    }
+    if follow { std.os.DirFd.open_dir_bytes(path)? } else { std.os.DirFd.open_dir_nofollow_bytes(path)? }
+}
+
+/// The directory entry type of `path`, for file systems that don't say.
+pub fn kind_of(path: [u8]) -> u8 needs { std.os.Libc } {
+    let here: std.os.DirFd = std.os.DirFd.from_raw(-100)
+    let st: Option<std.sys.CStat> = try { .Some(here.fstatat_bytes(path, 0x100)?) } catch { std.os.Errno { .. } => .None }
+    let _ = here.into_raw()
+    match st { .Some(s) => ((std.sys.stat_mode(s).to_u32() & 0xF000u32) >> 12u32).to_u8(), .None => DT_UNKNOWN }
+}

@@ -1,0 +1,85 @@
+/// Shell patterns, as glibc's `fnmatch` reads them in the C and UTF-8 locales.
+namespace textlib
+
+/// `fnmatch` for ASCII patterns without escapes or named classes. `*` crosses `/`, and `fold`
+/// ignores the case of ASCII letters. `utf8` is the locale's.
+pub fn matches_glob(pattern: [u8], name: [u8], fold: bool, utf8: bool) -> bool {
+    // glibc goes byte by byte when the name isn't text in the locale.
+    let wide: bool = utf8 && !std.bytes.is_ascii(name) && std.bytes.is_valid_utf8(name)
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: u64 = std.u64.MAX
+    let retry: u64 = 0
+    while n < name.len {
+        if p < pattern.len {
+            let c: u8 = pattern[p]
+            if c == '*' {
+                star = p
+                retry = n
+                p += 1
+                continue
+            }
+            let width: u64 = if wide { char_width(name, n) } else { 1 }
+            if c == '?' {
+                p += 1
+                n += width
+                continue
+            }
+            if c == '[' {
+                let (closed, hit, after) = glob_set(pattern, p, name[n], fold)
+                if closed {
+                    if hit { p = after; n += width; continue }
+                } else if name[n] == '[' { p += 1; n += 1; continue }
+            } else if c == name[n] || (fold && lower(c) == lower(name[n])) {
+                p += 1
+                n += 1
+                continue
+            } else if fold && wide && name[n] >= 128u8 && folds_to(name, n, c) {
+                p += 1
+                n += width
+                continue
+            }
+        }
+        if star == std.u64.MAX { return false }
+        retry += if wide { char_width(name, retry) } else { 1 }
+        p = star + 1
+        n = retry
+    }
+    while p < pattern.len && pattern[p] == '*' { p += 1 }
+    p == pattern.len
+}
+
+/// Whether the character past ASCII at `at` has `c` as its lower case. Only `K` and `İ` do.
+priv fn folds_to(name: [u8], at: u64, c: u8) -> bool {
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(name, at) catch { std.Malformed { .. } => return false }
+    (d.c == 0x212Au32 && lower(c) == 'k') || (d.c == 0x130u32 && lower(c) == 'i')
+}
+
+priv fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
+
+priv fn char_width(name: [u8], at: u64) -> u64 {
+    if name[at] < 128u8 { return 1 }
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(name, at) catch { std.Malformed { .. } => return 1 }
+    d.len
+}
+
+/// Reads the set at `[`: whether it is closed, whether it holds `b`, and what follows it.
+priv fn glob_set(pattern: [u8], open: u64, b: u8, fold: bool) -> (bool, bool, u64) {
+    let i: u64 = open + 1
+    let neg: bool = false
+    if i < pattern.len && (pattern[i] == '!' || pattern[i] == '^') { neg = true; i += 1 }
+    let hit: bool = false
+    while i < pattern.len && pattern[i] != ']' {
+        let lo: u8 = pattern[i]
+        let hi: u8 = lo
+        if i + 2 < pattern.len && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
+            hi = pattern[i + 2]
+            i += 2
+        }
+        if b >= lo && b <= hi { hit = true }
+        if fold && lower(b) >= lower(lo) && lower(b) <= lower(hi) { hit = true }
+        i += 1
+    }
+    if i >= pattern.len { return (false, false, open) }
+    (true, hit != neg, i + 1)
+}

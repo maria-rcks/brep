@@ -1,0 +1,214 @@
+/// An automaton built while it reads. It costs almost nothing to start, unlike the engine, and
+/// then takes about a nanosecond a byte, so it answers which lines match in small inputs.
+///
+/// It runs [[Exact]]'s program where one byte is one character, and asks [[Exact]] itself about
+/// lines that hold others, if the pattern cares.
+namespace gnugrep
+
+priv const MAX_STATES: u64 = 250
+
+/// What the table holds besides states: not worked out yet, the line matches, the line ends here,
+/// and this byte is beyond it.
+priv const UNKNOWN: u8 = 255u8
+priv const HIT: u8 = 254u8
+priv const LINE_END: u8 = 253u8
+priv const WIDE: u8 = 252u8
+
+/// Every state is a set of steps under way. State 0 is the start of a line and nothing else.
+pub struct Lazy {
+    sets: Vec<Vec<u32>>
+    /// Whether a line that ends in this state matches.
+    ends: Vec<bool>
+    /// 256 next states for each state.
+    next: Vec<u8>
+    seen: Vec<u32>
+    round: u32
+    /// The pattern matches nothing at all, so it matches every line.
+    all: bool
+    /// The pattern cares about characters past ASCII, so [[Exact]] judges lines with any.
+    careful: bool
+    /// The pattern needs too many states.
+    full: bool
+    /// A line's start is like any other place, so state 0 also stands for nothing being under way.
+    restful: bool
+    /// The bytes a match can start with, to jump to from state 0 while `jump`.
+    starts: std.bytes.ByteSet
+    jump: bool
+    jumps: u64
+    jumped: u64
+}
+
+/// After this many jumps their average length decides if they go on.
+priv const TRIAL: u64 = 64
+priv const WORTH: u64 = 8
+
+pub fn Lazy.new(x: Exact, t: Tree) -> Lazy {
+    let seen: Vec<u32> = Vec.with_capacity(x.steps.len())
+    for _i in 0..x.steps.len() { seen.push(0u32) }
+    let z: Lazy = Lazy { sets: [], ends: [], next: [], seen, round: 0u32, all: false, full: false, restful: false, starts: std.bytes.ByteSet.new(), jump: false, jumps: 0, jumped: 0, careful: x.utf8 && (t.wide || t.non_ascii || (x.fold && t.odd_case)) }
+    let set: Vec<u32> = []
+    z.round += 1u32
+    let done: bool = z.spread(x, 0u32, true, false, mut set)
+    z.all = done && !x.whole_line
+    let _ = z.state(x, set, z.all)
+    let later: Vec<u32> = []
+    z.round += 1u32
+    let _ = z.spread(x, 0u32, false, false, mut later)
+    set.sort()
+    later.sort()
+    if set == later && !z.ends[0] && !x.whole_line && !x.any_start {
+        z.restful = true
+        z.jump = true
+        let bits: [u64; 4] = [0; 4]
+        // No line holds a newline, whatever the pattern says.
+        for b: u64 in 0..256 { if x.starts[b] && b != 10 { bits[b / 64] = bits[b / 64] | (1u64 << (b % 64)) } }
+        z.starts = std.bytes.ByteSet.from_bitmap(bits)
+    }
+    z
+}
+
+/// Adds to `set` the steps reachable from `pc` without reading, and tells if one ends the pattern.
+/// The end of a line isn't known yet when `at_end` is false, so steps that wait for it stay in.
+priv fn Lazy.spread(mut z: Lazy, x: Exact, pc: u32, at_start: bool, at_end: bool, mut set: Vec<u32>) -> bool {
+    let done: bool = false
+    let stack: Vec<u32> = [pc]
+    while stack.len() > 0 {
+        let p: u32 = stack.pop() ?? NONE
+        if p == NONE { break }
+        let i: u64 = p.to_u64()
+        if z.seen[i] == z.round { continue }
+        z.seen[i] = z.round
+        let s: Step = x.steps[i]
+        match s.op {
+            .Split => {
+                stack.push(s.a)
+                stack.push(s.b)
+            }
+            .Jump => stack.push(s.a),
+            .Check => if s.kind is .LineStart {
+                if at_start { stack.push(p + 1u32) }
+            } else if at_end {
+                stack.push(p + 1u32)
+            } else {
+                set.push(p)
+            },
+            .Done => {
+                done = true
+                set.push(p)
+            }
+            _ => set.push(p),
+        }
+    }
+    done
+}
+
+/// The number of the state for `set`, new or not.
+priv fn Lazy.state(mut z: Lazy, x: Exact, set: Vec<u32>, always: bool) -> u8 {
+    if always && z.sets.len() > 0 { return HIT }
+    let sorted: Vec<u32> = set.clone()
+    sorted.sort()
+    if z.restful && z.sets[0] == sorted { return 0u8 }
+    for i in 1..z.sets.len() {
+        if z.sets[i] == sorted { return i.to_u8() }
+    }
+    if z.sets.len() >= MAX_STATES {
+        z.full = true
+        return HIT
+    }
+    let first: bool = z.sets.len() == 0
+    let ends: bool = always
+    let scratch: Vec<u32> = []
+    z.round += 1u32
+    for p in sorted {
+        let s: Step = x.steps[p.to_u64()]
+        if s.op is .Done { ends = true }
+        if s.op is .Check { if z.spread(x, p, first, true, mut scratch) { ends = true } }
+    }
+    z.sets.push(sorted)
+    z.ends.push(ends)
+    for i in 0..256u64 { z.next.push(if i == 10 { LINE_END } else if i >= 128 && z.careful { WIDE } else { UNKNOWN }) }
+    (z.sets.len() - 1).to_u8()
+}
+
+/// Where byte `b` leads from state `from`.
+priv fn Lazy.learn(mut z: Lazy, x: Exact, t: Tree, from: u8, b: u8, plain: bool) -> u8 {
+    let set: Vec<u32> = []
+    let done: bool = false
+    z.round += 1u32
+    let now: Vec<u32> = z.sets[from.to_u64()].clone()
+    // In UTF-8 a byte past ASCII is part of a character this pattern can't match.
+    if b < 128u8 || !plain {
+        for p in now {
+            if x.takes(t, x.steps[p.to_u64()], b.to_u32(), false) && z.spread(x, p + 1u32, false, false, mut set) { done = true }
+        }
+    }
+    if !x.whole_line && z.spread(x, 0u32, false, false, mut set) { done = true }
+    let to: u8 = z.state(x, set, done && !x.whole_line)
+    if !z.full { z.next[from.to_u64() * 256 + b.to_u64()] = to }
+    to
+}
+
+/// Puts the lines of `data` that match in `out`. Every match holds one of `needles`, if there are
+/// any. False when the pattern is too much for this.
+pub fn Lazy.lines(mut z: Lazy, x: Exact, t: Tree, mut w: ExactWork, data: [u8], needles: [Needle], most: Option<u64>, mut out: Vec<Hit>) -> bool {
+    let limit: u64 = most ?? std.u64.MAX
+    let begin: u64 = 0
+    let seen: [u64; 8] = [0; 8]
+    while begin < data.len && out.len() < limit {
+        if needles.len > 0 {
+            begin = next_line_with(data, begin, needles, mut seen)
+            if begin == data.len { break }
+        }
+        let at: u64 = begin
+        let row: u64 = 0
+        let hit: bool = z.all
+        while !hit {
+            if row == 0 && z.jump && needles.len == 0 {
+                let .Some(next) = z.starts.find_first(data, at) else { return true }
+                z.jumped += next - at
+                z.jumps += 1
+                if z.jumps == TRIAL {
+                    if z.jumped < TRIAL * WORTH { z.jump = false }
+                    z.jumps = 0
+                    z.jumped = 0
+                }
+                at = next
+            }
+            let to: u8 = z.next[row + data[at].to_u64()]
+            if to < WIDE {
+                row = to.to_u64() * 256
+                at += 1
+                continue
+            }
+            if to == LINE_END {
+                hit = z.ends[row / 256]
+                if hit || needles.len > 0 { begin = line_of(data, begin, at); break }
+                at += 1
+                begin = at
+                row = 0
+                if at == data.len { return true }
+                continue
+            }
+            if to == HIT { hit = true; begin = line_of(data, begin, at); break }
+            if to == WIDE {
+                begin = line_of(data, begin, at)
+                let end: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+                hit = x.matches(t, mut w, data[begin..end])
+                at = end
+                break
+            }
+            let _ = z.learn(x, t, (row / 256).to_u8(), data[at], x.utf8)
+            if z.full { return false }
+        }
+        let end: u64 = std.bytes.find_byte(data, at, data.len, '\n') + 1
+        if hit { out.push(Hit { from: begin, to: end }) }
+        begin = end
+    }
+    true
+}
+
+/// The start of the line that holds `at`, no earlier than `from`, which starts a line itself.
+@inline
+priv fn line_of(data: [u8], from: u64, at: u64) -> u64 {
+    match std.bytes.rfind_byte(data[from..at], '\n') { .Some(k) => from + k + 1, .None => from }
+}

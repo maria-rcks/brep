@@ -1,0 +1,17 @@
+# Testing grep and find
+
+Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.19 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
+
+| File | What it does |
+|---|---|
+| `fuzz.py` | random calls to both programs, comparing output, errors and exit code |
+| `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
+| `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
+| `stream.py` | when output appears on slow input, and odd kinds of standard input |
+| `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |
+| `climb.py`, `opponents.sh` | times every kind of call beside GNU, ripgrep, ugrep, fd and Blood's bgrep and bfd, which the second one fetches |
+| `time.sh`, `time.c` | times ours beside the originals, in turn, reading their output through a pipe |
+
+Two builds need fuzzing, because small inputs never reach the engine or the threads in the normal one. For the second, set `SMALL`, `TINY` in `grep/match.blood` and `ALONE_NS` in `lib/sys.blood` to 0, and `FEW` in `grep/tree.blood` to 3.
+
+Never time grep with its output going to `/dev/null`: GNU grep notices and stops at the first match.

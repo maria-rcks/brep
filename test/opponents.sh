@@ -1,0 +1,14 @@
+#!/bin/bash
+# opponents.sh: fetches what climb.py compares with, in their current versions, into ~/opp/bin, and two
+# source trees into ~/trees. Needs Blood, clang, gcc, g++, make and git, and takes about two minutes.
+export PATH=$HOME/.blood/bin:$PATH; mkdir -p ~/opp/bin ~/opp/src ~/trees ~/opp/log; cd ~/opp/src
+tag(){ curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/$1/releases/latest | sed 's#.*/##'; }
+( v=$(tag BurntSushi/ripgrep); curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/$v/ripgrep-$v-x86_64-unknown-linux-musl.tar.gz | tar xz && cp ripgrep-*/rg ../bin/ && echo "rg $v" || echo "rg FAILED" ) &
+( v=$(tag sharkdp/fd); curl -fsSL https://github.com/sharkdp/fd/releases/download/$v/fd-$v-x86_64-unknown-linux-musl.tar.gz | tar xz && cp fd-*/fd ../bin/ && echo "fd $v" || echo "fd FAILED" ) &
+( v=$(tag Genivia/ugrep); mkdir -p ug && curl -fsSL https://github.com/Genivia/ugrep/archive/refs/tags/$v.tar.gz | tar xz -C ug --strip-components=1 && cd ug && ./build.sh > ../../log/ugrep 2>&1 && cp bin/ugrep ../../bin/ && echo "ugrep $v" || echo "ugrep FAILED" ) &
+( v=$(curl -fsSL https://ftp.gnu.org/gnu/grep/ | grep -oE 'grep-[0-9.]+\.tar\.xz' | sort -Vu | tail -1); curl -fsSL https://ftp.gnu.org/gnu/grep/$v | tar xJ && cd ${v%.tar.xz} && ./configure -q CFLAGS=-O2 > ../../log/ggrep 2>&1 && make -j4 >> ../../log/ggrep 2>&1 && cp src/grep ../../bin/ggrep && echo "GNU $v" || echo "GNU grep FAILED" ) &
+( v=$(curl -fsSL https://ftp.gnu.org/gnu/findutils/ | grep -oE 'findutils-[0-9.]+\.tar\.xz' | sort -Vu | tail -1); curl -fsSL https://ftp.gnu.org/gnu/findutils/$v | tar xJ && cd ${v%.tar.xz} && ./configure -q CFLAGS=-O2 > ../../log/gfind 2>&1 && make -j4 >> ../../log/gfind 2>&1 && cp find/find ../../bin/gfind && echo "GNU $v" || echo "GNU find FAILED" ) &
+( git clone -q --depth 1 https://github.com/anomalyco/blood blood && cd blood && git log -1 --format='blood %h %cs' && for a in bgrep bfd; do (cd apps/$a && blood build --release -o ~/opp/bin/$a > ~/opp/log/$a 2>&1 && echo "$a $(grep -hoE 'version: "[^"]+"|VERSION: str = "[^"]+"' package.blood main.blood 2>/dev/null | head -1)" || echo "$a FAILED") & done; wait ) &
+( cd ~/trees; v=$(curl -fsSL https://www.kernel.org/finger_banner | grep 'latest stable version' | grep -oE '[0-9.]+$'); curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v${v%%.*}.x/linux-$v.tar.xz | tar xJ && mv linux-$v linux && echo "linux $v: $(find linux -type f | wc -l) files, $(du -sm linux | cut -f1) MB" || echo "linux FAILED" ) &
+( cd ~/trees; git clone -q --depth 1 https://github.com/nodejs/node node2 && rm -rf node2/.git && echo "node (second set): $(find node2 -type f | wc -l) files, $(du -sm node2 | cut -f1) MB" || echo "node FAILED" ) &
+wait; ls "$HOME/opp/bin"; for f in bgrep bfd ugrep; do [ -x ~/opp/bin/$f ] || { echo "== $f"; tail -5 ~/opp/log/$f; }; done

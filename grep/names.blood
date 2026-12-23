@@ -1,0 +1,56 @@
+/// `--include`, `--exclude` and `--exclude-dir`, by the rules in gnulib's `exclude.c`.
+namespace gnugrep
+
+priv struct NameRule { text: Vec<u8>, include: bool, wild: bool }
+
+/// Rules in the order they were given.
+pub struct NameRules { rules: Vec<NameRule> }
+
+pub fn NameRules.new() -> NameRules { NameRules { rules: [] } }
+
+pub fn NameRules.is_empty(r: NameRules) -> bool { r.rules.len() == 0 }
+
+pub fn NameRules.add(mut r: NameRules, text: [u8], include: bool) fails { Defer } {
+    let bytes: Vec<u8> = []
+    let wild: bool = false
+    for b in text {
+        // Escapes, named classes and ranges past ASCII are left to the original.
+        if b == '\\' || b >= 128u8 { fail Defer {} }
+        if b == '*' || b == '?' || b == '[' { wild = true }
+        bytes.push(b)
+    }
+    if wild && std.bytes.find(bytes, 0, bytes.len(), b"[") < bytes.len() {
+        for part in ["[:", "[.", "[=", "[]", "[!]", "[^]"] {
+            if std.bytes.find(bytes, 0, bytes.len(), part) < bytes.len() { fail Defer {} }
+        }
+    }
+    r.rules.push(NameRule { text: bytes, include, wild })
+}
+
+/// Whether the rules leave `name` out. A name given on the command line also matches by its tail.
+pub fn NameRules.skips(r: NameRules, name: [u8], by_tail: bool) -> bool {
+    if r.rules.len() == 0 { return false }
+    // Runs of rules of one kind are tried from the last to the first.
+    let end: u64 = r.rules.len()
+    while end > 0 {
+        let from: u64 = end - 1
+        let include: bool = r.rules[from].include
+        let wild: bool = r.rules[from].wild
+        while from > 0 && r.rules[from - 1].include == include && r.rules[from - 1].wild == wild { from -= 1 }
+        for i in from..end {
+            if matches_name(r.rules[i], name, by_tail) { return !include }
+        }
+        if from == 0 { return include }
+        end = from
+    }
+    false
+}
+
+priv fn matches_name(rule: NameRule, name: [u8], by_tail: bool) -> bool {
+    if textlib.matches_glob(rule.text, name, false, true) { return true }
+    if !by_tail { return false }
+    for i in 0..name.len {
+        if name[i] == '/' && i + 1 < name.len && name[i + 1] != '/' && textlib.matches_glob(rule.text, name[i + 1..], false, true) { return true }
+    }
+    false
+}

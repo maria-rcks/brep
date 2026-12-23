@@ -1,0 +1,59 @@
+/// `grep`, as GNU grep 3.11 does it. What it doesn't cover, it hands to the original.
+namespace gnugrep
+
+pub const VERSION: str = "brep grep 0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
+        match move plan {
+            .Some(p) => p.run(),
+            .None => textlib.become_original(c"grep", c"/usr/bin/grep", args),
+        }
+    }
+}
+
+/// Everything one call asks for.
+priv struct Plan { settings: Settings, matching: Matching, rules: Rules, files: Vec<std.bytes.Bytes> }
+
+priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+    let s: Search = Search.new()
+    let o: textlib.Out = textlib.Out.direct(write_failure())
+    let c: Settings = p.settings
+    let here: bool = p.files.len() == 0
+    c.implied_root = here && c.recursive
+    if here { p.files.push(std.bytes.Bytes.from_vec(std.bytes.of_str(if c.recursive { "." } else { "-" }))) }
+    for i in 0..p.files.len() {
+        let name: [u8] = p.files[i].view_of()
+        s.name.clear()
+        let input: bool = std.bytes.eq(name, b"-")
+        if input { s.name.push_str("(standard input)") } else { s.name.push_bytes(name) }
+        s.show_name = c.with_name ?? false
+        if input {
+            let _ = s.open_file(c, p.matching, mut o, p.rules, 0, true)
+        } else {
+            let found: Found = s.path_file(c, p.matching, mut o, p.rules, name, true)
+            if found is .Folder {
+                if c.with_name is .None { c.with_name = .Some(true) }
+                search_tree(c, mut p.matching, mut s, mut o, p.rules, name, here, i + 1 == p.files.len())
+            } else if c.with_name is .None {
+                c.with_name = .Some(false)
+            }
+        }
+        if o.quit { break }
+    }
+    finish(mut o)
+    0
+}
+
+/// Writes what is left and ends the process at once, without tidying memory or waiting for threads.
+pub fn finish(mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    o.flush()
+    // `-q` ends at the first match with 0, whatever went wrong before it.
+    textlib.Sys.exit_now(if o.quit { 0 } else if o.failed { 2 } else if o.matched { 0 } else { 1 })
+}
+
+pub fn write_failure() -> textlib.WriteFailure {
+    textlib.WriteFailure { before: "grep: write error: ", after: "", status: 2 }
+}

@@ -1,0 +1,245 @@
+/// Output in the order the GNU tools write it: standard output is held in a buffer, and every message
+/// on standard error is preceded by a flush of it.
+namespace textlib
+
+priv const FLUSH_AT: u64 = 65536
+
+/// The C library writes to a pipe in blocks of this size. A reader that stops early, or that waits
+/// for slow input, can tell.
+priv const BLOCK: u64 = 4096
+
+@derive(Copy)
+pub struct Mark { at: u64, from: u64, to: u64, fails: bool }
+
+/// What a program says and how it ends when standard output can't be written.
+pub struct WriteFailure { before: str = "", after: str = "", status: i32 = 1 }
+
+pub struct Out {
+    failure: WriteFailure
+    /// Bytes still to be written in blocks: what fits in a pipe, when standard output is one.
+    in_blocks: u64
+    data: std.bytes.Bytes
+    messages: std.bytes.Bytes
+    marks: Vec<Mark>
+    /// Write as it goes. Otherwise hold everything for [[Out.replay]].
+    direct: bool
+    /// Something reached standard output or standard error, so there is no going back.
+    written: bool
+    /// Some lines were already selected, so the next group needs a separator before it.
+    used: bool
+    /// Where a separator belongs if an earlier file selected lines. `u64.MAX` for nowhere.
+    separator_at: u64
+    /// A message that makes the exit status 2 was written.
+    failed: bool
+    /// Some file counted as a success.
+    matched: bool
+    /// A match settled the whole run.
+    quit: bool
+}
+
+/// Output that goes straight to standard output.
+pub fn Out.direct(move failure: WriteFailure) -> Out { Out.with(move failure, true) }
+
+/// Output held for [[Out.replay]].
+pub fn Out.held() -> Out { Out.with(WriteFailure {}, false) }
+
+priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
+    Out {
+        failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false,
+    }
+}
+
+/// Reports the write error the way the original does and ends the process.
+priv fn WriteFailure.report(f: WriteFailure, code: i32) needs { std.os.Libc, Sys } {
+    // A closed pipe normally ends the process by signal before this.
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    text.push_str(f.before)
+    push_error_text(mut text, code)
+    text.push_byte('\n')
+    text.push_str(f.after)
+    std.os.write_stderr(text)
+    Sys.exit_now(f.status)
+}
+
+priv fn write_out(f: WriteFailure, data: [u8]) needs { std.os.Libc, Sys } {
+    let done: u64 = 0
+    while done < data.len {
+        let put: i64 = try { std.os.Libc.write(1, data[done..])? } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EINTR { f.report(code) }
+                0
+            }
+        }
+        done += put.to_u64()
+    }
+}
+
+pub fn Out.flush(mut o: Out) needs { std.os.Libc, Sys } {
+    if o.data.len() > 0 {
+        o.written = true
+        o.write(o.data.len())
+        o.data.clear()
+    }
+}
+
+/// Writes the first `n` bytes held.
+priv fn Out.write(mut o: Out, n: u64) needs { std.os.Libc, Sys } {
+    let at: u64 = 0
+    while at < n && o.in_blocks > 0 {
+        let to: u64 = if n - at > BLOCK { at + BLOCK } else { n }
+        write_out(o.failure, o.data.view_range(at, to))
+        o.in_blocks = if o.in_blocks > BLOCK { o.in_blocks - BLOCK } else { 0 }
+        at = to
+    }
+    if at < n { write_out(o.failure, o.data.view_range(at, n)) }
+}
+
+/// Before waiting for more input: passes on the whole blocks, as the C library would have by now.
+pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
+    let n: u64 = o.data.len() / BLOCK * BLOCK
+    if !o.direct || n == 0 { return }
+    o.written = true
+    o.write(n)
+    o.data.consume(n)
+}
+
+@inline
+pub fn Out.room(mut o: Out) needs { std.os.Libc, Sys } {
+    if o.direct && o.data.len() >= FLUSH_AT { o.flush() }
+}
+
+/// Writes `text` as one line on standard error, after everything selected so far.
+pub fn Out.message(mut o: Out, text: [u8], fails: bool) needs { std.os.Libc, Sys } {
+    if fails { o.failed = true }
+    if o.direct {
+        o.flush()
+        o.written = true
+        std.os.write_stderr(text)
+        return
+    }
+    let from: u64 = o.messages.len()
+    o.messages.push_bytes(text)
+    o.marks.push(Mark { at: o.data.len(), from, to: o.messages.len(), fails })
+}
+
+/// Before the first line of a group. `group` is the separator with its newline.
+pub fn Out.separate(mut o: Out, group: [u8]) {
+    if o.used { o.data.push_bytes(group) }
+    else if !o.direct && o.separator_at == std.u64.MAX { o.separator_at = o.data.len() }
+}
+
+/// Continues with what another [[Out]] held.
+pub fn Out.replay(mut o: Out, held: Out, group: [u8]) needs { std.os.Libc, Sys } {
+    let at: u64 = 0
+    let next: u64 = 0
+    let sep: u64 = if o.used { held.separator_at } else { std.u64.MAX }
+    while true {
+        let stop: u64 = if next < held.marks.len() { held.marks[next].at } else { held.data.len() }
+        if sep >= at && sep <= stop && sep != std.u64.MAX {
+            o.data.push_bytes(held.data.view_range(at, sep))
+            o.data.push_bytes(group)
+            at = sep
+            sep = std.u64.MAX
+        }
+        o.data.push_bytes(held.data.view_range(at, stop))
+        o.room()
+        at = stop
+        if next >= held.marks.len() { break }
+        let m: Mark = held.marks[next]
+        o.message(held.messages.view_range(m.from, m.to), m.fails)
+        next += 1
+    }
+    if held.used { o.used = true }
+    if held.failed { o.failed = true }
+    if held.matched { o.matched = true }
+    if held.quit { o.quit = true }
+}
+
+/// The C library's text for an error, as glibc and macOS word it.
+pub fn push_error_text(mut out: std.bytes.Bytes, code: i32) needs { Sys } {
+    if std.os.target() is .Linux {
+        let known: str = match code {
+            1 => "Operation not permitted",
+            2 => "No such file or directory",
+            5 => "Input/output error",
+            6 => "No such device or address",
+            9 => "Bad file descriptor",
+            11 => "Resource temporarily unavailable",
+            12 => "Cannot allocate memory",
+            13 => "Permission denied",
+            20 => "Not a directory",
+            21 => "Is a directory",
+            22 => "Invalid argument",
+            23 => "Too many open files in system",
+            24 => "Too many open files",
+            27 => "File too large",
+            28 => "No space left on device",
+            32 => "Broken pipe",
+            36 => "File name too long",
+            40 => "Too many levels of symbolic links",
+            116 => "Stale file handle",
+            122 => "Disk quota exceeded",
+            _ => "",
+        }
+        if known.len() > 0 { out.push_str(known); return }
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(256)
+    let _ = if std.os.target() is .Linux { Sys.error_text_linux(code, mut buf.slice_mut(0, 256)) } else { Sys.error_text_macos(code, mut buf.slice_mut(0, 256)) }
+    let end: u64 = std.bytes.find_byte(buf, 0, 256, 0)
+    out.push_bytes(buf.view_range(0, end))
+}
+
+/// How far [[Out.replay_part]] has come.
+pub struct ReplayAt { at: u64 = 0, mark: u64 = 0 }
+
+/// Continues with `held` up to byte `at` and its first `marks` messages.
+pub fn Out.replay_part(mut o: Out, held: Out, mut r: ReplayAt, at: u64, marks: u64) needs { std.os.Libc, Sys } {
+    while r.mark < marks {
+        let m: Mark = held.marks[r.mark]
+        o.data.push_bytes(held.data.view_range(r.at, m.at))
+        r.at = m.at
+        o.message(held.messages.view_range(m.from, m.to), m.fails)
+        r.mark += 1
+    }
+    o.data.push_bytes(held.data.view_range(r.at, at))
+    r.at = at
+    o.room()
+}
+
+pub fn Out.mark_count(o: Out) -> u64 { o.marks.len() }
+
+/// `'NAME'` or `‘NAME’`, with the characters gnulib's `quote` escapes.
+pub fn push_quoted(mut out: std.bytes.Bytes, name: [u8], utf8: bool) {
+    out.push_str(if utf8 { "\u{2018}" } else { "'" })
+    let i: u64 = 0
+    while i < name.len {
+        let b: u8 = name[i]
+        if b >= 32u8 && b < 127u8 {
+            if b == '\\' || (b == '\'' && !utf8) { out.push_byte('\\') }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        let width: u64 = 1
+        if b >= 128u8 && utf8 {
+            width = std.bytes.utf8_step(name, i) catch { std.Malformed { .. } => 0 }
+            if width > 0 {
+                if width == 3 && name[i] == 0xE2u8 && name[i + 1] == 0x80u8 && name[i + 2] == 0x99u8 { out.push_byte('\\') }
+                out.push_bytes(name[i..i + width])
+                i += width
+                continue
+            }
+        }
+        out.push_byte('\\')
+        let short: u8 = if b == 10u8 { 'n' } else if b == 9u8 { 't' } else if b == 13u8 { 'r' } else if b == 7u8 { 'a' }
+            else if b == 8u8 { 'b' } else if b == 11u8 { 'v' } else if b == 12u8 { 'f' } else { 0u8 }
+        if short != 0u8 { out.push_byte(short) } else {
+            out.push_byte('0' + (b >> 6u8))
+            out.push_byte('0' + ((b >> 3u8) & 7u8))
+            out.push_byte('0' + (b & 7u8))
+        }
+        i += 1
+    }
+    out.push_str(if utf8 { "\u{2019}" } else { "'" })
+}

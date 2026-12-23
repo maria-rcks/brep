@@ -1,0 +1,146 @@
+/// Applies an expression to one file.
+namespace gnufind
+
+priv const S_IFMT: u32 = 0xF000u32
+
+/// A file being looked at. `name` starts at `name_from` in `path`.
+pub struct Visit {
+    path: std.bytes.Bytes
+    name_from: u64
+    /// The kernel's `DT_*` type, or 0 if nothing could tell.
+    kind: u8
+    depth: u64
+    /// Length of the starting point this file is under.
+    root_len: u64
+    stat: Option<std.sys.CStat>
+    stat_failed: bool
+    pruned: bool
+    quit: bool
+}
+
+/// Where a file can be looked up: its folder and the rest of its path.
+pub struct Place { dir: Option<std.os.DirFd> }
+
+pub fn kind_of_mode(mode: u16) -> u8 { ((mode.to_u32() & S_IFMT) >> 12u32).to_u8() }
+
+pub fn no_follow() -> i32 { if std.os.target() is .Linux { 0x100 } else { 0x20 } }
+
+/// The file's status, asked for once. A failure is reported once.
+priv fn Visit.status(mut v: Visit, dir: view std.os.DirFd, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    if v.stat is .Some(_) { return true }
+    if v.stat_failed { return false }
+    let st: std.sys.CStat = dir.fstatat_bytes(v.path.view_range(v.name_from, v.path.len()), no_follow()) catch {
+        std.os.Errno { code } => {
+            v.stat_failed = true
+            o.message(trouble(v.path, code, utf8), true)
+            return false
+        }
+    }
+    v.stat = .Some(st)
+    true
+}
+
+/// `find: ‘PATH’: what went wrong`
+pub fn trouble(path: [u8], code: i32, utf8: bool) -> std.bytes.Bytes needs { textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    textlib.push_quoted(mut t, path, utf8)
+    t.push_str(": ")
+    textlib.push_error_text(mut t, code)
+    t.push_byte('\n')
+    t
+}
+
+/// Whether `e` holds for the file in `v`, doing what its actions say on the way.
+pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, dir: view std.os.DirFd, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    if v.quit { return false }
+    let t: Term = e.terms[at]
+    match t.what {
+        .True => true,
+        .False => false,
+        .And => e.holds(t.a, mut v, dir, utf8, mut o) && e.holds(t.b, mut v, dir, utf8, mut o),
+        .Or => e.holds(t.a, mut v, dir, utf8, mut o) || e.holds(t.b, mut v, dir, utf8, mut o),
+        .Not => !e.holds(t.a, mut v, dir, utf8, mut o),
+        .Name => textlib.matches_glob(e.texts[t.a], v.name(), false, utf8),
+        .FoldName => textlib.matches_glob(e.texts[t.a], v.name(), true, utf8),
+        .Path => textlib.matches_glob(e.texts[t.a], v.path, false, utf8),
+        .FoldPath => textlib.matches_glob(e.texts[t.a], v.path, true, utf8),
+        .Type => v.kind.to_u64() == t.number,
+        .Size => {
+            if !v.status(dir, utf8, mut o) { return false }
+            let size: u64 = v.size()
+            let units: u64 = size / t.unit + (if size % t.unit != 0 { 1 } else { 0 })
+            match t.compare { .More => units > t.number, .Less => units < t.number, .Equal => units == t.number }
+        }
+        .Newer | .Age => {
+            if !v.status(dir, utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            let m: std.os.Timespec = std.sys.stat_mtime(st)
+            let later: bool = m.sec > t.at.sec || (m.sec == t.at.sec && m.nsec > t.at.nsec)
+            let same: bool = m.sec == t.at.sec && m.nsec == t.at.nsec
+            match t.compare {
+                .More => later,
+                .Less => !later && !same,
+                .Equal => {
+                    let end: i64 = t.at.sec + t.unit.to_i64()
+                    later && (m.sec < end || (m.sec == end && m.nsec <= t.at.nsec))
+                }
+            }
+        }
+        .Print | .Print0 => {
+            o.data.push_bytes(v.path)
+            o.data.push_byte(if t.what is .Print { '\n' } else { 0u8 })
+            true
+        }
+        .Printf => {
+            for i in 0..e.formats[t.a].len() {
+                if e.formats[t.a][i].field is .Size { if !v.status(dir, utf8, mut o) { return false } }
+            }
+            for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o) }
+            true
+        }
+        .Prune => {
+            if v.kind == textlib.DT_UNKNOWN { return false }
+            v.pruned = true
+            true
+        }
+        .Quit => { v.quit = true; true }
+    }
+}
+
+priv fn Visit.name(v: Visit) -> [u8] {
+    let end: u64 = v.path.len()
+    while end > v.name_from + 1 && v.path.byte(end - 1) == '/' { end -= 1 }
+    v.path.view_range(v.name_from, end)
+}
+
+priv fn Visit.size(v: Visit) -> u64 {
+    match v.stat { .Some(st) => std.sys.stat_size(st).to_u64(), .None => 0 }
+}
+
+priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out) {
+    match p.field {
+        .Text => o.data.push_bytes(p.text),
+        .Path => o.data.push_bytes(v.path),
+        // A starting point keeps one trailing slash.
+        .Name => {
+            let end: u64 = v.name_from + v.name().len
+            if end < v.path.len() { end += 1 }
+            o.data.push_bytes(v.path.view_range(v.name_from, end))
+        }
+        .Folder => {
+            // Up to the last slash, or `.` without one.
+            if v.name_from == 0 { o.data.push_byte('.') }
+            else if v.name_from == 1 { o.data.push_byte('/') }
+            else { o.data.push_bytes(v.path.view_range(0, v.name_from - 1)) }
+        }
+        .Below => {
+            let from: u64 = v.root_len
+            if from < v.path.len() && v.path.byte(from) == '/' { from += 1 }
+            o.data.push_bytes(v.path.view_range(if from < v.path.len() { from } else { v.path.len() }, v.path.len()))
+        }
+        .Size => o.data.push_u64(v.size()),
+        .Kind => o.data.push_byte(match v.kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' }),
+        .Depth => o.data.push_u64(v.depth),
+    }
+}

@@ -1,0 +1,7 @@
+/// `find` with GNU find's expressions and output, reading folders on several threads.
+Package {
+    name: "gnufind"
+    entry: "gnufind.main"
+    deps: [Dep { name: "textlib", source: .Path { path: "../lib" }, allow_ffi: true }]
+    ffi: Ffi {}
+}

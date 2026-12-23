@@ -1,0 +1,284 @@
+/// The part of GNU find's expression language that only reads. Anything else fails with [[Defer]].
+namespace gnufind
+
+/// This call belongs to the original program.
+@derive(Copy)
+pub struct Defer {}
+
+@derive(Copy, Eq)
+pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Type, Size, Newer, Age, Print, Print0, Printf, Prune, Quit }
+
+@derive(Copy, Eq)
+pub enum Compare { Less, Equal, More }
+
+/// `a` and `b` are nodes, or `a` is an index into [[Expression.texts]] or [[Expression.formats]].
+@derive(Copy)
+pub struct Term {
+    what: Test
+    a: u64 = 0
+    b: u64 = 0
+    compare: Compare = .Equal
+    number: u64 = 0
+    unit: u64 = 1
+    at: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
+}
+
+@derive(Copy, Eq)
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth }
+
+pub struct Piece { field: Field, text: std.bytes.Bytes }
+
+pub struct Expression {
+    terms: Vec<Term>
+    texts: Vec<Vec<u8>>
+    formats: Vec<Vec<Piece>>
+    root: u64
+    min_depth: u64 = 0
+    max_depth: u64 = std.u64.MAX
+    /// Some action prints by itself, so matches aren't printed as well.
+    prints: bool = false
+    now: textlib.TimeSpec
+}
+
+priv struct Reader { args: Vec<std.bytes.Bytes>, at: u64, depth: u64 }
+
+pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64) -> Expression needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
+    let _ = textlib.Sys.clock(0, mut now)
+    let e: Expression = Expression { terms: [], texts: [], formats: [], root: 0, now }
+    let r: Reader = Reader { args: args.clone(), at: from, depth: 0 }
+    if from == args.len() {
+        e.root = e.add(Term { what: .True })
+    } else {
+        e.root = e.either(mut r)?
+        if r.at < args.len() { fail Defer {} }
+    }
+    if !e.keeps_order(e.root) { fail Defer {} }
+    if !e.prints {
+        let print: u64 = e.add(Term { what: .Print })
+        e.root = e.add(Term { what: .And, a: e.root, b: print })
+    }
+    e
+}
+
+/// Whether no test follows an action it would have to wait for. The original may run such a test
+/// first, and then skips the action.
+priv fn Expression.keeps_order(e: Expression, at: u64) -> bool {
+    let t: Term = e.terms[at]
+    match t.what {
+        .And => e.keeps_order(t.a) && e.keeps_order(t.b) && !(e.acts(t.a, false) && !e.acts(t.b, true)),
+        .Or => e.keeps_order(t.a) && e.keeps_order(t.b),
+        .Not => e.keeps_order(t.a),
+        _ => true,
+    }
+}
+
+/// Whether some part, or with `wholly` every part, of the expression at `at` is an action.
+priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
+    let t: Term = e.terms[at]
+    match t.what {
+        .And | .Or => if wholly { e.acts(t.a, true) && e.acts(t.b, true) } else { e.acts(t.a, false) || e.acts(t.b, false) },
+        .Not => e.acts(t.a, wholly),
+        .Print | .Print0 | .Printf | .Prune | .Quit => true,
+        _ => false,
+    }
+}
+
+priv fn Expression.add(mut e: Expression, t: Term) -> u64 {
+    e.terms.push(t)
+    e.terms.len() - 1
+}
+
+priv fn Reader.word(r: Reader) -> [u8] {
+    if r.at < r.args.len() { r.args[r.at].view_of() } else { b"" }
+}
+
+priv fn is_either(w: [u8]) -> bool { std.bytes.eq(w, b"-o") || std.bytes.eq(w, b"-or") }
+
+priv fn is_both(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-and") }
+
+priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+    let left: u64 = e.both(mut r)?
+    while is_either(r.word()) {
+        r.at += 1
+        let right: u64 = e.both(mut r)?
+        left = e.add(Term { what: .Or, a: left, b: right })
+    }
+    left
+}
+
+priv fn Expression.both(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+    let left: u64 = e.one(mut r)?
+    while r.at < r.args.len() && !is_either(r.word()) && !std.bytes.eq(r.word(), b")") {
+        if is_both(r.word()) { r.at += 1 }
+        let right: u64 = e.one(mut r)?
+        left = e.add(Term { what: .And, a: left, b: right })
+    }
+    left
+}
+
+priv fn Reader.next(mut r: Reader) -> Vec<u8> fails { Defer } {
+    if r.at >= r.args.len() { fail Defer {} }
+    let v: Vec<u8> = []
+    for b in r.args[r.at].view_of() { v.push(b) }
+    r.at += 1
+    v
+}
+
+priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+    r.depth += 1
+    if r.depth > 5000 { fail Defer {} }
+    let w: Vec<u8> = r.next()?
+    if std.bytes.eq(w, b"!") || std.bytes.eq(w, b"-not") {
+        let a: u64 = e.one(mut r)?
+        return e.add(Term { what: .Not, a })
+    }
+    if std.bytes.eq(w, b"(") {
+        let a: u64 = e.either(mut r)?
+        if !std.bytes.eq(r.next()?, b")") { fail Defer {} }
+        return a
+    }
+    let name: str = std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }
+    match name {
+        "-name" => e.pattern(.Name, r.next()?)?,
+        "-iname" => e.pattern(.FoldName, r.next()?)?,
+        "-path" => e.pattern(.Path, r.next()?)?,
+        "-wholename" => e.pattern(.Path, r.next()?)?,
+        "-ipath" => e.pattern(.FoldPath, r.next()?)?,
+        "-type" => {
+            let t: Vec<u8> = r.next()?
+            if t.len() != 1 { fail Defer {} }
+            let kind: u64 = match t[0] {
+                'f' => 8,
+                'd' => 4,
+                'l' => 10,
+                'p' => 1,
+                's' => 12,
+                'b' => 6,
+                'c' => 2,
+                _ => fail Defer {},
+            }
+            e.add(Term { what: .Type, number: kind })
+        }
+        "-maxdepth" => { e.max_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
+        "-mindepth" => { e.min_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
+        "-true" => e.add(Term { what: .True }),
+        "-false" => e.add(Term { what: .False }),
+        "-print" => { e.prints = true; e.add(Term { what: .Print }) }
+        "-print0" => { e.prints = true; e.add(Term { what: .Print0 }) }
+        "-prune" => e.add(Term { what: .Prune }),
+        "-quit" => e.add(Term { what: .Quit }),
+        "-printf" => {
+            e.prints = true
+            let f: Vec<Piece> = read_format(r.next()?)?
+            e.formats.push(f)
+            e.add(Term { what: .Printf, a: e.formats.len() - 1 })
+        }
+        "-size" => e.size(r.next()?)?,
+        "-mtime" => e.age(r.next()?, 86400)?,
+        "-mmin" => e.age(r.next()?, 60)?,
+        _ => fail Defer {},
+    }
+}
+
+priv fn Expression.pattern(mut e: Expression, kind: Test, text: Vec<u8>) -> u64 fails { Defer } {
+    for b in text { if b == '\\' { fail Defer {} } }
+    let fold: bool = kind is .FoldName | .FoldPath
+    // The original warns about a slash in a name, which never matches.
+    if kind is .Name | .FoldName { if std.bytes.find_byte(text, 0, text.len(), '/') < text.len() { fail Defer {} } }
+    let set: bool = std.bytes.find_byte(text, 0, text.len(), '[') < text.len()
+    if (set || fold) && !std.bytes.is_ascii(text) { fail Defer {} }
+    if set {
+        for part in ["[:", "[.", "[=", "[]", "[!]", "[^]"] {
+            if std.bytes.find(text, 0, text.len(), part) < text.len() { fail Defer {} }
+        }
+    }
+    e.texts.push(text.clone())
+    e.add(Term { what: kind, a: e.texts.len() - 1 })
+}
+
+priv fn whole(v: Vec<u8>) -> u64 fails { Defer } {
+    if v.len() == 0 || v.len() > 9 { fail Defer {} }
+    let n: u64 = 0
+    for b in v {
+        if b < '0' || b > '9' { fail Defer {} }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n
+}
+
+/// Splits `+N`, `-N` or `N`.
+priv fn compared(v: Vec<u8>) -> (Compare, Vec<u8>) {
+    if v.len() == 0 { return (.Equal, v.clone()) }
+    if v[0] == '+' { return (.More, v.slice(1, v.len())) }
+    if v[0] == '-' { return (.Less, v.slice(1, v.len())) }
+    (.Equal, v.clone())
+}
+
+priv fn Expression.size(mut e: Expression, v: Vec<u8>) -> u64 fails { Defer } {
+    let (compare, digits) = compared(v)
+    if digits.len() == 0 { fail Defer {} }
+    let last: u8 = digits[digits.len() - 1]
+    let unit: u64 = match last { 'b' => 512, 'c' => 1, 'w' => 2, 'k' => 1024, 'M' => 1048576, 'G' => 1073741824, _ => 0 }
+    if unit != 0 { digits.truncate(digits.len() - 1) }
+    e.add(Term { what: .Size, compare, number: whole(digits)?, unit: if unit == 0 { 512 } else { unit } })
+}
+
+/// `-mtime` and `-mmin`: compares with a moment counted back from now, as `parse_time` does.
+priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64) -> u64 fails { Defer } {
+    let (compare, digits) = compared(v)
+    let n: u64 = whole(digits)?
+    // Minutes count back from now. Days count back from a day ago, or for `-N` from a second ago.
+    let from: i64 = if unit != 86400 { e.now.sec } else if compare is .Less { e.now.sec - 1 } else { e.now.sec - 86400 }
+    let at: textlib.TimeSpec = textlib.TimeSpec { sec: from - (n * unit).to_i64(), nsec: e.now.nsec }
+    // Older is a smaller time, so the comparison turns round.
+    let turned: Compare = match compare { .Less => .More, .More => .Less, .Equal => .Equal }
+    e.add(Term { what: .Age, compare: turned, unit, at })
+}
+
+priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
+    let out: Vec<Piece> = []
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < v.len() {
+        let b: u8 = v[i]
+        i += 1
+        if b == '\\' {
+            if i >= v.len() { fail Defer {} }
+            let c: u8 = v[i]
+            i += 1
+            match c {
+                'n' => text.push_byte('\n'),
+                't' => text.push_byte('\t'),
+                '0' => {
+                    if i < v.len() && v[i] >= '0' && v[i] <= '7' { fail Defer {} }
+                    text.push_byte(0u8)
+                }
+                '\\' => text.push_byte('\\'),
+                _ => fail Defer {},
+            }
+            continue
+        }
+        if b != '%' { text.push_byte(b); continue }
+        if i >= v.len() { fail Defer {} }
+        let c: u8 = v[i]
+        i += 1
+        if c == '%' { text.push_byte('%'); continue }
+        let field: Field = match c {
+            'p' => .Path,
+            'f' => .Name,
+            'h' => .Folder,
+            'P' => .Below,
+            's' => .Size,
+            'y' => .Kind,
+            'd' => .Depth,
+            _ => fail Defer {},
+        }
+        if text.len() > 0 {
+            out.push(Piece { field: .Text, text: std.mem.replace(mut text, std.bytes.Bytes.new()) })
+        }
+        out.push(Piece { field, text: std.bytes.Bytes.new() })
+    }
+    if text.len() > 0 { out.push(Piece { field: .Text, text }) }
+    out
+}

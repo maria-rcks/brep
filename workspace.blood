@@ -1,0 +1,6 @@
+/// The text and file-search tools, and what they share.
+Workspace {
+    members: ["lib", "grep", "find"]
+    toolchain: "0.0.19"
+    grants: [Grant { via: ["bgrep", "walk"], caps: [.Env, .Fs], allow_ffi: true }]
+}

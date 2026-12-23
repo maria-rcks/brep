@@ -1,0 +1,48 @@
+/// `find`, as GNU find 4.10 does it. What it doesn't cover, it hands to the original.
+namespace gnufind
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
+        match move plan {
+            .Some(p) => p.run(args),
+            .None => textlib.become_original(c"find", c"/usr/bin/find", args),
+        }
+    }
+}
+
+priv struct Plan { roots: Vec<std.bytes.Bytes>, expression: Expression, utf8: bool }
+
+priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+    if textlib.is_set("POSIXLY_CORRECT") || textlib.is_set("FIND_BLOCK_SIZE") { fail Defer {} }
+    // On a terminal the original quotes names and warns about more.
+    if textlib.Sys.is_terminal(1) != 0 || textlib.Sys.is_terminal(0) != 0 { fail Defer {} }
+    let .Some(utf8) = textlib.reads_utf8() else { fail Defer {} }
+    let i: u64 = 0
+    if i < args.len() && std.bytes.eq(args[i], b"-P") { i += 1 }
+    let roots: Vec<std.bytes.Bytes> = []
+    while i < args.len() {
+        let a: [u8] = args[i].view_of()
+        if a.len == 0 { fail Defer {} }
+        if a[0] == '-' || a[0] == '(' || a[0] == ')' || a[0] == '!' || a[0] == ',' { break }
+        roots.push(args[i].clone())
+        i += 1
+    }
+    let expression: Expression = read_expression(args, i)?
+    if roots.len() == 0 { roots.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
+    Plan { roots, expression, utf8 }
+}
+
+priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+    let quoted: str = if p.utf8 { "find: \u{2018}standard output\u{2019}: " } else { "find: 'standard output': " }
+    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, after: "find: write error\n", status: 1 })
+    let e: Expression = p.expression
+    for i in 0..p.roots.len() {
+        let (back, quit) = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
+        e = back
+        if quit { break }
+    }
+    finish(mut o)
+    0
+}

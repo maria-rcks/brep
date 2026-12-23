@@ -1,0 +1,607 @@
+/// Searches one open file. This follows `grep()`, `grepbuf()`, `prtext()` and `print_line_head()`
+/// in GNU grep 3.11, with [[Matching]] doing the matching.
+namespace gnugrep
+
+/// GNU grep reads this much at a time and looks for a NUL in each piece, so what it prints before
+/// calling a file binary depends on it.
+pub const PIECE: u64 = 98304
+
+priv const BIG_READ: u64 = 1081344
+
+@derive(Copy, Eq)
+pub enum Listing { None, Matching, Others }
+
+pub struct Settings {
+    invert: bool = false
+    line_number: bool = false
+    /// `None` until the first file says whether it is a directory.
+    with_name: Option<bool> = .None
+    count: bool = false
+    listing: Listing = .None
+    /// Print no lines.
+    quiet: bool = false
+    /// One match settles a file.
+    first_only: bool = false
+    /// One match settles the run.
+    exit_on_match: bool = false
+    only_matching: bool = false
+    before: i64 = -1
+    after: i64 = -1
+    most: u64 = std.u64.MAX
+    /// `-a`
+    text: bool = false
+    /// `-I`
+    skip_binary: bool = false
+    silent: bool = false
+    name_end: u8 = ':'
+    null_names: bool = false
+    utf8: bool = true
+    group: std.bytes.Bytes
+    recursive: bool = false
+    /// No file was named, so this searches `.`.
+    implied_root: bool = false
+    /// The file standard output goes to, when it is a regular file.
+    out_file: Option<(u64, u64)> = .None
+}
+
+/// One thread's buffers, and where it is in the current file.
+pub struct Search {
+    buf: std.bytes.Bytes
+    hits: Vec<Hit>
+    /// Bytes of `buf` in use.
+    have: u64
+    work: MatchWork
+    name: std.bytes.Bytes
+    show_name: bool
+    /// End of the last printed line in `buf`.
+    last_out: Option<u64>
+    pending: u64
+    left: u64
+    lines: u64
+    /// Newlines before here are in `lines`.
+    counted_to: u64
+    quiet: bool
+    first_only: bool
+    bad_text: bool
+    /// Offset in the file of `buf[have]`.
+    offset: u64
+    after_last: u64
+}
+
+pub fn Search.new() -> Search {
+    Search {
+        buf: std.bytes.Bytes.new(), hits: [], have: 0, work: MatchWork.new(), name: std.bytes.Bytes.new(), show_name: false,
+        last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
+        offset: 0, after_last: 0,
+    }
+}
+
+priv fn Search.count_to(mut s: Search, to: u64) {
+    if to > s.counted_to {
+        s.lines += std.bytes.count_byte(s.buf.view_range(s.counted_to, to), '\n')
+        s.counted_to = to
+    }
+}
+
+/// Whether glibc decodes all of `d`. It also takes the old longer forms that reach past U+10FFFF.
+priv fn is_text(d: [u8]) -> bool {
+    if std.bytes.is_valid_utf8(d) { return true }
+    let at: u64 = 0
+    while at < d.len {
+        at = std.bytes.find_non_ascii(d, at, d.len)
+        if at == d.len { break }
+        let width: u64 = std.bytes.utf8_step(d, at) catch { std.Malformed { .. } => long_form(d, at) }
+        if width == 0 { return false }
+        at += width
+    }
+    true
+}
+
+/// The width of an old long form at `at`, or 0.
+pub fn long_form(d: [u8], at: u64) -> u64 {
+    let b: u8 = d[at]
+    if b < 0xF4u8 || b > 0xFDu8 || at + 1 >= d.len { return 0 }
+    let n: u64 = if b < 0xF8u8 { 4 } else if b < 0xFCu8 { 5 } else { 6 }
+    if at + n > d.len { return 0 }
+    for i in 1..n { if (d[at + i] & 0xC0u8) != 0x80u8 { return 0 } }
+    let next: u8 = d[at + 1]
+    if (b == 0xF4u8 && next < 0x90u8) || (b == 0xF8u8 && next < 0x88u8) || (b == 0xFCu8 && next < 0x84u8) { return 0 }
+    n
+}
+
+/// What comes before a line. False when the line isn't text, and then nothing is printed.
+/// `from..to` is what will be printed, without its newline, and `line_end` is past the newline.
+priv fn Search.head(mut s: Search, c: Settings, mut o: textlib.Out, from: u64, to: u64, line_end: u64, sep: u8) -> bool {
+    if !c.text && c.utf8 && !is_text(s.buf.view_range(from, to)) {
+        s.bad_text = true
+        return false
+    }
+    if s.show_name {
+        o.data.push_bytes(s.name)
+        o.data.push_byte(if c.null_names { 0u8 } else { sep })
+    }
+    if c.line_number {
+        if s.counted_to < line_end {
+            s.count_to(from)
+            s.lines += 1
+            s.counted_to = line_end
+        }
+        o.data.push_u64(s.lines)
+        o.data.push_byte(sep)
+    }
+    true
+}
+
+/// Prints one line. `selected` is false for context.
+priv fn Search.line(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64, selected: bool) needs { std.os.Libc, textlib.Sys } {
+    let sep: u8 = if selected { ':' } else { '-' }
+    if c.only_matching {
+        // A line that isn't text leaves `last_out` alone, as in the original.
+        if selected != c.invert && !s.parts(c, m, mut o, from, to, if c.invert { '-' } else { ':' }) { return }
+    } else {
+        if !s.head(c, mut o, from, to - 1, to, sep) { return }
+        o.data.push_bytes(s.buf.view_range(from, to))
+    }
+    o.room()
+    s.last_out = .Some(to)
+}
+
+/// `-o`: every match in the line, longest first at each place.
+priv fn Search.parts(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64, sep: u8) -> bool needs { std.os.Libc, textlib.Sys } {
+    let end: u64 = to - 1
+    let choice: Choice = m.span_choice(mut s.work, s.buf.view_range(from, end))
+    let at: u64 = 0
+    while at < to - from {
+        let hit: Option<Hit> = m.find_span(choice, mut s.work, s.buf.view_range(from, end), at)
+        let .Some(h) = hit else { break }
+        if h.to == h.from {
+            at = h.from + 1
+            continue
+        }
+        if !s.head(c, mut o, from + h.from, from + h.to, to, sep) { return false }
+        o.data.push_bytes(s.buf.view_range(from + h.from, from + h.to))
+        o.data.push_byte('\n')
+        o.room()
+        at = h.to
+    }
+    true
+}
+
+/// Context lines still owed after the last match, up to `limit`.
+priv fn Search.finish_context(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, limit: u64) needs { std.os.Libc, textlib.Sys } {
+    if s.last_out is .None { s.last_out = .Some(0) }
+    while s.pending > 0 {
+        let at: u64 = s.last_out ?? 0
+        if at >= limit { break }
+        let nl: u64 = std.bytes.find_byte(s.buf, at, s.have, '\n')
+        let to: u64 = if nl < s.have { nl + 1 } else { s.have }
+        s.line(c, m, mut o, at, to, false)
+        s.pending -= 1
+    }
+}
+
+/// The start of the line `n` lines before the one at `from`, no earlier than `floor`.
+priv fn Search.back(s: Search, from: u64, n: i64, floor: u64) -> u64 {
+    let p: u64 = from
+    let i: i64 = 0
+    while i < n && p > floor {
+        p -= 1
+        while p > 0 && s.buf.byte(p - 1) != '\n' { p -= 1 }
+        i += 1
+    }
+    p
+}
+
+/// Selected lines `from..to`: one line, or a run of them with `-v`. Returns how many it used.
+priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+    if !s.quiet && s.pending > 0 { s.finish_context(c, m, mut o, from) }
+    if !s.quiet {
+        let p: u64 = s.back(from, c.before, s.last_out ?? 0)
+        let touching: bool = match s.last_out { .Some(l) => l == p, .None => false }
+        if (c.before >= 0 || c.after >= 0) && !touching && c.group.len() > 0 { o.separate(c.group) }
+        while p < from {
+            let nl: u64 = std.bytes.find_byte(s.buf, p, from, '\n') + 1
+            s.line(c, m, mut o, p, nl, false)
+            p = nl
+        }
+    }
+    let n: u64 = 0
+    let p: u64 = from
+    while p < to && n < s.left {
+        let nl: u64 = std.bytes.find_byte(s.buf, p, to, '\n') + 1
+        if !s.quiet { s.line(c, m, mut o, p, nl, true) }
+        n += 1
+        p = nl
+    }
+    s.after_last = s.offset - (s.have - p)
+    s.pending = if s.quiet || c.after < 0 { 0 } else { c.after.to_u64() }
+    o.used = true
+    s.left -= n
+    n
+}
+
+/// Searches the whole lines in `from..to`. Returns how many it selected.
+priv fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+    // Counting needs no positions.
+    if s.quiet && !s.first_only && s.left == std.u64.MAX {
+        let n: u64 = m.count(mut s.work, s.buf.view_range(from, to))
+        let all: u64 = if c.invert { std.bytes.count_byte(s.buf.view_range(from, to), '\n') } else { 0 }
+        let used: u64 = if c.invert { all - n } else { n }
+        if used > 0 { o.used = true }
+        return used
+    }
+    let most: Option<u64> = if c.invert { .None } else if s.first_only { .Some(1) } else if s.left == std.u64.MAX { .None } else { .Some(s.left) }
+    let hits: Vec<Hit> = std.mem.take(mut s.hits)
+    m.lines_into(mut s.work, s.buf.view_range(from, to), most, mut hits)
+    if !c.invert && !c.only_matching && !s.quiet && c.before < 0 && c.after < 0 && s.left == std.u64.MAX && hits.len() > 0 {
+        s.print_all(c, mut o, hits, from, to)
+        let n: u64 = hits.len()
+        s.hits = hits
+        return n
+    }
+    let total: u64 = 0
+    let at: u64 = from
+    for i in 0..hits.len() + 1 {
+        let last: bool = i == hits.len()
+        let a: u64 = if last { to } else { from + hits[i].from }
+        let b: u64 = if last { to } else { from + hits[i].to }
+        if c.invert {
+            if at < a {
+                total += s.select(c, m, mut o, at, a)
+                if s.left == 0 || s.first_only { break }
+            }
+        } else if !last {
+            total += s.select(c, m, mut o, a, b)
+            if s.left == 0 || s.first_only { break }
+        }
+        at = b
+    }
+    s.hits = hits
+    if total > 0 && s.first_only && c.exit_on_match { o.quit = true }
+    total
+}
+
+/// Prints the lines `hits` found in the block `from..to`, when nothing else is asked of them.
+priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: Vec<Hit>, from: u64, to: u64) needs { std.os.Libc, textlib.Sys } {
+    let plain: bool = c.text || !c.utf8 || std.bytes.is_ascii(s.buf.view_range(from, to))
+    let sep: u8 = if c.null_names { 0u8 } else { ':' }
+    for h in hits {
+        let a: u64 = from + h.from
+        let b: u64 = from + h.to
+        if !plain && !is_text(s.buf.view_range(a, b - 1)) {
+            s.bad_text = true
+            continue
+        }
+        if s.show_name {
+            o.data.push_bytes(s.name)
+            o.data.push_byte(sep)
+        }
+        if c.line_number {
+            if a > s.counted_to { s.count_to(a) }
+            s.lines += 1
+            s.counted_to = b
+            o.data.push_u64(s.lines)
+            o.data.push_byte(':')
+        }
+        o.data.push_bytes(s.buf.view_range(a, b))
+        o.room()
+        s.last_out = .Some(b)
+    }
+    s.after_last = s.offset - (s.have - (from + hits[hits.len() - 1].to))
+    o.used = true
+}
+
+/// What reading the file came to.
+@derive(Copy)
+pub struct Outcome { selected: u64, at_end: bool }
+
+/// The first read of a file whose size nobody asked for. Most source files fit.
+priv const FIRST_READ: u64 = 65536
+
+/// Searches descriptor `fd`. `size` is known for a regular file, or `unasked` if it is one but its
+/// size will only matter if it turns out large.
+pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, fd: i32, asked_size: Option<u64>, unasked: bool, start: u64) -> Outcome needs { std.os.Libc, textlib.Sys } {
+    s.have = 0
+    s.last_out = .None
+    s.pending = 0
+    s.left = c.most
+    s.lines = 0
+    s.counted_to = 0
+    s.quiet = c.quiet
+    s.first_only = c.first_only
+    s.bad_text = false
+    s.offset = start
+    s.after_last = start
+    let size: Option<u64> = asked_size
+    let waiting_for_size: bool = unasked
+    let n: u64 = 0
+    // Lines selected before the first NUL.
+    let before_nul: Option<u64> = .None
+    // Start of the text not searched yet.
+    let todo: u64 = 0
+    let at_end: bool = false
+    let first: bool = true
+    while true {
+        let want: u64 = match size {
+            .Some(z) => {
+                let rest: u64 = if z > s.offset { z - s.offset + 1 } else { 1 }
+                // Small files get small buffers: clearing memory is most of the cost of reading them.
+                let pieces: u64 = (rest + PIECE - 1) / PIECE
+                if rest < PIECE { rest } else if s.first_only { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
+            }
+            .None => if waiting_for_size { FIRST_READ } else { PIECE },
+        }
+        if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
+        if size is .None && !waiting_for_size { o.before_wait() }
+        let got: i64 = read_some(fd, mut s.buf.slice_mut(s.have, s.have + want))
+        if got < 0 {
+            let code: i32 = (0 - got).to_i32()
+            if !c.silent { o.message(error_line(s.name, code), true) } else { o.failed = true }
+            if first { return Outcome { selected: 0, at_end: false } }
+            break
+        }
+        let fresh: u64 = s.have
+        s.have += got.to_u64()
+        s.offset += got.to_u64()
+        if waiting_for_size {
+            waiting_for_size = false
+            size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }
+            // The pieces a NUL is looked for in are larger than this first read, so finish one.
+            if got.to_u64() == want {
+                if s.buf.len() < PIECE + 1 { s.buf.resize(PIECE + 1, 0) }
+                let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, PIECE))
+                if more > 0 {
+                    s.have += more.to_u64()
+                    s.offset += more.to_u64()
+                }
+                want = PIECE
+                got = (s.have - fresh).to_i64()
+            }
+        }
+        if before_nul is .None && !c.text {
+            let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
+            let hole: bool = z == s.have && first && has_hole(fd, size, start)
+            if z < s.have || hole {
+                // The original had printed what it read before the piece that holds the NUL.
+                let clean: u64 = if hole || size is .None { fresh } else { fresh + (z - fresh) / PIECE * PIECE }
+                if clean > fresh {
+                    let upto: u64 = s.line_start(todo, clean)
+                    if upto > todo {
+                        n += s.block(c, m, mut o, todo, upto)
+                        if s.pending > 0 { s.finish_context(c, m, mut o, upto) }
+                        if o.quit { return Outcome { selected: n, at_end: false } }
+                        todo = upto
+                        if (s.left == 0 && s.pending == 0) || (s.first_only && n > 0) { break }
+                    }
+                }
+                if c.skip_binary { return Outcome { selected: 0, at_end: false } }
+                if !c.count {
+                    s.quiet = true
+                    s.first_only = true
+                }
+                before_nul = .Some(n)
+            }
+        }
+        if got == 0 {
+            at_end = true
+            break
+        }
+        first = false
+        if before_nul is .Some(_) { clear_nuls(mut s.buf.slice_mut(fresh, s.have)) }
+        let upto: u64 = s.line_start(fresh, s.have)
+        if upto == fresh && !(fresh > 0 && s.buf.byte(fresh - 1) == '\n') { upto = todo }
+        if upto > todo {
+            if s.left > 0 { n += s.block(c, m, mut o, todo, upto) }
+            if o.quit { return Outcome { selected: n, at_end: false } }
+            if s.pending > 0 { s.finish_context(c, m, mut o, upto) }
+            todo = upto
+            if (s.left == 0 && s.pending == 0) || (s.first_only && (before_nul ?? 0) < n) { break }
+        }
+        // Keep the lines a later match may print as context.
+        let keep: u64 = s.back(todo, c.before, s.last_out ?? 0)
+        let touching: bool = match s.last_out { .Some(l) => l == keep, .None => false }
+        if c.line_number { s.count_to(keep) }
+        s.counted_to = 0
+        s.last_out = if touching { .Some(0) } else { .None }
+        if keep > 0 {
+            s.buf.copy_within(0, keep, s.have - keep)
+            s.have -= keep
+            todo -= keep
+        }
+        // A short read ends a regular file.
+        if size is .Some(z) { if s.offset >= z && got.to_u64() < want { at_end = true; break } }
+    }
+    if at_end && todo < s.have {
+        if s.buf.len() < s.have + 1 { s.buf.resize(s.have + 1, 0) }
+        s.buf.set(s.have, '\n')
+        s.have += 1
+        s.offset += 1
+        if s.left > 0 { n += s.block(c, m, mut o, todo, s.have) }
+        if o.quit { return Outcome { selected: n, at_end } }
+        if s.pending > 0 { s.finish_context(c, m, mut o, s.have) }
+    }
+    let hidden: bool = match before_nul { .Some(b) => b < n, .None => false }
+    if !c.text && !c.skip_binary && !c.quiet && (s.bad_text || hidden) {
+        let text: std.bytes.Bytes = std.bytes.Bytes.new()
+        text.push_str("grep: ")
+        text.push_bytes(s.name)
+        text.push_str(": binary file matches\n")
+        o.message(text, false)
+    }
+    Outcome { selected: n, at_end }
+}
+
+/// Past the last newline in `from..to`, or `from`.
+priv fn Search.line_start(s: Search, from: u64, to: u64) -> u64 {
+    match std.bytes.rfind_byte(s.buf.view_range(from, to), '\n') { .Some(i) => from + i + 1, .None => from }
+}
+
+priv fn clear_nuls(mut d: [u8]) {
+    let at: u64 = 0
+    while at < d.len {
+        at = std.bytes.find_byte(d, at, d.len, 0)
+        while at < d.len && d[at] == 0u8 {
+            d[at] = '\n'
+            at += 1
+        }
+    }
+}
+
+/// Bytes read, or the negated error.
+pub fn read_some(fd: i32, mut into: [u8]) -> i64 needs { std.os.Libc } {
+    while true {
+        let r: i64 = try { std.os.Libc.read(fd, mut into)? } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                0 - code.to_i64()
+            }
+        }
+        return r
+    }
+    0
+}
+
+priv fn size_of(fd: i32) -> Option<u64> needs { std.os.Libc } {
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    try { let _ = std.os.Libc.fstat(fd, mut st)? } catch { std.os.Errno { .. } => return .None }
+    .Some(std.sys.stat_size(st).to_u64())
+}
+
+/// Whether a file longer than one piece has a hole after it, which must read as NULs.
+priv fn has_hole(fd: i32, size: Option<u64>, start: u64) -> bool needs { textlib.Sys } {
+    let .Some(z) = size else { return false }
+    if start + PIECE >= z || !(std.os.target() is .Linux) { return false }
+    let here: i64 = textlib.Sys.seek(fd, 0, 1)
+    if here < 0 { return false }
+    let hole: i64 = textlib.Sys.seek(fd, (start + PIECE).to_i64(), 4)
+    let _ = textlib.Sys.seek(fd, here, 0)
+    hole >= 0 && hole.to_u64() < z
+}
+
+priv const O_NONBLOCK_LINUX: i32 = 0x800
+priv const O_NOCTTY_LINUX: i32 = 0x100
+priv const O_NOFOLLOW_LINUX: i32 = 0x20000
+priv const O_CLOEXEC_LINUX: i32 = 0x80000
+
+priv const S_IFMT: u32 = 0xF000u32
+
+@derive(Copy, Eq)
+priv enum FileType { Folder, Regular, Device, Other }
+
+priv fn type_of(st: std.sys.CStat) -> FileType {
+    let t: u32 = std.sys.stat_mode(st).to_u32() & S_IFMT
+    if t == 0x4000u32 { return .Folder }
+    if t == 0x8000u32 { return .Regular }
+    // Character and block devices, sockets and pipes.
+    if t == 0x2000u32 || t == 0x6000u32 || t == 0xC000u32 || t == 0x1000u32 { return .Device }
+    .Other
+}
+
+/// What a command-line name turned out to be.
+@derive(Copy, Eq)
+pub enum Found { Searched, Folder }
+
+/// Opens and searches one file whose name to print is already in `s.name`.
+/// With `-r`, a folder named on the command line is left to the caller.
+pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool) -> Found needs { std.os.Libc, textlib.Sys } {
+    let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
+    let fd: i32 = textlib.open_path(path, flags) catch {
+        std.os.Errno { code } => {
+            if named || code != std.os.ELOOP { s.trouble(c, mut o, code) }
+            return .Searched
+        }
+    }
+    // The folder's own listing said a file found in it is a regular one.
+    if !named && !c.count && c.listing is .None && c.out_file is .None {
+        let out: Outcome = s.run(c, m, mut o, fd, .None, true, 0)
+        if out.selected > 0 { o.matched = true }
+        std.os.close_quiet(std.os.from_raw(fd))
+        return .Searched
+    }
+    let found: Found = s.open_file(c, m, mut o, r, fd, named)
+    std.os.close_quiet(std.os.from_raw(fd))
+    found
+}
+
+priv fn Search.trouble(s: Search, c: Settings, mut o: textlib.Out, code: i32) needs { std.os.Libc, textlib.Sys } {
+    if c.silent { o.failed = true } else { o.message(error_line(s.name, code), true) }
+}
+
+pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, fd: i32, named: bool) -> Found needs { std.os.Libc, textlib.Sys } {
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    try { let _ = std.os.Libc.fstat(fd, mut st)? } catch {
+        std.os.Errno { code } => { s.trouble(c, mut o, code); return .Searched }
+    }
+    let kind: FileType = type_of(st)
+    if !named && kind is .Device { return .Searched }
+    if named && fd != 0 && !(c.implied_root && kind is .Folder) {
+        if (if kind is .Folder { r.folders_named } else { r.files_named }).skips(s.name, true) { return .Searched }
+    }
+    if named && kind is .Folder && c.recursive { return .Folder }
+    if !c.quiet && c.listing is .None && c.most > 1 && kind is .Regular {
+        if c.out_file is .Some(f) {
+            if f.0 == std.sys.stat_dev(st) && f.1 == std.sys.stat_ino(st) {
+                if !c.silent {
+                    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+                    text.push_str("grep: ")
+                    text.push_bytes(s.name)
+                    text.push_str(": input file is also the output\n")
+                    o.message(text, true)
+                } else { o.failed = true }
+                return .Searched
+            }
+        }
+    }
+    let start: u64 = 0
+    let seekable: bool = true
+    if fd == 0 {
+        let here: i64 = textlib.Sys.seek(0, 0, 1)
+        if here < 0 { seekable = false } else { start = here.to_u64() }
+    }
+    let size: Option<u64> = if kind is .Regular && std.sys.stat_size(st) > 0 { .Some(std.sys.stat_size(st).to_u64()) } else { .None }
+    let r: Outcome = s.run(c, m, mut o, fd, size, false, start)
+    if o.quit { return .Searched }
+    if c.count {
+        if s.show_name {
+            o.data.push_bytes(s.name)
+            o.data.push_byte(if c.null_names { 0u8 } else { ':' })
+        }
+        o.data.push_u64(r.selected)
+        o.data.push_byte('\n')
+        o.room()
+    }
+    if r.selected > 0 { o.matched = true }
+    if c.listing is .None {
+        if fd == 0 { s.leave_input(c, mut o, r, seekable) }
+    } else if (r.selected > 0) == (c.listing is .Matching) {
+        o.data.push_bytes(s.name)
+        o.data.push_byte(if c.null_names { 0u8 } else { '\n' })
+        o.room()
+    }
+    .Searched
+}
+
+/// Leaves standard input where the original would, for whatever reads it next.
+priv fn Search.leave_input(mut s: Search, c: Settings, mut o: textlib.Out, r: Outcome, seekable: bool) needs { std.os.Libc, textlib.Sys } {
+    if s.left > 0 {
+        if r.at_end { return }
+        if seekable && textlib.Sys.seek(0, 0, 2) >= 0 { return }
+        if s.buf.len() < PIECE { s.buf.resize(PIECE, 0) }
+        let got: i64 = 1
+        while got > 0 { got = read_some(0, mut s.buf.slice_mut(0, PIECE)) }
+        if got < 0 { s.trouble(c, mut o, (0 - got).to_i32()) }
+        return
+    }
+    if seekable && s.offset != s.after_last { let _ = textlib.Sys.seek(0, s.after_last.to_i64(), 0) }
+}
+
+/// `grep: NAME: what went wrong`
+pub fn error_line(name: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len + 64)
+    text.push_str("grep: ")
+    text.push_bytes(name)
+    text.push_str(": ")
+    textlib.push_error_text(mut text, code)
+    text.push_byte('\n')
+    text
+}

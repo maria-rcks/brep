@@ -1,0 +1,101 @@
+/// Text a line must hold before it can match, so that everything else is skipped at the speed of a
+/// plain search.
+namespace gnugrep
+
+/// The most texts to look for at once.
+pub const MOST_NEEDLES: u64 = 8
+
+/// A text to look for. `pair` is set when its letters match in either case.
+pub struct Needle { text: Vec<u8>, pair: Option<regex.FastIcasePair> }
+
+/// Texts of which every match holds at least one: a single one, or one for each alternative.
+/// Empty when there are none worth looking for.
+pub fn Tree.needles(t: Tree, fold: bool) -> Vec<Needle> {
+    let out: Vec<Needle> = []
+    for text in t.wanted(t.root, fold) {
+        let pair: Option<regex.FastIcasePair> = if fold { .Some(regex.fast_icase_pair_new(text)) } else { .None }
+        out.push(Needle { text: text.clone(), pair })
+    }
+    out
+}
+
+priv fn Tree.wanted(t: Tree, root: u32, fold: bool) -> Vec<Vec<u8>> {
+    let best: Vec<u8> = []
+    let run: Vec<u8> = []
+    // Pieces every match goes through, which may have texts of their own.
+    let inner: Vec<u32> = []
+    let work: Vec<u32> = [root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        if n.kind is .Cat {
+            work.push(n.b)
+            work.push(n.a)
+            continue
+        }
+        // These take no room, so what is around them still touches.
+        if n.kind is .Edge | .WordStart | .WordEnd | .Empty { continue }
+        // `ı` and `ſ` are other cases of `i` and `s`.
+        let odd: bool = fold && (n.a | 32u32) is 105u32 | 115u32
+        if n.kind is .Char && n.a < 128u32 && !odd {
+            run.push(n.a.to_u8())
+            if run.len() > best.len() { best = run.clone() }
+        } else {
+            run.clear()
+            if n.kind is .Alt || (n.kind is .Repeat && n.lo > 0u32) { inner.push(at) }
+        }
+    }
+    // A single character is hardly ever rare enough to help.
+    if best.len() > 1 { return [best] }
+    for at in inner {
+        let found: Vec<Vec<u8>> = t.wanted_inside(at, fold)
+        if found.len() > 0 { return found }
+    }
+    []
+}
+
+/// The same for the `Alt` or `Repeat` at `root`, where every alternative must have a text.
+priv fn Tree.wanted_inside(t: Tree, root: u32, fold: bool) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let work: Vec<u32> = [root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        if n.kind is .Alt {
+            if work.len() + out.len() > MOST_NEEDLES { return [] }
+            work.push(n.b)
+            work.push(n.a)
+            continue
+        }
+        let some: Vec<Vec<u8>> = t.wanted(if n.kind is .Repeat && n.lo > 0u32 { n.a } else { at }, fold)
+        if some.len() == 0 || some.len() + out.len() > MOST_NEEDLES { return [] }
+        for s in some { out.push(s.clone()) }
+    }
+    out
+}
+
+/// The first place at or after `from` where it is, or the end of `data`.
+priv fn Needle.find(n: Needle, data: [u8], from: u64) -> u64 {
+    if n.pair is .Some(p) {
+        let size: u64 = n.text.len()
+        if data.len < size || from > data.len - size { return data.len }
+        let starts: u64 = data.len - size + 1
+        let i: u64 = regex.fast_icase_find_from(data, from, starts, n.text, p)
+        return if i == starts { data.len } else { i }
+    }
+    std.bytes.find(data, from, data.len, n.text)
+}
+
+/// The start of the first line from the one at `from` that holds a needle, or the end of `data`.
+/// `seen` holds where each needle was seen last. It starts as zeros and belongs to one pass.
+pub fn next_line_with(data: [u8], from: u64, needles: [Needle], mut seen: [u64; 8]) -> u64 {
+    let first: u64 = data.len
+    for i in 0..needles.len {
+        if seen[i] <= from { seen[i] = needles[i].find(data, from) }
+        if seen[i] < first { first = seen[i] }
+    }
+    if first >= data.len { return data.len }
+    match std.bytes.rfind_byte(data[from..first], '\n') { .Some(k) => from + k + 1, .None => from }
+}
