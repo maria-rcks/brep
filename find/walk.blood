@@ -11,6 +11,11 @@ priv struct Kid { at: u64, marks: u64, id: u64, from: u64, to: u64 }
 /// original reorders the expression.
 priv struct Folder { odd: bool, held: textlib.Out, kids: Vec<Kid>, paths: std.bytes.Bytes, quit: bool, depth: u64 }
 
+priv fn Folder.new() -> Folder { Folder { odd: false, held: textlib.Out.held(), kids: [], paths: std.bytes.Bytes.new(), quit: false, depth: 0 } }
+
+/// Folders with more output than this give their memory back instead of keeping it for another.
+priv const KEEP: u64 = 262144
+
 priv struct Job { id: u64, path: std.bytes.Bytes, depth: u64 }
 
 priv struct Done { id: u64, folder: Folder }
@@ -18,7 +23,7 @@ priv struct Done { id: u64, folder: Folder }
 /// A folder being printed.
 priv struct Frame { folder: Folder, place: textlib.ReplayAt, next: u64 }
 
-priv struct Lead { args: Vec<std.bytes.Bytes>, out: textlib.Out, frames: Vec<Frame>, space: Space, last: bool, quit: bool }
+priv struct Lead { args: Vec<std.bytes.Bytes>, out: textlib.Out, frames: Vec<Frame>, space: Space, last: bool, quit: bool, spare: Vec<Folder> }
 
 /// One thread's memory for listing folders.
 priv struct Space { raw: std.bytes.Bytes, list: textlib.Listing }
@@ -27,9 +32,16 @@ priv fn Space.new() -> Space { Space { raw: std.bytes.Bytes.zeroed(32768), list:
 
 pub struct Run { expression: Expression, utf8: bool, root_len: u64 }
 
-/// Reads the folder at `job.path` and applies the expression to everything in it.
-priv fn Run.read(r: Run, job: Job, ids: std.sync.Atomic<u64>, mut space: Space) -> Folder needs { std.os.Libc, textlib.Sys } {
-    let f: Folder = Folder { odd: false, held: textlib.Out.held(), kids: [], paths: std.bytes.Bytes.new(), quit: false, depth: job.depth }
+/// Reads the folder at `job.path` and applies the expression to everything in it. `f` is a new
+/// folder, or one that was printed. Making and freeing them on different threads would keep the
+/// kernel busy mapping memory.
+priv fn Run.read(r: Run, job: Job, ids: std.sync.Atomic<u64>, mut space: Space, move f: Folder) -> Folder needs { std.os.Libc, textlib.Sys } {
+    f.odd = false
+    f.quit = false
+    f.depth = job.depth
+    f.held.forget()
+    f.kids.clear()
+    f.paths.clear()
     let dir: std.os.DirFd = textlib.open_folder(job.path, false) catch {
         std.os.Errno { code } => { f.held.message(trouble(job.path, code, r.utf8), true); return f }
     }
@@ -114,8 +126,8 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     if v.kind != textlib.DT_DIR || v.pruned || r.expression.max_depth == 0 { return (move r.expression, false) }
 
     let ids: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
-    let lead: Lead = Lead { args: args.clone(), out: std.mem.replace(mut o, textlib.Out.held()), frames: [], space: Space.new(), last, quit: false }
-    let first: Folder = r.read(Job { id: 0, path: v.path.clone(), depth: 0 }, ids, mut lead.space)
+    let lead: Lead = Lead { args: args.clone(), out: std.mem.replace(mut o, textlib.Out.held()), frames: [], space: Space.new(), last, quit: false, spare: [] }
+    let first: Folder = r.read(Job { id: 0, path: v.path.clone(), depth: 0 }, ids, mut lead.space, Folder.new())
     lead.push(move first)
     let began: u64 = std.perf.now_ns()
     let more: bool = true
@@ -133,15 +145,18 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     }
     if more {
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let results: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
+        let results: std.sync.Channel<Vec<Done>> = std.sync.Channel.unbounded<Vec<Done>>()
+        let spare: std.sync.Channel<Vec<Folder>> = std.sync.Channel.unbounded<Vec<Folder>>()
+        let idle: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         lead.hand_out(jobs)
         let shared: std.sync.Mutex<Lead> = std.sync.Mutex.new(move lead)
         let _done: Vec<bool> = std.tasks.run_workers<bool>(threads + 1, |i: u64| -> bool {
-            if i == 0 { print_all(shared, jobs, results) } else { read_all(r, ids, jobs, results) }
+            if i == 0 { print_all(shared, jobs, results, spare) } else { read_all(r, ids, jobs, results, spare, idle) }
             true
         })
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move results)
+        std.sync.Channel.release(move spare)
         lead = std.sync.Mutex.into_inner(move shared)
     }
     let quit: bool = lead.quit
@@ -152,7 +167,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
 /// Prints up to the next folder and reads it. False when all is printed.
 priv fn Lead.step(mut l: Lead, r: Run, ids: std.sync.Atomic<u64>) -> bool needs { std.os.Libc, textlib.Sys } {
     let .Some(job) = l.advance() else { return false }
-    let f: Folder = r.read(job, ids, mut l.space)
+    let f: Folder = r.read(job, ids, mut l.space, l.spare.pop() ?? Folder.new())
     l.push(move f)
     true
 }
@@ -174,7 +189,8 @@ priv fn Lead.advance(mut l: Lead) -> Option<Job> needs { std.os.Libc, textlib.Sy
             l.frames.clear()
             return .None
         }
-        l.frames.truncate(top)
+        let printed: Frame = l.frames.pop() catch { std.NotFound { .. } => return .None }
+        if printed.folder.held.data.len() < KEEP { l.spare.push(printed.folder) }
     }
     .None
 }
@@ -216,31 +232,73 @@ priv fn Lead.hand_out(l: Lead, jobs: std.sync.Channel<Job>) {
     }
 }
 
-priv fn print_all(shared: std.sync.Mutex<Lead>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.os.Libc, textlib.Sys } {
-    shared.with { mut l => l.collect(jobs, results) }
+priv fn print_all(shared: std.sync.Mutex<Lead>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>, spare: std.sync.Channel<Vec<Folder>>) needs { std.os.Libc, textlib.Sys } {
+    shared.with { mut l => l.collect(jobs, results, spare) }
 }
 
-priv fn Lead.collect(mut l: Lead, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.os.Libc, textlib.Sys } {
+priv fn Lead.collect(mut l: Lead, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>, spare: std.sync.Channel<Vec<Folder>>) needs { std.os.Libc, textlib.Sys } {
     let ready: Map<u64, Folder> = Map.new()
     while l.advance() is .Some(job) {
         let got: Option<Folder> = ready.remove(job.id)
         while got is .None {
-            let d: Done = results.recv() catch { std.sync.ChannelClosed { .. } => return }
-            if d.id == job.id { got = .Some(d.folder) } else { ready.insert(d.id, d.folder) }
+            let some: Vec<Done> = results.recv() catch { std.sync.ChannelClosed { .. } => return }
+            for d in move some { ready.insert(d.id, d.folder) }
+            got = ready.remove(job.id)
         }
         if move got is .Some(f) { l.push(move f) }
+        if l.spare.len() >= BATCH { let _ = spare.send(std.mem.take(mut l.spare)) }
     }
     if l.last || l.quit { finish(mut l.out) }
     std.sync.Channel.close(jobs)
 }
 
-priv fn read_all(r: Run, ids: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.os.Libc, textlib.Sys } {
+/// Folders passed on together, read or printed.
+priv const BATCH: u64 = 32
+
+/// Reads folders until there are no more. Threads share as little as they can: each goes on with the
+/// folders it finds itself, in the order they are printed, and gives some away only while others
+/// wait. It has its own table of open files, and fills folders again that were printed.
+priv fn read_all(
+    r: Run, ids: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>,
+    spare: std.sync.Channel<Vec<Folder>>, idle: std.sync.Atomic<u64>,
+) needs { std.os.Libc, textlib.Sys } {
+    textlib.own_files()
     let space: Space = Space.new()
+    // The next one is last. Those before `first` were given away.
+    let mine: Vec<Option<Job>> = []
+    let first: u64 = 0
+    let done: Vec<Done> = []
+    let empty: Vec<Folder> = []
     while true {
-        let job: Job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
-        let f: Folder = r.read(job, ids, mut space)
-        for k in f.kids { let _ = jobs.send(move Job { id: k.id, path: copy_of(f.paths.view_range(k.from, k.to)), depth: f.depth + 1 }) }
-        let _ = results.send(move Done { id: job.id, folder: f })
+        let next: Option<Job> = .None
+        if mine.len() > first { next = mine.pop() ?? .None }
+        if next is .None {
+            mine.clear()
+            first = 0
+            if done.len() > 0 { let _ = results.send(std.mem.take(mut done)) }
+            let _ = idle.fetch_add(1, .Relaxed)
+            next = .Some(jobs.recv() catch { std.sync.ChannelClosed { .. } => return })
+            let _ = idle.fetch_sub(1, .Relaxed)
+        }
+        let .Some(job) = move next else { return }
+        let id: u64 = job.id
+        if empty.len() == 0 { if spare.try_recv() is .Ok(old) { empty = old } }
+        let f: Folder = r.read(job, ids, mut space, empty.pop() ?? Folder.new())
+        let k: u64 = f.kids.len()
+        while k > 0 {
+            k -= 1
+            let kid: Kid = f.kids[k]
+            mine.push(.Some(Job { id: kid.id, path: copy_of(f.paths.view_range(kid.from, kid.to)), depth: f.depth + 1 }))
+        }
+        done.push(Done { id, folder: f })
+        // The ones found first are highest up, and most likely to hold many more.
+        let waiting: u64 = idle.load(.Relaxed)
+        while waiting > 0 && mine.len() > first + 1 {
+            if std.mem.replace(mut mine[first], .None) is .Some(away) { let _ = jobs.send(move away) }
+            first += 1
+            waiting -= 1
+        }
+        if done.len() >= BATCH { let _ = results.send(std.mem.take(mut done)) }
     }
 }
 

@@ -43,6 +43,19 @@ pub fn Out.direct(move failure: WriteFailure) -> Out { Out.with(move failure, tr
 /// Output held for [[Out.replay]].
 pub fn Out.held() -> Out { Out.with(WriteFailure {}, false) }
 
+/// Makes held output empty again, with its memory.
+pub fn Out.forget(mut o: Out) {
+    o.data.clear()
+    o.messages.clear()
+    o.marks.clear()
+    o.written = false
+    o.used = false
+    o.separator_at = std.u64.MAX
+    o.failed = false
+    o.matched = false
+    o.quit = false
+}
+
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
