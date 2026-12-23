@@ -15,6 +15,9 @@ pub struct Limit { now: u64, most: u64 }
 /// How a program ended, as `wait` says it, or `why` it couldn't start.
 @derive(Copy)
 @repr(C)
+/// A line from `from` to `to`, for lines.c.
+pub struct Span { from: u64, to: u64 }
+
 pub struct Fate { status: i32, why: i32 }
 
 pub shareable extern service Sys {
@@ -35,6 +38,10 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn delete(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 = "core_delete";
     /// From run.c: a file in memory, and putting what was read from a pipe back in its place.
+    @target(os = "linux")
+    fn filter_add(@ptr mut filter: [u8], @ptr line: [u8], size: u64, shift: u32) = "core_filter_add";
+    @target(os = "linux")
+    fn filter_next(@ptr filter: [u8], @ptr data: [u8], size: u64, shift: u32, mut span: Span) = "core_filter_next";
     @target(os = "linux")
     fn ask(@ptr text: [u8], size: i64) -> i32 = "core_ask";
     @target(os = "linux")

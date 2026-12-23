@@ -4,7 +4,9 @@ standard input and from pipes such as `<(...)`. Some calls have options that onl
 the patterns again after ours read them."""
 import multiprocessing, os, random, subprocess, sys, tempfile, time
 
-WORDS = [b'foo', b'bar', b'foo bar', b'', b'a.b', b'x*', b'^foo', b'\xc3\xa9', b'Foo', b'a', b'foo\r', b' ', b'aaaaaaaa', b'aaaaaaaab', b'12345678901234567', b'[ab]', b'a\\|b', b'\\bfoo', b'\\(', b'none']
+WORDS = [b'foo', b'bar', b'foo bar', b'', b'a.b', b'x*', b'^foo', b'\xc3\xa9', b'Foo', b'a', b'foo\r', b' ', b'aaaaaaaa', b'aaaaaaaab', b'12345678901234567', b'[ab]', b'a\\|b', b'\\bfoo', b'\\(', b'none',
+         # The table for whole lines looks at the length and the first eight bytes before the rest.
+         b'abcdefgh', b'abcdefg', b'abcdefgh1', b'abcdefgh2', b'abcdefghi', b'x' * 254, b'x' * 255, b'x' * 256, b'x' * 254 + b'y', b'x' * 255 + b'y', b'\xc3\xa9' * 4, b'\xc3\xa9' * 4 + b'1', b'\t']
 RARE = [b'\xff', b'x\0y', b'a\\(b', b'[', b'\\1', b'[[:nope:]]']
 
 

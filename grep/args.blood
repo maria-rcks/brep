@@ -299,7 +299,7 @@ priv fn Given.leave_input(g: Given) needs { textlib.Sys } {
 }
 
 /// From this many whole lines on, a table is quicker than looking for each.
-priv const TABLE_FROM: u64 = 8
+priv const TABLE_FROM: u64 = 2
 
 /// How the options act on each other, as in GNU grep's `main`.
 priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {

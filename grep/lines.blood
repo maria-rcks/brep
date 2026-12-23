@@ -2,7 +2,12 @@
 namespace gnugrep
 
 /// Lines to look for. `slots` holds one more than an index into `ends`, or 0.
-pub struct Lines { text: std.bytes.Bytes, ends: Vec<(u32, u32)>, slots: Vec<u32> }
+/// `filter` tells most other lines apart without looking them up: see lines.c.
+pub struct Lines { text: std.bytes.Bytes, ends: Vec<(u32, u32)>, slots: Vec<u32>, filter: std.bytes.Bytes, shift: u32 }
+
+/// Bytes for the lengths, and the least for the rest, which fits the processor's nearest cache.
+priv const LENGTHS: u64 = 256
+priv const LEAST_FILTER: u64 = 8192
 
 priv const SPREAD: u64 = 0x9E3779B97F4A7C15
 
@@ -25,8 +30,8 @@ priv fn hash(d: [u8]) -> u64 {
 }
 
 /// All lines in `texts`. Without any, nothing matches.
-pub fn Lines.new(texts: [str]) -> Lines {
-    let l: Lines = Lines { text: std.bytes.Bytes.new(), ends: [], slots: [] }
+pub fn Lines.new(texts: [str]) -> Lines needs { textlib.Sys } {
+    let l: Lines = Lines { text: std.bytes.Bytes.new(), ends: [], slots: [], filter: std.bytes.Bytes.new(), shift: 48u32 }
     let n: u64 = 0
     for t in texts { n += std.bytes.count_byte(std.bytes.of_str(t), '\n') + 1 }
     let size: u64 = 16
@@ -42,6 +47,13 @@ pub fn Lines.new(texts: [str]) -> Lines {
             at = end + 1
         }
     }
+    // The filter reads eight bytes of each.
+    l.text.push_bytes(b"\0\0\0\0\0\0\0\0")
+    // Eight bits or more for each line, so that few others pass.
+    let room: u64 = LEAST_FILTER
+    while room < l.ends.len() && room < 1048576 { room *= 2; l.shift -= 1u32 }
+    l.filter = std.bytes.Bytes.zeroed(LENGTHS + room)
+    for (from, to) in l.ends { textlib.Sys.filter_add(mut l.filter.slice_mut(0, LENGTHS + room), l.text.view_range(from.to_u64(), l.text.len()), (to - from).to_u64(), l.shift) }
     l
 }
 
@@ -69,15 +81,16 @@ priv fn Lines.add(mut l: Lines, line: [u8]) {
 pub fn Lines.holds(l: Lines, line: [u8]) -> bool { l.ends.len() > 0 && l.slots[l.place(line)] != 0u32 }
 
 /// Adds the lines of `data` that are in the table, each with its newline, to `out`.
-pub fn Lines.find(l: Lines, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+pub fn Lines.find(l: Lines, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys } {
     if l.ends.len() == 0 { return }
-    let at: u64 = 0
-    while at < data.len {
-        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
-        if l.holds(data[at..nl]) {
-            out.push(Hit { from: at, to: nl + 1 })
+    let s: textlib.Span = textlib.Span { from: 0, to: 0 }
+    while true {
+        textlib.Sys.filter_next(l.filter, data, data.len, l.shift, mut s)
+        if s.from >= data.len { return }
+        if l.holds(data[s.from..s.to]) {
+            out.push(Hit { from: s.from, to: s.to + 1 })
             if most is .Some(k) { if out.len() >= k { return } }
         }
-        at = nl + 1
+        s.from = s.to + 1
     }
 }

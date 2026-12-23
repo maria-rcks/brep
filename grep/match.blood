@@ -80,7 +80,7 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
-pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching fails { Defer } {
+pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.Sys } fails { Defer } {
     let tree: Tree = read_patterns([""], .Fixed, utf8, false)?
     let m: Matching = Matching.new(move tree, false, utf8, true)?
     m.lines = .Some(Lines.new(texts))
@@ -199,14 +199,14 @@ priv fn span_matcher(text: str, fold: bool, unicode: bool) -> Option<regex.Match
 }
 
 /// The lines of `data` that match, each with its newline.
-pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>) -> Vec<Hit> {
+pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>) -> Vec<Hit> needs { textlib.Sys } {
     let out: Vec<Hit> = []
     m.lines_into(mut w, data, most, mut out)
     out
 }
 
 /// Replaces what `out` held with the lines of `data` that match.
-pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys } {
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
     if data.len < TINY || (m.engine is .None && w.engine is .None && w.spent + data.len < SMALL) {
@@ -272,7 +272,7 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 }
 
 /// How many lines of `data` match.
-pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 {
+pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys } {
     if m.lines is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
     if choice is .Exact { return m.lines(mut w, data, .None).len() }
