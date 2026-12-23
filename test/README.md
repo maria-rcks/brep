@@ -13,6 +13,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `terminal.py` | colour, and input and output on a terminal, with names that it can't show |
 | `changes.py` | `-exec`, `-ok`, `-delete` and `-depth` on made-up trees: output, exit code and everything that is left |
 | `swapped.py` | `-delete` while somebody swaps folders for links |
+| `few-files.sh` | few open files allowed, in a container where all threads share them |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |

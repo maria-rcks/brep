@@ -90,6 +90,8 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
     let busy: u64 = running_now() ?? cores / 2
     let idle: u64 = if cores > busy { cores - busy } else { 0 }
     let most: u64 = if !only_folders { cores } else if cores / 2 > 3 { cores / 2 } else { 3 }
+    let files: u64 = helpers_by_files()
+    if files < most { most = files }
     let more: u64 = if idle < most { idle } else { most }
     // Itself is no helper, and the ones it has are not idle.
     if have <= 1 { if more < FIRST_HELPERS { more } else { FIRST_HELPERS } } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
@@ -97,6 +99,22 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
 
 /// Starting a thread and giving it memory costs as much as reading a few files.
 pub const FIRST_HELPERS: u64 = 3
+
+/// A thread has at most this many files open at a time: two for a long path, and one to read.
+priv const FILES_EACH: u64 = 3
+
+/// How many helpers `ulimit -n` leaves files for, after the three standard ones. Where [[own_files]]
+/// is forbidden, as in many containers, all threads share them.
+priv fn helpers_by_files() -> u64 needs { Sys } {
+    if !(std.os.target() is .Linux) { return MANY }
+    let l: Limit = Limit { now: 0, most: 0 }
+    if Sys.getrlimit(7, mut l) != 0 || l.now > MANY { return MANY }
+    let threads: u64 = if l.now > 3 { (l.now - 3) / FILES_EACH } else { 0 }
+    if threads > 1 { threads - 1 } else { 0 }
+}
+
+/// More than any machine has cores.
+priv const MANY: u64 = 1000000
 
 /// With less address space than this, one thread does it all.
 priv const ROOM: u64 = 2147483648
