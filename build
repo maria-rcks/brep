@@ -22,7 +22,7 @@ one() { # name, package
   mkdir "$w/o"
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags $lto"' "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   # Runs first and hands over to the original on a processor without AVX2.
-  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables start.c -o "$w/o/start.o"
+  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables -DTOOL="\"$1\"" start.c -o "$w/o/start.o"
   # musl copies memory a word at a time, and its allocator has one lock for all threads.
   clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic copy.c -o "$w/o/copy.o"
   clang -c -O2 -march=x86-64-v3 -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free -fno-stack-protector -fno-pic heap.c -o "$w/o/heap.o"

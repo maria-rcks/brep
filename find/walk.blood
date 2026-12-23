@@ -98,7 +98,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     let began: u64 = std.perf.now_ns()
     let done: bool = true
     while r.step(mut v, mut w) { if w.wants_help(mut began) { done = false; break } }
-    if w.out.odd && !w.out.written { textlib.try_original("find", c"/usr/bin/find", args) }
+    if w.out.odd && !w.out.written { textlib.try_original("find", args) }
     if done {
         o = std.mem.replace(mut w.out, textlib.Out.empty())
         if o.quit { finish(mut o) }

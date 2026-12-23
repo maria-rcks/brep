@@ -21,9 +21,9 @@ pub shareable extern service Sys {
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
     fn unshare(flags: i32) -> i32 = "unshare";
-    /// From start.c: whether the program at `path` is missing, or a tool like this one.
+    /// From start.c: becomes the original, or returns when there is none.
     @target(os = "linux")
-    fn is_ours(path: std.ffi.CStr) -> i32 = "core_is_ours";
+    fn hand_over(@ptr argv: [u64]) = "core_hand_over";
     @target(os = "linux")
     fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")
@@ -37,16 +37,18 @@ pub fn is_set(name: str) -> bool needs { std.sys.Env } {
 }
 
 /// Runs the real program `name` in this process, and returns only when there is none. Another tool
-/// written in Blood in its place doesn't count: they would start each other without end. `path` is
-/// where it usually lies. The tests change that in the finished file, so it has to be a constant there.
-pub fn try_original(name: str, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
+/// written in Blood in its place doesn't count: they would start each other without end.
+pub fn try_original(name: str, args: Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
     provide { std.mem.Arena } {
         try {
             let words: Vec<u64> = Vec.with_capacity(args.len() + 2)
             words.push(std.ffi.CStr.from_bytes(std.bytes.of_str(name))?.as_ptr())
             for a in args { words.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
             words.push(0)
-            if !(std.os.target() is .Linux) || Sys.is_ours(path) == 0 { let _ = Sys.execv(path, words)? }
+            if std.os.target() is .Linux { Sys.hand_over(words) } else {
+                let path: str = "/usr/bin/${name}"
+                let _ = Sys.execv(std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, words)?
+            }
         } catch {
             std.os.Errno { .. } => {},
             std.Malformed { .. } => {},
@@ -55,8 +57,8 @@ pub fn try_original(name: str, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) n
 }
 
 /// The same before anything was done, for a call that this program doesn't cover.
-pub fn become_original(name: str, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
-    try_original(name, path, args)
+pub fn become_original(name: str, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
+    try_original(name, args)
     // 0 and 1 would be an answer.
     std.os.write_stderr("${name}: brep can't do this itself, and there is no original at /usr/bin/${name}\n")
     127

@@ -23,7 +23,7 @@ def find_case(r, d):
         open(p, 'w').close()
     out = []
     for _ in range(12):
-        a = r.choice([['.'], ['.'], [], ['d'], ['.', 'nofile\n\x1b\x85'], ['d/', './'], ['/dev/null', 'd//'], ['../f/', '/'], ['/tmp/']])
+        a = r.choice([['.'], ['.'], [], ['d'], ['.', 'nofile\n\x1b\x85'], ['d/', './'], ['/dev/null', 'd//'], ['../f/', '/'], ['/usr/']])
         for _ in range(r.choice([0, 1, 1, 2, 3])): a = a + (['-o'] if len(a) > 1 and a[-2].startswith('-') and r.random() < .2 else []) + r.choice(TESTS)
         out.append(a + (['-maxdepth', '0'] if any(x[:1] == '/' for x in a) else []) + r.choice(ACTIONS))
     return out

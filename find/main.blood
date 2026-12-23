@@ -7,7 +7,7 @@ pub fn main() -> u8 {
         let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
         match move plan {
             .Some(p) => p.run(args),
-            .None => textlib.become_original("find", c"/usr/bin/find", args),
+            .None => textlib.become_original("find", args),
         }
     }
 }

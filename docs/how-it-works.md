@@ -37,7 +37,7 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 ## The original, or none
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark, or one that can't be read, is passed over.
+A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. A script, or a file that can't be read, is started with a note in the environment, `BLOOD_TOOLS_ASKED`, which ends the matter if it leads back here.
 
 ## What the originals still answer
 

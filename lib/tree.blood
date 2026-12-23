@@ -39,14 +39,7 @@ pub struct Manner {
 /// this name in `/usr/bin`.
 pub struct Original { name: str, args: Vec<std.bytes.Bytes> }
 
-priv fn Original.run(p: Original) needs { std.os.Libc, Sys } {
-    provide { std.mem.Arena } {
-        try {
-            let path: str = "/usr/bin/${p.name}"
-            try_original(p.name, std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, p.args)
-        } catch { std.Malformed { .. } => {} }
-    }
-}
+priv fn Original.run(p: Original) needs { std.os.Libc, Sys } { try_original(p.name, p.args) }
 
 /// A folder being gone through. `path_len` is the length of its path with the slash.
 pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: u64, note: i32 }
