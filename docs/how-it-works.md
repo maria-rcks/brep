@@ -6,7 +6,8 @@ Both programs read the command line first. Anything they don't cover, they hand 
 |---|---|
 | `grep/` | GNU grep's command line, patterns and output on the matching engine of Blood's bgrep |
 | `find/` | GNU find's read-only expressions, reading folders on several threads |
-| `lib/` | output in order, opening and listing folders, name patterns, becoming the original |
+| `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns, becoming the original |
+| `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
 | `test/` | fuzzers, hard cases and measurements, see [its README](../test/README.md) |
 
 ## grep
@@ -15,7 +16,19 @@ Both programs read the command line first. Anything they don't cover, they hand 
 2. `needles.blood` finds text that every match must hold, one for each alternative. Lines without any are skipped at the speed of a plain search.
 3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` follows glibc to the letter where the others would differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
-5. `tree.blood` walks folders in GNU's order and prints in it too, whichever thread finishes first. Threads start only after 4 ms of work, and only as many as there are idle cores.
+5. `tree.blood` searches folders with the walk below. `parts.blood` searches files above 2 MB in parts on several threads, cut where GNU grep would begin a new read. A part doesn't know how many lines came before it, so its line numbers are filled in when it is printed.
+
+## Many threads, one order
+
+Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `lib/out.blood`).
+
+- One thread begins alone. After about a millisecond three more join, and two milliseconds later the rest: for grep all idle cores, for find half of them, because more only wait for the kernel.
+- What nobody has begun lies in one place. Each thread takes the next piece from its front, a few folders or part of a file, and when nothing is left there, a thread puts down what it has beyond its next files. So all threads work close behind the printing.
+- The pieces form a chain in the order of their output. Whoever has the first unfinished one writes directly. The others hold their output, together up to 128 MB, which only a slow reader or very many matches reach.
+- Each thread has its own table of open files, because the kernel locks a shared one for every open and close.
+- With less than 2 GB of address space (`ulimit -v`) one thread does it all.
+
+`heap.c` replaces musl's `malloc`, which has one lock for all threads.
 
 ## What the originals still answer
 
@@ -25,6 +38,7 @@ Both programs read the command line first. Anything they don't cover, they hand 
 
 ## Known differences
 
-- grep, a file whose first NUL byte comes after 96 KiB, with context lines: which lines are printed before `binary file matches` can differ. In GNU grep it depends on where `malloc` put a buffer.
+- grep, a file whose first NUL byte comes after 96 KiB: which lines are printed before `binary file matches` can differ. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
+- `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.
