@@ -13,11 +13,29 @@ static long call3(long n, const void *a, const void *b, const void *c) { return 
 /* The path this program was started by (AT_EXECFN). */
 static const char *started_as;
 
-/* Whether `path` is this very program, under whatever name. Starting it as the original would never end. */
-int core_is_self(const char *path) {
+/* Every tool written in Blood by the same authors carries this near the start of its file, and none
+   starts a file that has it in place of an original. */
+__attribute__((used, section(".note.blood-tool"), aligned(4))) static const struct { unsigned name, text, kind; char who[12], what[8]; } start_mark = {
+    sizeof "blood-tool", sizeof "brep", 1, "blood-tool", "brep"};
+
+/* Whether `path` is no original: missing, this very program under whatever name, one with the mark, or
+   a file that can't be read to find out. */
+int core_is_ours(const char *path) {
   ul mine[32], other[32]; /* struct stat is 144 bytes and begins with the device and the file number */
-  if (!started_as || call4(262, (void *)-100, started_as, mine, 0) || call4(262, (void *)-100, path, other, 0)) return 0;
-  return mine[0] == other[0] && mine[1] == other[1];
+  if (call4(262, (void *)-100, path, other, 0)) return 1;
+  if (started_as && !call4(262, (void *)-100, started_as, mine, 0) && mine[0] == other[0] && mine[1] == other[1]) return 1;
+  long fd = call3(2, path, (void *)0x80000, 0);
+  if (fd < 0) return 1;
+  char head[1024];
+  long have = 0, got;
+  while (have < 1024 && (got = call3(0, (void *)fd, head + have, (void *)(1024 - have))) > 0) have += got;
+  call3(3, (void *)fd, 0, 0);
+  for (long at = 0; at + 10 <= have; at++) {
+    int n = 0;
+    while (n < 10 && head[at + n] == start_mark.who[n]) n++;
+    if (n == 10) return 1;
+  }
+  return 0;
 }
 
 static void cpuid(unsigned leaf, unsigned *b, unsigned *c) {
@@ -60,7 +78,7 @@ __attribute__((used)) void core_gate(ul *sp) {
     for (const char *p = dirs[i & 3]; *p; p++) path[n++] = *p;
     for (const char *p = base(names[i >> 2]); *p && n < 299; p++) path[n++] = *p;
     path[n] = 0;
-    if (!core_is_self(path)) call3(59, path, argv, envp);
+    if (!core_is_ours(path)) call3(59, path, argv, envp);
   }
   static const char no[] = "brep: this processor lacks AVX2, and there is no original to run instead\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
