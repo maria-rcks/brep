@@ -264,7 +264,9 @@ priv fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out
 /// Prints the lines `hits` found in the block `from..to`, when nothing else is asked of them.
 priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: Vec<Hit>, from: u64, to: u64) needs { std.os.Libc, textlib.Sys } {
     let plain: bool = c.text || !c.utf8 || std.bytes.is_ascii(s.buf.view_range(from, to))
-    let sep: u8 = if c.null_names { 0u8 } else { ':' }
+    // The name with its separator, to copy at once.
+    let name_len: u64 = s.name.len()
+    if s.show_name { s.name.push_byte(if c.null_names { 0u8 } else { ':' }) }
     for h in hits {
         let a: u64 = from + h.from
         let b: u64 = from + h.to
@@ -272,10 +274,7 @@ priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: V
             s.bad_text = true
             continue
         }
-        if s.show_name {
-            o.data.push_bytes(s.name)
-            o.data.push_byte(sep)
-        }
+        if s.show_name { o.data.push_bytes(s.name) }
         if c.line_number {
             if a > s.counted_to { s.count_to(a) }
             s.lines += 1
@@ -287,6 +286,7 @@ priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: V
         o.room()
         s.last_out = .Some(b)
     }
+    s.name.truncate(name_len)
     s.after_last = s.offset - (s.have - (from + hits[hits.len() - 1].to))
     o.used = true
 }

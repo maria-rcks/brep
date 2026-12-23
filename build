@@ -15,10 +15,17 @@ one() { # name, package
   cflags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt" | sed 's/-fPIC/-fno-pic/')
   # The runtime's crash reporter costs seven system calls per start; the default signal action stays.
   sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
+  # Blood's own cache of blocks reads /proc/self/environ and maps 2 MiB before the first allocation.
+  # heap.c does its work, so start with it settled as BLOOD_RT_NOCACHE=1 would leave it.
+  grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "build: the runtime's thread state moved" >&2; exit 1; }
+  sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
   mkdir "$w/o"
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags $lto"' "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   # Runs first and hands over to the original on a processor without AVX2.
   clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables start.c -o "$w/o/start.o"
+  # musl copies memory a word at a time, and its allocator has one lock for all threads.
+  clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic copy.c -o "$w/o/copy.o"
+  clang -c -O2 -march=x86-64-v3 -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free -fno-stack-protector -fno-pic heap.c -o "$w/o/heap.o"
   clang -O2 -march=x86-64-v3 $lto -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none \
     -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,-e,core_start "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
   rm -rf "$w"

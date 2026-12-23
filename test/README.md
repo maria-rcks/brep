@@ -10,6 +10,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |
 | `climb.py`, `opponents.sh` | times every kind of call beside GNU, ripgrep, ugrep, fd and Blood's bgrep and bfd, which the second one fetches |
+| `heap.c` | the allocator and the copying in `heap.c` and `copy.c`, on many threads |
 | `time.sh`, `time.c` | times ours beside the originals, in turn, reading their output through a pipe |
 
 Two builds need fuzzing, because small inputs never reach the engine or the threads in the normal one. For the second, set `SMALL`, `TINY` in `grep/match.blood` and `ALONE_NS` in `lib/sys.blood` to 0, and `FEW` in `grep/tree.blood` to 3.

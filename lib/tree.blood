@@ -170,7 +170,8 @@ pub struct Crew {
 
 priv struct Piece { out: Out, after: u64 }
 
-pub struct Desk { out: Option<Out>, done: Map<u64, Piece> }
+/// `spare` is printed output, for its memory: fresh memory costs more than filling it.
+pub struct Desk { out: Option<Out>, done: Map<u64, Piece>, spare: Vec<Out> }
 
 pub fn Crew.new(size: u64, group: [u8], move original: Option<Original>) -> Crew {
     let g: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -178,7 +179,7 @@ pub fn Crew.new(size: u64, group: [u8], move original: Option<Original>) -> Crew
     Crew {
         size: std.sync.Atomic.new(size), began: std.perf.now_ns(), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
         turn: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64),
-        desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new() }), group: g, original,
+        desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new(), spare: [] }), group: g, original,
     }
 }
 
@@ -208,7 +209,7 @@ pub fn Crew.look(c: Crew, mut w: Walker) needs { std.os.Libc, Sys } {
                 break
             }
             // Its turn comes in any case, because the piece before it never waits here.
-            if w.out.data.len() + c.held.load(.Relaxed) < MOST_HELD { break }
+            if w.out.size() + c.held.load(.Relaxed) < MOST_HELD { break }
             Sys.pause(100u32)
         }
     }
@@ -308,14 +309,16 @@ pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
 /// real output on. True when that was the end of everything, and then `w` has the real output.
 pub fn Crew.finish(c: Crew, mut w: Walker) -> bool needs { std.os.Libc, Sys } {
     if !w.out.direct {
-        let size: u64 = w.out.data.len()
-        let mine: Out = std.mem.replace(mut w.out, std.mem.replace(mut w.spare, Out.empty()))
+        let size: u64 = w.out.size()
+        let mine: Out = std.mem.replace(mut w.out, Out.empty())
         let real: Option<Out> = c.desk.with { mut d =>
             if d.out is .Some(_) && c.turn.load(.Acquire) == w.id {
                 std.mem.replace(mut d.out, .None)
             } else {
                 let _ = c.held.fetch_add(size, .Relaxed)
                 d.done.insert(w.id, Piece { out: std.mem.replace(mut mine, Out.empty()), after: w.after })
+                w.out = std.mem.replace(mut w.spare, Out.empty())
+                if w.out.data.cap() == 0 { w.out = d.spare.pop() ?? Out.empty() }
                 .None
             }
         }
@@ -336,9 +339,11 @@ pub fn Crew.finish(c: Crew, mut w: Walker) -> bool needs { std.os.Libc, Sys } {
             p
         }
         let .Some(p) = move ready else { break }
-        let _ = c.held.fetch_sub(p.out.data.len(), .Relaxed)
+        let _ = c.held.fetch_sub(p.out.size(), .Relaxed)
         c.retreat(p.out.odd, w.out.written)
         w.out.replay(p.out, c.group)
+        p.out.forget()
+        let _ = c.desk.with { mut d => d.spare.push(std.mem.replace(mut p.out, Out.empty())) }
         at = p.after
     }
     w.out = std.mem.replace(mut w.spare, Out.empty())

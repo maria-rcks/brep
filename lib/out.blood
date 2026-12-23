@@ -19,6 +19,12 @@ pub struct Out {
     /// Bytes still to be written in blocks: what fits in a pipe, when standard output is one.
     in_blocks: u64
     data: std.bytes.Bytes
+    /// Held output before `data`, in blocks that are full, and empty ones to use again. Growing one
+    /// buffer would copy it, and map fresh memory, each time.
+    full: Vec<std.bytes.Bytes>
+    pool: Vec<std.bytes.Bytes>
+    /// Bytes in `full`.
+    before: u64
     messages: std.bytes.Bytes
     marks: Vec<Mark>
     /// Write as it goes. Otherwise hold everything for [[Out.replay]].
@@ -47,6 +53,8 @@ pub fn Out.held() -> Out { Out.with(WriteFailure {}, false) }
 
 /// Makes held output empty again, with its memory.
 pub fn Out.forget(mut o: Out) {
+    for b in move std.mem.take(mut o.full) { o.pool.push(b) }
+    o.before = 0
     o.data.clear()
     o.messages.clear()
     o.marks.clear()
@@ -61,7 +69,7 @@ pub fn Out.forget(mut o: Out) {
 
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
-        failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
+        failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
         used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
     }
 }
@@ -69,7 +77,7 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 /// Output without any memory, to put in the place of another.
 pub fn Out.empty() -> Out {
     Out {
-        failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), messages: std.bytes.Bytes.new(), marks: [], direct: false, written: false,
+        failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], direct: false, written: false,
         used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
     }
 }
@@ -130,8 +138,23 @@ pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
 
 @inline
 pub fn Out.room(mut o: Out) needs { std.os.Libc, Sys } {
-    if o.direct && o.data.len() >= FLUSH_AT { o.flush() }
+    if o.data.len() >= FLUSH_AT { if o.direct { o.flush() } else if o.data.len() >= HELD_BLOCK { o.next_block() } }
 }
+
+/// Held output goes on in another block after this many bytes.
+priv const HELD_BLOCK: u64 = 262144
+
+priv fn Out.next_block(mut o: Out) {
+    // Room for the line that fills it.
+    let next: std.bytes.Bytes = o.pool.pop() ?? std.bytes.Bytes.with_capacity(HELD_BLOCK + 16384)
+    next.clear()
+    std.mem.swap(mut o.data, mut next)
+    o.before += next.len()
+    o.full.push(next)
+}
+
+/// How much is held.
+pub fn Out.size(o: Out) -> u64 { o.before + o.data.len() }
 
 /// Writes `text` as one line on standard error, after everything selected so far.
 pub fn Out.message(mut o: Out, text: [u8], fails: bool) needs { std.os.Libc, Sys } {
@@ -144,13 +167,36 @@ pub fn Out.message(mut o: Out, text: [u8], fails: bool) needs { std.os.Libc, Sys
     }
     let from: u64 = o.messages.len()
     o.messages.push_bytes(text)
-    o.marks.push(Mark { at: o.data.len(), from, to: o.messages.len(), fails })
+    o.marks.push(Mark { at: o.size(), from, to: o.messages.len(), fails })
 }
 
 /// Before the first line of a group. `group` is the separator with its newline.
 pub fn Out.separate(mut o: Out, group: [u8]) {
     if o.used { o.data.push_bytes(group) }
-    else if !o.direct && o.separator_at == std.u64.MAX { o.separator_at = o.data.len() }
+    else if !o.direct && o.separator_at == std.u64.MAX { o.separator_at = o.size() }
+}
+
+/// Continues with bytes `from..to` of what `held` holds.
+priv fn Out.take(mut o: Out, held: Out, from: u64, to: u64) needs { std.os.Libc, Sys } {
+    let start: u64 = 0
+    for i in 0..held.full.len() + 1 {
+        let block: [u8] = if i < held.full.len() { held.full[i].view_of() } else { held.data.view_of() }
+        let a: u64 = if from > start { from - start } else { 0 }
+        let b: u64 = if to - start < block.len { to - start } else { block.len }
+        if a < b {
+            if b - a >= FLUSH_AT && o.direct && o.in_blocks == 0 {
+                // Large enough to write from where it is.
+                o.flush()
+                o.written = true
+                write_out(o.failure, block[a..b])
+            } else {
+                o.data.push_bytes(block[a..b])
+                o.room()
+            }
+        }
+        start += block.len
+        if start >= to { break }
+    }
 }
 
 /// Continues with what another [[Out]] held.
@@ -158,23 +204,15 @@ pub fn Out.replay(mut o: Out, held: Out, group: [u8]) needs { std.os.Libc, Sys }
     let at: u64 = 0
     let next: u64 = 0
     let sep: u64 = if o.used { held.separator_at } else { std.u64.MAX }
-    if o.direct && o.in_blocks == 0 && held.data.len() >= FLUSH_AT && held.marks.len() == 0 && sep == std.u64.MAX {
-        // Much to write and nothing to put in between.
-        o.flush()
-        write_out(o.failure, held.data)
-        o.written = true
-        at = held.data.len()
-    }
     while true {
-        let stop: u64 = if next < held.marks.len() { held.marks[next].at } else { held.data.len() }
+        let stop: u64 = if next < held.marks.len() { held.marks[next].at } else { held.size() }
         if sep >= at && sep <= stop && sep != std.u64.MAX {
-            o.data.push_bytes(held.data.view_range(at, sep))
+            o.take(held, at, sep)
             o.data.push_bytes(group)
             at = sep
             sep = std.u64.MAX
         }
-        o.data.push_bytes(held.data.view_range(at, stop))
-        o.room()
+        o.take(held, at, stop)
         at = stop
         if next >= held.marks.len() { break }
         let m: Mark = held.marks[next]
@@ -220,25 +258,6 @@ pub fn push_error_text(mut out: std.bytes.Bytes, code: i32) needs { Sys } {
     let end: u64 = std.bytes.find_byte(buf, 0, 256, 0)
     out.push_bytes(buf.view_range(0, end))
 }
-
-/// How far [[Out.replay_part]] has come.
-pub struct ReplayAt { at: u64 = 0, mark: u64 = 0 }
-
-/// Continues with `held` up to byte `at` and its first `marks` messages.
-pub fn Out.replay_part(mut o: Out, held: Out, mut r: ReplayAt, at: u64, marks: u64) needs { std.os.Libc, Sys } {
-    while r.mark < marks {
-        let m: Mark = held.marks[r.mark]
-        o.data.push_bytes(held.data.view_range(r.at, m.at))
-        r.at = m.at
-        o.message(held.messages.view_range(m.from, m.to), m.fails)
-        r.mark += 1
-    }
-    o.data.push_bytes(held.data.view_range(r.at, at))
-    r.at = at
-    o.room()
-}
-
-pub fn Out.mark_count(o: Out) -> u64 { o.marks.len() }
 
 /// `'NAME'` or `‘NAME’`, with the characters gnulib's `quote` escapes.
 pub fn push_quoted(mut out: std.bytes.Bytes, name: [u8], utf8: bool) {
