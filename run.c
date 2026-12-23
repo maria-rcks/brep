@@ -67,3 +67,36 @@ void core_run(char **argv, int folder, int no_input, struct fate *f) {
 
 /* Deletes `name` in the open folder `folder`. 0, or why not. */
 int core_delete(int folder, const char *name, int is_folder) { return unlinkat(folder, name, is_folder ? 0x200 : 0) ? errno : 0; }
+
+/* A file in memory, or -1. */
+extern int memfd_create(const char *, unsigned), dup2(int, int), pipe2(int *, int), fcntl(int, int, ...);
+enum { MOST_PIPED = 1 << 20 };
+extern long write(int, const void *, ul), lseek(int, long, int);
+int core_memory(void) { return memfd_create("patterns", 1); }
+
+/* Puts `data`, which was read from the pipe `onto`, back there. As a pipe again when it holds that much,
+   because `/dev/stdin` opens a file a second time from its start. Else as the file `memory`. 0 if that
+   failed. */
+int core_put_back(int memory, int onto, const char *data, long size) {
+  int ends[2];
+  if (size <= MOST_PIPED && pipe2(ends, 02000000) == 0) {
+    if (size <= 65536 || fcntl(ends[0], 1031, MOST_PIPED) >= size) {
+      long n = size ? write(ends[1], data, size) : 0;
+      close(ends[1]);
+      int done = n == size && dup2(ends[0], onto) == onto;
+      close(ends[0]);
+      close(memory);
+      return done;
+    }
+    close(ends[0]);
+    close(ends[1]);
+  }
+  for (long at = 0; at < size;) {
+    long n = write(memory, data + at, size - at);
+    if (n <= 0) return 0;
+    at += n;
+  }
+  int done = lseek(memory, 0, 0) == 0 && dup2(memory, onto) == onto;
+  close(memory);
+  return done;
+}

@@ -30,7 +30,7 @@ Put them in a folder that comes first on `PATH`. The originals have to stay in `
 
 ## What it answers itself
 
-- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
+- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
 - **find:** `-name -iname -path -ipath -type -size -mtime -mmin -maxdepth -mindepth -prune -print -print0 -printf -quit` with `!`, `-o`, `-a` and parentheses.
 
 Everything else, such as `grep -P`, `grep -w` and `find -exec`, goes to the original before anything is read or written. Without an original, brep says so and ends with 127. [The full list, and the known differences](docs/how-it-works.md#what-the-originals-still-answer).

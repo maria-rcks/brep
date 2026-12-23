@@ -1,0 +1,83 @@
+/// Looking whole lines up in a table: `-F -x` with many patterns, as in `grep -Fxf list file`.
+namespace gnugrep
+
+/// Lines to look for. `slots` holds one more than an index into `ends`, or 0.
+pub struct Lines { text: std.bytes.Bytes, ends: Vec<(u32, u32)>, slots: Vec<u32> }
+
+priv const SPREAD: u64 = 0x9E3779B97F4A7C15
+
+@overflow(wrap)
+priv fn hash(d: [u8]) -> u64 {
+    let h: u64 = d.len * SPREAD
+    let at: u64 = 0
+    while at + 8 <= d.len {
+        h = (h ^ std.bytes.load_u64_le(d, at)) * SPREAD
+        h = h ^ (h >> 32)
+        at += 8
+    }
+    if at < d.len {
+        let last: u64 = 0
+        if d.len >= 8 { last = std.bytes.load_u64_le(d, d.len - 8) } else { for b in d { last = (last << 8) | b.to_u64() } }
+        h = (h ^ last) * SPREAD
+        h = h ^ (h >> 32)
+    }
+    h
+}
+
+/// All lines in `texts`. Without any, nothing matches.
+pub fn Lines.new(texts: [str]) -> Lines {
+    let l: Lines = Lines { text: std.bytes.Bytes.new(), ends: [], slots: [] }
+    let n: u64 = 0
+    for t in texts { n += std.bytes.count_byte(std.bytes.of_str(t), '\n') + 1 }
+    let size: u64 = 16
+    while size < 2 * n { size *= 2 }
+    for _i in 0..size { l.slots.push(0u32) }
+    for t in texts {
+        let d: Vec<u8> = std.bytes.of_str(t)
+        let at: u64 = 0
+        while true {
+            let end: u64 = std.bytes.find_byte(d, at, d.len(), '\n')
+            l.add(d[at..end])
+            if end >= d.len() { break }
+            at = end + 1
+        }
+    }
+    l
+}
+
+/// The slot where `line` is, or where it would go.
+priv fn Lines.place(l: Lines, line: [u8]) -> u64 {
+    let mask: u64 = l.slots.len() - 1
+    let i: u64 = hash(line) & mask
+    while l.slots[i] != 0u32 {
+        let (from, to) = l.ends[l.slots[i].to_u64() - 1]
+        if std.bytes.eq(l.text.view_range(from.to_u64(), to.to_u64()), line) { return i }
+        i = (i + 1) & mask
+    }
+    i
+}
+
+priv fn Lines.add(mut l: Lines, line: [u8]) {
+    let i: u64 = l.place(line)
+    if l.slots[i] != 0u32 { return }
+    let from: u64 = l.text.len()
+    l.text.push_bytes(line)
+    l.ends.push((from.to_u32(), l.text.len().to_u32()))
+    l.slots[i] = l.ends.len().to_u32()
+}
+
+pub fn Lines.holds(l: Lines, line: [u8]) -> bool { l.ends.len() > 0 && l.slots[l.place(line)] != 0u32 }
+
+/// Adds the lines of `data` that are in the table, each with its newline, to `out`.
+pub fn Lines.find(l: Lines, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    if l.ends.len() == 0 { return }
+    let at: u64 = 0
+    while at < data.len {
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        if l.holds(data[at..nl]) {
+            out.push(Hit { from: at, to: nl + 1 })
+            if most is .Some(k) { if out.len() >= k { return } }
+        }
+        at = nl + 1
+    }
+}

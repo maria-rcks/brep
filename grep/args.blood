@@ -20,6 +20,8 @@ priv struct Given {
     context: i64 = -1
     colour: Colour = .Never
     operands: Vec<std.bytes.Bytes>
+    /// Pipes that patterns were read from. A second read finds nothing more there.
+    emptied: Vec<std.bytes.Bytes>
 }
 
 pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
@@ -28,7 +30,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
     }
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
-    let g: Given = Given { patterns: [], operands: [] }
+    let g: Given = Given { patterns: [], operands: [], emptied: [] }
     let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8 }
     let rules: Rules = Rules { files: NameRules.new(), folders: NameRules.new(), files_named: NameRules.new(), folders_named: NameRules.new() }
     let i: u64 = 0
@@ -78,12 +80,75 @@ priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
     g.patterns.push(std.bytes.to_str(text) catch { std.Malformed { .. } => fail Defer {} })
 }
 
+/// `-f`: every line of a file is a pattern, and an empty file has none.
+///
+/// The call may still go to the original, which reads the file again. So what comes out of a pipe is
+/// put back in its place.
+priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    g.have_pattern = true
+    for x in g.emptied { if std.bytes.eq(x, name) { return } }
+    let onto: Option<i32> = .None
+    let fd: i32 = 0
+    let opened: bool = false
+    let kind: u32 = 0u32
+    if std.bytes.eq(name, b"-") { onto = .Some(0) } else {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let number: Option<i32> = open_number(name)
+        // Opening some things waits, or counts as reading. Only what is open already can be put back.
+        if number is .Some(n) { let _ = std.os.Libc.fstat(n, mut st) catch { std.os.Errno { .. } => fail Defer {} } } else {
+            st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} }
+        }
+        kind = std.sys.stat_mode(st).to_u32() & 0xF000u32
+        if kind != 0x8000u32 { onto = number; if onto is .None { fail Defer {} } }
+        fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} }
+        opened = true
+    }
+    let memory: i32 = -1
+    if onto is .Some(_) {
+        memory = textlib.Sys.memory()
+        if memory < 0 { fail Defer {} }
+    }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    let fine: bool = true
+    while true {
+        let have: u64 = text.len()
+        text.resize(have + 65536, 0)
+        let got: i64 = read_some(fd, mut text.slice_mut(have, have + 65536))
+        text.truncate(have + (if got > 0 { got.to_u64() } else { 0 }))
+        if got <= 0 { fine = got == 0; break }
+    }
+    if opened { std.os.close_quiet(std.os.from_raw(fd)) }
+    if onto is .Some(n) {
+        // Without its input the original would give a wrong answer.
+        if textlib.Sys.put_back(memory, n, text.view_of(), text.len().to_i64()) == 0 { textlib.Sys.exit_now(2) }
+        g.emptied.push(std.bytes.Bytes.from_vec(name.to_vec()))
+    }
+    if !fine { fail Defer {} }
+    if text.len() == 0 { return }
+    if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
+    g.pattern(text)?
+}
+
+/// The number in `/dev/fd/N` and its like.
+priv fn open_number(name: [u8]) -> Option<i32> {
+    if std.bytes.eq(name, b"/dev/stdin") { return .Some(0) }
+    for start in ["/dev/fd/", "/proc/self/fd/"] {
+        let s: Vec<u8> = std.bytes.of_str(start)
+        if std.bytes.starts_with(name, s) && name.len > s.len() && name.len < s.len() + 6 {
+            let n: i32 = 0
+            for b in name[s.len()..] { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
+            return .Some(n)
+        }
+    }
+    .None
+}
+
 priv fn Given.use_syntax(mut g: Given, s: Syntax) fails { Defer } {
     if g.syntax is .Some(old) { if old != s { fail Defer {} } }
     g.syntax = .Some(s)
 }
 
-priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) fails { Defer } {
+priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let digits: bool = true
     for b in a[1..] { if b < '0' || b > '9' { digits = false } }
     if digits {
@@ -94,7 +159,7 @@ priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a:
     while j < a.len {
         let b: u8 = a[j]
         j += 1
-        if b == 'A' || b == 'B' || b == 'C' || b == 'm' || b == 'e' {
+        if b == 'A' || b == 'B' || b == 'C' || b == 'm' || b == 'e' || b == 'f' {
             let v: std.bytes.Bytes = std.bytes.Bytes.new()
             if j < a.len { v.push_bytes(a[j..]) } else {
                 if i >= args.len() { fail Defer {} }
@@ -108,8 +173,9 @@ priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a:
     }
 }
 
-priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8]) fails { Defer } {
+priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8]) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     if b == 'e' { g.pattern(v)?; return }
+    if b == 'f' { g.read_file(v)?; return }
     let n: u64 = number(v)?
     if b == 'A' { c.after = n.to_i64() }
     else if b == 'B' { c.before = n.to_i64() }
@@ -143,7 +209,7 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else { fail Defer {} }
 }
 
-priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) fails { Defer } {
+priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let eq: u64 = std.bytes.find_byte(a, 2, a.len, '=')
     let name: str = std.bytes.to_str(a[2..eq]) catch { std.Malformed { .. } => fail Defer {} }
     let has_value: bool = eq < a.len
@@ -207,6 +273,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "context" => take_value(mut g, mut c, 'C', v)?,
         "max-count" => take_value(mut g, mut c, 'm', v)?,
         "regexp" => take_value(mut g, mut c, 'e', v)?,
+        "file" => take_value(mut g, mut c, 'f', v)?,
         "include" => {
             r.files.add(v, true)?
             r.files_named.add(v, true)?
@@ -224,6 +291,20 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         _ => fail Defer {},
     }
 }
+
+/// From here on the call stays with us. Input that patterns were read from is at its end, also for a
+/// file named `-`.
+priv fn Given.leave_input(g: Given) needs { std.os.Libc } {
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    for x in g.emptied {
+        if !std.bytes.eq(x, b"-") && (open_number(x) ?? -1) != 0 { continue }
+        rest.resize(65536, 0)
+        while read_some(0, mut rest.slice_mut(0, 65536)) > 0 {}
+    }
+}
+
+/// From this many whole lines on, a table is quicker than looking for each.
+priv const TABLE_FROM: u64 = 8
 
 /// How the options act on each other, as in GNU grep's `main`.
 priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
@@ -276,12 +357,21 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     // The original still prints matches from the lines after the last one.
     if spans && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
     // Then nothing can be selected, and the original doesn't even open the files.
-    let all: bool = c.invert && !g.whole_line && !(c.listing is .Others)
+    let all: bool = !(c.listing is .Others) && (if g.patterns.len() == 0 { !c.invert } else { c.invert && !g.whole_line })
     for p in g.patterns { all = all && p.len() == 0 }
     if all { textlib.Sys.exit_now(1) }
+    let lines: u64 = 0
+    for p in g.patterns { lines += std.bytes.count_byte(std.bytes.of_str(p), '\n') + 1 }
+    if lines == 0 || (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
+        for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
+        let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
+        g.leave_input()
+        return Plan { settings: c, matching: table, rules, files }
+    }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, g.fold)?
     // glibc carries over what it learned from other lines, and then finds other text.
     if (spans || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
+    g.leave_input()
     Plan { settings: c, matching, rules, files }
 }

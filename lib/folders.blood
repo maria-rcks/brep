@@ -164,6 +164,16 @@ pub fn open_folder(path: [u8], follow: bool) -> std.os.DirFd needs { std.os.Libc
     if follow { std.os.DirFd.open_dir_bytes(path)? } else { std.os.DirFd.open_dir_nofollow_bytes(path)? }
 }
 
+/// What the file at `path` is, or what a link there leads to.
+pub fn stat_target(path: [u8]) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let here: std.os.DirFd = std.os.DirFd.from_raw(-100)
+    let st: std.sys.CStat = here.fstatat_bytes(path, 0) catch {
+        std.os.Errno { code } => { let _ = here.into_raw(); fail std.os.Errno { code } }
+    }
+    let _ = here.into_raw()
+    st
+}
+
 /// What the file at `path` is, without following a link.
 pub fn stat_path(path: [u8]) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
     let flags: i32 = if std.os.target() is .Linux { 0x100 } else { 0x20 }
