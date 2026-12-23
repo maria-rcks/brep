@@ -139,9 +139,9 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             true
         }
         .Prune => {
-            // It wants to know what this is, unless folders come last, where it does nothing. A program may
-            // have deleted the file, or it is in a folder that can't be entered.
-            if !e.depth_first && (v.kind == textlib.DT_UNKNOWN || !v.status(utf8, mut o)) { return false }
+            // It wants to know what this is, unless `-depth` came before it. A program may have deleted the
+            // file, or it is in a folder that can't be entered.
+            if t.a == 0 && (v.kind == textlib.DT_UNKNOWN || !v.status(utf8, mut o)) { return false }
             v.pruned = true
             true
         }

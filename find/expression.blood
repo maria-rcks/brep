@@ -269,7 +269,8 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-false" => e.add(Term { what: .False }),
         "-print" => { e.prints = true; e.add(Term { what: .Print }) }
         "-print0" => { e.prints = true; e.add(Term { what: .Print0 }) }
-        "-prune" => e.add(Term { what: .Prune }),
+        // `a` is 1 when folders were to come last before this was read.
+        "-prune" => e.add(Term { what: .Prune, a: if e.depth_first { 1 } else { 0 } }),
         "-quit" => e.add(Term { what: .Quit }),
         "-printf" => {
             e.prints = true

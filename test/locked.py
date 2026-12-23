@@ -3,8 +3,8 @@
 be read but not entered, or not read. Which messages come, and in which order, shows which tests looked at a file."""
 import collections, multiprocessing, os, random, subprocess, sys, tempfile, time
 
-TESTS = [['-name', 'a'], ['-name', '*b'], ['-name', '[ab]'], ['-iname', 'A'], ['-path', '*a*'], ['-path', '*zz'], ['-size', '0'], ['-size', '-2'], ['-size', '+0'], ['-mtime', '-1'], ['-mtime', '+3'], ['-mmin', '-9'], ['-type', 'f'], ['-type', 'd'], ['-type', 'f,d'], ['-true'], ['-false'], ['-prune'], ['-print'], ['-print0'], ['-printf', '%f|%y\\n'], ['-printf', '%p|%s\\n'], ['-quit']]
-WEIGHT = [5, 3, 2, 2, 3, 2, 5, 3, 2, 3, 1, 1, 3, 2, 1, 1, 2, 3, 2, 1, 1, 1, .2]
+TESTS = [['-name', 'a'], ['-name', '*b'], ['-name', '[ab]'], ['-iname', 'A'], ['-path', '*a*'], ['-path', '*zz'], ['-size', '0'], ['-size', '-2'], ['-size', '+0'], ['-mtime', '-1'], ['-mtime', '+3'], ['-mmin', '-9'], ['-type', 'f'], ['-type', 'd'], ['-type', 'f,d'], ['-true'], ['-false'], ['-prune'], ['-depth'], ['-print'], ['-print0'], ['-printf', '%f|%y\\n'], ['-printf', '%p|%s\\n'], ['-quit']]
+WEIGHT = [5, 3, 2, 2, 3, 2, 5, 3, 2, 3, 1, 1, 3, 2, 1, 1, 2, 3, 1, 2, 1, 1, 1, .2]
 
 
 def expression(r, depth):
