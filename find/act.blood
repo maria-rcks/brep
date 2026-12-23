@@ -45,7 +45,7 @@ priv fn Pending.line(mut p: Pending) -> std.bytes.Bytes needs { std.os.Libc } {
 /// Runs a program and waits for it. Whether it ended with 0. `many` when find's own status shows
 /// that it didn't.
 priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
-    o.settle_up()
+    o.settle_for_program()
     let fate: textlib.Fate = textlib.Fate { status: 0, why: 0 }
     provide { std.mem.Arena } {
         try {
@@ -71,7 +71,7 @@ priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, 
 }
 
 /// `find: TEXT: what went wrong`
-priv fn said(text: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
+pub fn said(text: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
     t.push_str("find: ")
     t.push_bytes(text)
@@ -138,6 +138,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
         let fixed: u64 = 0
         for w in e.commands[i].words { fixed += w.len() + 1 }
         if fixed + v.pending.batches[i].size + name.len() + 1 > FULL || v.pending.batches[i].owned { e.complete(i, mut v.pending, utf8, mut o) }
+        if fixed + name.len() + 1 > FULL { too_long(b"cannot fit single argument within argument list size limit", v.pending, mut o) }
         v.pending.batches[i].size += name.len() + 1
         v.pending.batches[i].folder = folder
         v.pending.batches[i].files.push(name)
@@ -145,11 +146,29 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
         opened = .None
     } else {
         let words: Vec<std.bytes.Bytes> = []
-        for w in e.commands[i].words { words.push(filled(w, name)) }
+        let total: u64 = 0
+        for w in e.commands[i].words {
+            let word: std.bytes.Bytes = filled(w, name)
+            if word.len() + 1 >= FULL { too_long(b"command too long", v.pending, mut o) }
+            total += word.len() + 1
+            if total > FULL { too_long(b"argument list too long", v.pending, mut o) }
+            words.push(word)
+        }
         done = start(words, folder, e.commands[i], utf8, mut o)
     }
     if opened is .Some(fd) { std.os.close_quiet(std.os.from_raw(fd)) }
     done
+}
+
+/// Ends the process because a call gets too long, as the original does.
+priv fn too_long(why: [u8], p: Pending, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    t.push_bytes(why)
+    t.push_byte('\n')
+    o.message(t, true)
+    p.give_back()
+    finish(mut o)
 }
 
 /// Ends the process because no program can run in the folder of `name`.
@@ -185,7 +204,13 @@ priv fn Expression.is_wanted(e: Expression, i: u64, mut v: Visit, mut o: textlib
     t.push_str(" ... ")
     t.push_bytes(v.path)
     t.push_str(" > ? ")
-    o.message(t, false)
+    o.flush()
+    // Without the question nobody can have answered it, and the original ends.
+    if textlib.Sys.ask(t.view_of(), t.len().to_i64()) == 0 {
+        o.failed = true
+        v.pending.give_back()
+        finish(mut o)
+    }
     let line: std.bytes.Bytes = v.pending.line()
     if line.len() == 0 { return false }
     let b: u8 = line.byte(0)

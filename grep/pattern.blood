@@ -479,6 +479,21 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
             hi = r.take_char()
             // glibc has no order for characters past ASCII here and reports an error.
             if hi < lo || hi >= 128u32 { fail Defer {} }
+            // A range can't be followed by another part of one.
+            if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
+            if r.fold && !is_even(lo, hi) {
+                // Both ends count as capitals, and then so does each letter that is looked for. In the plain C
+                // locale the original isn't of one mind about these.
+                lo = capital(lo)
+                hi = capital(hi)
+                if hi < lo || !r.utf8 { fail Defer {} }
+                // Small letters aren't in there by themselves, only for their capitals.
+                if hi >= 97u32 {
+                    if hi > 122u32 { set.lo.push(if lo > 123u32 { lo } else { 123u32 }); set.hi.push(hi) }
+                    if lo > 96u32 { continue }
+                    hi = 96u32
+                }
+            }
         }
         if hi >= 128u32 {
             t.non_ascii = true
@@ -516,6 +531,13 @@ priv fn add_class(mut set: CharSet, name: [u8]) -> bool {
         return true
     }
     false
+}
+
+pub fn capital(c: u32) -> u32 { if c >= 97u32 && c <= 122u32 { c - 32u32 } else { c } }
+
+/// Whether a range means the same however its letters are written.
+priv fn is_even(lo: u32, hi: u32) -> bool {
+    hi < 65u32 || lo > 122u32 || (lo >= 65u32 && hi <= 90u32) || (lo >= 97u32 && hi <= 122u32) || (lo > 90u32 && hi < 97u32)
 }
 
 priv fn is_ascii_letter(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }

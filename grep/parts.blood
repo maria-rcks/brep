@@ -30,6 +30,8 @@ pub struct PartRun {
     nul: bool
     /// Bytes of the buffer that were searched.
     todo: u64
+    /// Before this the buffer holds no newline that wasn't dealt with.
+    fresh: u64
     selected: u64
     /// Selected after the zero byte.
     hidden: u64
@@ -55,15 +57,18 @@ pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32
         let _ = textlib.Sys.seek(fd, (f.from - 1).to_i64(), 0)
         started = read_some(fd, mut one) == 1 && (one[0] == '\n' || (one[0] == 0u8 && !c.text))
     } else { let _ = textlib.Sys.seek(fd, 0, 0) }
-    PartRun { fd, at: f.from, to: f.to, size: f.size, started, nul: false, todo: 0, selected: 0, hidden: 0 }
+    PartRun { fd, at: f.from, to: f.to, size: f.size, started, nul: false, todo: 0, fresh: 0, selected: 0, hidden: 0 }
 }
 
 /// Reads and searches the next piece. False when the part is done.
 pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, mut p: PartRun) -> bool needs { std.os.Libc, textlib.Sys } {
     // Past its end only the last line is still read, but in whole pieces, for the zero bytes.
-    let want: u64 = if p.at < p.to { if p.to - p.at < READ { p.to - p.at } else { READ } } else { PIECE }
+    let most: u64 = if c.tight { PIECE } else { READ }
+    let want: u64 = if p.at < p.to { if p.to - p.at < most { p.to - p.at } else { most } } else if s.have > READ { most } else { PIECE }
+    if c.tight { s.make_room(s.have + want + 1, if p.size > p.at { p.size - p.at } else { PIECE }) }
     if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
     let fresh: u64 = s.have
+    p.fresh = fresh
     let got: u64 = 0
     while got < want {
         let r: i64 = read_some(p.fd, mut s.buf.slice_mut(fresh + got, fresh + want))
@@ -98,7 +103,7 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     // What is left is the start of a line.
     if c.line_number { s.count_to(p.todo) }
     s.counted_to = 0
-    s.buf.copy_within(0, p.todo, s.have - p.todo)
+    if p.todo > 0 { s.buf.copy_within(0, p.todo, s.have - p.todo) }
     s.have -= p.todo
     p.todo = 0
     s.last_out = .None
@@ -124,7 +129,9 @@ priv fn Search.part_lines(mut s: Search, c: Settings, m: Matching, mut o: textli
     // Where the buffer starts in the file, and where the part ends in the buffer.
     let origin: u64 = p.at - s.have
     if origin + from >= p.to { return false }
-    let upto: u64 = s.line_start(from, limit)
+    let seek: u64 = if p.fresh > from { p.fresh } else { from }
+    let upto: u64 = s.line_start(seek, limit)
+    if upto == seek { upto = from }
     let last: bool = false
     if origin + upto >= p.to {
         // The line that crosses the end is the last. It may end right there.

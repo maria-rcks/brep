@@ -80,6 +80,11 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && !v.pruned
 }
 
+/// The kernel takes no path of this length or more. The last byte is for a zero.
+priv const LONGEST: u64 = 4096
+
+priv fn fail_long() -> std.sys.CStat fails { std.os.Errno } { fail std.os.Errno { code: 36 } }
+
 /// Walks one starting point, and ends the process after the last.
 pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> Expression needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let r: Run = Run { expression: e, utf8, root_len: root.len }
@@ -91,7 +96,8 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     }
     let v: Visit = Visit.new(root.len)
     v.path.push_bytes(root)
-    let st: std.sys.CStat = textlib.stat_path(root) catch {
+    // The original looks at a starting point in one call.
+    let st: std.sys.CStat = try { if root.len >= LONGEST { fail_long()? } else { textlib.stat_path(root)? } } catch {
         std.os.Errno { code } => {
             o.message(trouble(root, code, utf8), true)
             return move r.expression

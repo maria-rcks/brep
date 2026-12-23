@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #define HEADER 16
 #define CLASSES 72
@@ -96,6 +98,20 @@ static __attribute__((noinline)) struct head *refill(unsigned c) {
   return (struct head *)p;
 }
 
+/* The runtime reserves many gigabytes at once for some work. They must not end up in a core dump. */
+void *mmap(void *at, size_t n, int prot, int flags, int fd, off_t from) {
+  long p = syscall(SYS_mmap, at, n, prot, flags, fd, from);
+  if (p == -1) return MAP_FAILED;
+  if (n >> 30 && prot == PROT_NONE) syscall(SYS_madvise, p, n, MADV_DONTDUMP);
+  return (void *)p;
+}
+
+static __attribute__((noinline, noreturn, cold)) void exhausted(void) {
+  static const char no[] = TOOL ": memory exhausted\n";
+  if (write(2, no, sizeof no - 1)) {}
+  _exit(FAILED);
+}
+
 static void *large(size_t n) {
   if (n > PTRDIFF_MAX - 8192) return 0;
   size_t all = (n + HEADER + 4095) & ~(size_t)4095;
@@ -109,7 +125,7 @@ void *malloc(size_t n) {
   struct head *h;
   if (n > LARGEST - HEADER) {
     void *p = large(n);
-    if (!p) errno = ENOMEM;
+    if (!p) exhausted();
     return p;
   }
   /* Even an empty block needs room for a struct item once it is free. */
@@ -119,10 +135,7 @@ void *malloc(size_t n) {
     mine.free[c] = i->next;
     mine.count[c]--;
     h = (struct head *)i - 1;
-  } else if (!(h = refill(c))) {
-    errno = ENOMEM;
-    return 0;
-  }
+  } else if (!(h = refill(c))) exhausted();
   *h = (struct head){c, CHECK, 0};
   return h + 1;
 }
@@ -177,7 +190,7 @@ void *realloc(void *p, size_t n) {
     size_t all = (n + HEADER + 4095) & ~(size_t)4095;
     if (all == h->extra) return p;
     h = mremap(h, h->extra, all, MREMAP_MAYMOVE);
-    if (h == MAP_FAILED) { errno = ENOMEM; return 0; }
+    if (h == MAP_FAILED) exhausted();
     h->extra = all;
     return h + 1;
   }

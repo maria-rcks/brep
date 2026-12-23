@@ -43,12 +43,12 @@ pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd) needs { std.os.Libc } {
         }
         if got <= 0 { break }
         l.read(got.to_u64())
-        if l.entries.len() - from >= LISTED_AT_ONCE {
-            l.sort_by_inode(from, dir)
-            from = l.entries.len()
+        while l.entries.len() - from >= LISTED_AT_ONCE {
+            l.sort_by_inode(from, from + LISTED_AT_ONCE, dir)
+            from += LISTED_AT_ONCE
         }
     }
-    l.sort_by_inode(from, dir)
+    l.sort_by_inode(from, l.entries.len(), dir)
 }
 
 /// Finds the names in the next `size` bytes of records.
@@ -99,19 +99,18 @@ pub fn Listing.copy_front(l: Listing, from: u64, n: u64, mut to: Listing) {
 }
 
 /// fts reads large directories in inode order, except where that can't help.
-priv fn Listing.sort_by_inode(mut l: Listing, from: u64, dir: std.os.DirFd) needs { std.os.Libc } {
-    if l.entries.len() - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
+priv fn Listing.sort_by_inode(mut l: Listing, from: u64, to: u64, dir: std.os.DirFd) needs { std.os.Libc } {
+    if to - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
     let magic: u64 = dir.linux_fs_magic() catch { std.os.Errno { .. } => return }
     // NFS and tmpfs.
     if magic == 0x6969 || magic == 0x01021994 { return }
     let tail: Vec<(u64, Entry)> = []
-    for i in from..l.entries.len() {
+    for i in from..to {
         let e: Entry = l.entries[i]
         tail.push((std.bytes.load_u64_le(l.names, e.from.to_u64() - NAME_AT), e))
     }
     tail.sort_by { (a: (u64, Entry), b: (u64, Entry)) -> Ordering => a.0.cmp(b.0) }
-    l.entries.truncate(from)
-    for t in tail { l.entries.push(t.1) }
+    for i in 0..tail.len() { l.entries[from + i] = tail[i].1 }
 }
 
 /// The kernel takes shorter paths than this in one call.

@@ -36,6 +36,10 @@ pub shareable extern service Sys {
     fn delete(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 = "core_delete";
     /// From run.c: a file in memory, and putting what was read from a pipe back in its place.
     @target(os = "linux")
+    fn ask(@ptr text: [u8], size: i64) -> i32 = "core_ask";
+    @target(os = "linux")
+    fn can_start() -> i32 = "core_can_start";
+    @target(os = "linux")
     fn reader_gone() -> i32 = "core_reader_gone";
     @target(os = "linux")
     fn memory() -> i32 = "core_memory";
@@ -103,7 +107,10 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
     if files < most { most = files }
     let more: u64 = if idle < most { idle } else { most }
     // Itself is no helper, and the ones it has are not idle.
-    if have <= 1 { if more < FIRST_HELPERS { more } else { FIRST_HELPERS } } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
+    if have <= 1 {
+        if more == 0 || Sys.can_start() == 0 { return 0 }
+        if more < FIRST_HELPERS { more } else { FIRST_HELPERS }
+    } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
 }
 
 /// Starting a thread and giving it memory costs as much as reading a few files.
@@ -130,7 +137,7 @@ priv const ROOM: u64 = 2147483648
 
 /// Whether `ulimit -v` or the like leaves too little for the memory of several threads and the
 /// output they hold.
-priv fn is_cramped() -> bool needs { Sys } {
+pub fn is_cramped() -> bool needs { Sys } {
     if !(std.os.target() is .Linux) { return false }
     let l: Limit = Limit { now: 0, most: 0 }
     Sys.getrlimit(9, mut l) == 0 && l.now < ROOM

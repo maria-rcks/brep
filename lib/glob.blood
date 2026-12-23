@@ -35,9 +35,16 @@ pub fn Glob.matches(g: Glob, name: [u8], fold: bool, utf8: bool) -> bool {
 
 /// `fnmatch` for ASCII patterns without escapes or named classes. `*` crosses `/`, and `fold`
 /// ignores the case of ASCII letters. `utf8` is the locale's.
+///
+/// Like glibc it compares by characters, and when that doesn't match, or the name isn't text in the
+/// locale, once more by bytes. So `é` matches `??` too.
 pub fn matches_glob(pattern: [u8], name: [u8], fold: bool, utf8: bool) -> bool {
-    // glibc goes byte by byte when the name isn't text in the locale.
-    let wide: bool = utf8 && !std.bytes.is_ascii(name) && std.bytes.is_valid_utf8(name)
+    if utf8 && !std.bytes.is_ascii(name) && std.bytes.is_valid_utf8(name) && std.bytes.is_valid_utf8(pattern) && matches_by(pattern, name, fold, true) { return true }
+    matches_by(pattern, name, fold, false)
+}
+
+/// One of the two comparisons: `wide` by characters, else by bytes.
+priv fn matches_by(pattern: [u8], name: [u8], fold: bool, wide: bool) -> bool {
     let p: u64 = 0
     let n: u64 = 0
     let star: u64 = std.u64.MAX
@@ -58,17 +65,13 @@ pub fn matches_glob(pattern: [u8], name: [u8], fold: bool, utf8: bool) -> bool {
                 continue
             }
             if c == '[' {
-                let (closed, hit, after) = glob_set(pattern, p, name[n], fold)
+                let (closed, hit, after) = glob_set(pattern, p, char_at(name, n, width, fold), fold)
                 if closed {
                     if hit { p = after; n += width; continue }
                 } else if name[n] == '[' { p += 1; n += 1; continue }
-            } else if c == name[n] || (fold && lower(c) == lower(name[n])) {
+            } else if c == name[n] || (fold && lower(c).to_u32() == char_at(name, n, width, true)) {
                 p += 1
-                n += 1
-                continue
-            } else if fold && wide && name[n] >= 128u8 && folds_to(name, n, c) {
-                p += 1
-                n += width
+                n += if c == name[n] { 1 } else { width }
                 continue
             }
         }
@@ -81,10 +84,14 @@ pub fn matches_glob(pattern: [u8], name: [u8], fold: bool, utf8: bool) -> bool {
     p == pattern.len
 }
 
-/// Whether the character past ASCII at `at` has `c` as its lower case. Only `K` and `İ` do.
-priv fn folds_to(name: [u8], at: u64, c: u8) -> bool {
-    let d: std.text.Decoded = std.bytes.decode_utf8_at(name, at) catch { std.Malformed { .. } => return false }
-    (d.c == 0x212Au32 && lower(c) == 'k') || (d.c == 0x130u32 && lower(c) == 'i')
+/// The character of `width` bytes at `at`, in small letters if `fold`. Past ASCII only `K` and `İ` have
+/// a small one in ASCII, which is all that matters here.
+priv fn char_at(name: [u8], at: u64, width: u64, fold: bool) -> u32 {
+    if width == 1 { return (if fold { lower(name[at]) } else { name[at] }).to_u32() }
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(name, at) catch { std.Malformed { .. } => return 0x110000u32 }
+    if fold && d.c == 0x212Au32 { return 107u32 }
+    if fold && d.c == 0x130u32 { return 105u32 }
+    d.c
 }
 
 priv fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
@@ -95,8 +102,9 @@ priv fn char_width(name: [u8], at: u64) -> u64 {
     d.len
 }
 
-/// Reads the set at `[`: whether it is closed, whether it holds `b`, and what follows it.
-priv fn glob_set(pattern: [u8], open: u64, b: u8, fold: bool) -> (bool, bool, u64) {
+/// Reads the set at `[`: whether it is closed, whether it holds `c`, and what follows it. With `fold`
+/// both ends of a range count as small letters, as `c` does.
+priv fn glob_set(pattern: [u8], open: u64, c: u32, fold: bool) -> (bool, bool, u64) {
     let i: u64 = open + 1
     let neg: bool = false
     if i < pattern.len && (pattern[i] == '!' || pattern[i] == '^') { neg = true; i += 1 }
@@ -108,8 +116,8 @@ priv fn glob_set(pattern: [u8], open: u64, b: u8, fold: bool) -> (bool, bool, u6
             hi = pattern[i + 2]
             i += 2
         }
-        if b >= lo && b <= hi { hit = true }
-        if fold && lower(b) >= lower(lo) && lower(b) <= lower(hi) { hit = true }
+        if fold { lo = lower(lo); hi = lower(hi) }
+        if c >= lo.to_u32() && c <= hi.to_u32() { hit = true }
         i += 1
     }
     if i >= pattern.len { return (false, false, open) }

@@ -5,6 +5,7 @@ extern int execve(const char *, char *const *, char *const *), waitpid(int, int 
 extern void _exit(int) __attribute__((noreturn));
 extern int *__errno_location(void);
 extern char **environ;
+extern void (*signal(int, void (*)(int)))(int);
 #define errno (*__errno_location())
 enum { NOENT = 2, INTR = 4, NOEXEC = 8, ACCES = 13, NODEV = 19, NOTDIR = 20, NAMETOOLONG = 36, STALE = 116, TIMEDOUT = 110 };
 
@@ -50,6 +51,8 @@ void core_run(char **argv, int folder, int no_input, struct fate *f) {
   char room[size(folders) + size(argv[0]) + 3], *shell[count + 2];
   for (ul i = 1; i <= count; i++) shell[i + 1] = argv[i];
   volatile int why = 0;
+  /* A caller that ignores the end of its children would hide from us how the program ended. */
+  signal(17, (void (*)(int))0);
   int child = vfork();
   if (child == 0) {
     if (folder >= 0 && fchdir(folder)) why = -errno;
@@ -61,7 +64,9 @@ void core_run(char **argv, int folder, int no_input, struct fate *f) {
   }
   f->status = 0;
   if (child < 0) { f->why = errno; return; }
-  while (waitpid(child, &f->status, 0) < 0 && errno == INTR) ;
+  int got;
+  while ((got = waitpid(child, &f->status, 0)) < 0 && errno == INTR) ;
+  if (got < 0) f->status = 1 << 8; /* unknown is no success */
   f->why = why;
 }
 
@@ -71,7 +76,6 @@ int core_delete(int folder, const char *name, int is_folder) { return unlinkat(f
 /* A file in memory, or -1. */
 extern int memfd_create(const char *, unsigned), dup2(int, int);
 extern long write(int, const void *, ul), lseek(int, long, int);
-extern void (*signal(int, void (*)(int)))(int);
 int core_memory(void) { return memfd_create("patterns", 1); }
 
 /* Gives the number `onto`, a pipe that `data` was read from, to the file `memory` with the same content, for
@@ -101,5 +105,41 @@ int core_reader_gone(void) {
   struct ask a = {1, 0, 0};
   if (poll(&a, 1, 0) != 1 || !(a.revents & 8)) return 0;
   raise(13);
+  return 1;
+}
+
+/* Asks for `-ok`. Whether the question could be written. */
+int core_ask(const char *text, long size) {
+  for (long at = 0; at < size;) {
+    long n = write(2, text + at, size - at);
+    if (n < 0 && errno == INTR) continue;
+    if (n <= 0) return 0;
+    at += n;
+  }
+  return 1;
+}
+
+/* The runtime waits for ever when its first thread can't be started. So this is asked before it needs one,
+   and if it fails after all, that ends the process with a message. */
+typedef unsigned long thread;
+extern int __pthread_create(thread *, const void *, void *(*)(void *), void *), pthread_join(thread, void **), usleep(unsigned);
+static int running;
+int pthread_create(thread *t, const void *how, void *(*run)(void *), void *with) {
+  int why = __pthread_create(t, how, run, with);
+  for (int i = 0; why && !running && i < 50; i++) {
+    usleep(10000);
+    why = __pthread_create(t, how, run, with);
+  }
+  if (!why) { running = 1; return 0; }
+  if (running) return why;
+  static const char no[] = TOOL ": can't start a thread\n";
+  core_ask(no, sizeof no - 1);
+  _exit(FAILED);
+}
+static void *nothing(void *p) { return p; }
+int core_can_start(void) {
+  thread t;
+  if (__pthread_create(&t, 0, nothing, 0)) return 0;
+  pthread_join(t, 0);
   return 1;
 }

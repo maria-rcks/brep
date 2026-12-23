@@ -9,6 +9,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `put-back.sh` | `-f` with large lists, slow, shared and repeated pipes, and no room to keep what was read |
 | `pattern-files.py` | `-f` with files, standard input and pipes, also for calls that go to the original after ours read them |
 | `wrong.py` | broken patterns, options and expressions, without an original: messages, codes, and no file lost |
+| `sets.py` | random `[...]` for grep and for find -name |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
@@ -17,10 +18,13 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `changes.py` | `-exec`, `-ok`, `-delete` and `-depth` on made-up trees: output, exit code and everything that is left |
 | `loops.sh` | folders mounted below themselves: every walk, `-delete` and `-exec` |
 | `early.sh` | how soon output comes, and how much is walked when the reader leaves |
+| `edges.sh` | ignored signals, questions that can not be asked, overlong paths, moved folders, ranges, threads that do not start |
 | `stops.sh` | find is stopped while it deletes: what is left, and what the record says |
 | `failing.sh` | one call to the kernel fails while find deletes |
 | `swapped.py` | `-delete` while somebody swaps folders for links |
 | `few-files.sh` | few open files allowed, in a container where all threads share them |
+| `slow.sh` | endless lines, growing files, late zero bytes and little memory: same answers, and not much slower |
+| `archive.py` | a damaged archive of locales |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |

@@ -25,6 +25,13 @@ priv struct Open {
     depth: u64
 }
 
+/// From this many levels the original comes back by folders it holds open. Further up it goes through `..`
+/// and ends when that leads elsewhere, because a program moved a folder.
+priv const HELD: u64 = 4
+
+/// `ENOENT`
+priv const GONE: i32 = 2
+
 pub fn Expression.is_serial(e: Expression) -> bool {
     if e.depth_first { return true }
     e.changes()
@@ -99,8 +106,8 @@ priv fn open_here(v: Visit) -> i32 needs { std.os.Libc } fails { std.os.Errno } 
     dir.into_raw()
 }
 
-/// Leaves the last folder and puts it into `v` again. False when the one above isn't there any more.
-priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+/// Leaves the last folder and puts it into `v` again. 0, or why there is no way back to the one above.
+priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut held: u64, mut o: textlib.Out) -> i32 needs { std.os.Libc, textlib.Sys } {
     let top: u64 = levels.len() - 1
     v.path.truncate(levels[top].self_len)
     if levels[top].list.error != 0 { o.message(trouble(v.path, levels[top].list.error, r.utf8), true) }
@@ -112,20 +119,26 @@ priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Ou
     v.stat = levels[top].stat
     v.stat_failed = false
     v.pruned = false
-    let fine: bool = true
-    if top > 0 && levels[top - 1].fd < 0 {
+    let wrong: i32 = 0
+    let checks: bool = held == 0 && r.expression.changes()
+    if held > 0 { held -= 1 }
+    if top > 0 && (levels[top - 1].fd < 0 || checks) {
         let here: std.os.DirFd = std.os.DirFd.from_raw(levels[top].fd)
-        let up: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b"..")?; d.into_raw() } catch { std.os.Errno { .. } => -1 }
+        let up: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b"..")?; d.into_raw() } catch { std.os.Errno { code } => { wrong = code; -1 } }
         let _ = here.into_raw()
         let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
         if up >= 0 { let _ = std.os.Libc.fstat(up, mut st) catch { std.os.Errno { .. } => 0 } }
-        fine = up >= 0 && std.sys.stat_dev(st) == levels[top - 1].device && std.sys.stat_ino(st) == levels[top - 1].number
-        levels[top - 1].fd = up
+        if up >= 0 && (std.sys.stat_dev(st) != levels[top - 1].device || std.sys.stat_ino(st) != levels[top - 1].number) { wrong = GONE }
+        if levels[top - 1].fd < 0 { levels[top - 1].fd = up } else {
+            if up >= 0 { std.os.close_quiet(std.os.from_raw(up)) }
+            // That one is still open, and too many open files don't mean that a folder moved.
+            if wrong == TOO_MANY { wrong = 0 }
+        }
     }
     std.os.close_quiet(std.os.from_raw(levels[top].fd))
     levels.truncate(top)
     v.folder = if top > 0 { .Some(levels[top - 1].fd) } else { .None }
-    fine
+    wrong
 }
 
 /// Walks the starting point in `v`.
@@ -136,13 +149,18 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
     let more: bool = true
     // The first round is for the starting point itself.
     let fresh: bool = true
+    let held: u64 = 0
     while more {
         if !fresh {
             let top: u64 = levels.len() - 1
             let at: u64 = levels[top].next
             if at >= levels[top].list.entries.len() {
-                if !r.leave(mut v, mut levels, mut o) {
-                    o.message(b"find: a folder was moved during the walk, so the rest is left out\n", true)
+                let wrong: i32 = r.leave(mut v, mut levels, mut held, mut o)
+                if wrong != 0 {
+                    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                    t.push_str("failed to read file names from file system at or below ")
+                    textlib.push_quoted(mut t, v.path.view_range(0, v.root_len), r.utf8)
+                    o.message(said(t, wrong), true)
                     v.quit = true
                 } else if deep { more = r.turn(mut v, mut o, true) }
                 if levels.len() == 0 || v.quit { break }
@@ -189,7 +207,9 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
         more = r.turn(mut v, mut o, !deep)
         if more {
             let inside: bool = v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && (deep || !v.pruned)
-            if (!inside || !r.open(mut v, mut levels, mut o)) && deep { more = r.turn(mut v, mut o, true) }
+            let opened: bool = inside && r.open(mut v, mut levels, mut o)
+            if opened && levels.len() > 1 && held < HELD { held += 1 }
+            if !opened && deep { more = r.turn(mut v, mut o, true) }
         }
         if levels.len() == 0 { break }
     }

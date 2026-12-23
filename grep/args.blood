@@ -342,6 +342,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     }
     let spans: bool = c.only_matching || c.paint.on
     let settled: bool = g.quiet || to_null
+    c.tight = textlib.is_cramped()
     c.listing = if settled { .None } else { g.listing }
     c.count = g.count && !settled && c.listing is .None
     c.first_only = settled || !(c.listing is .None)

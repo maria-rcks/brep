@@ -8,6 +8,11 @@ pub const PIECE: u64 = 98304
 
 priv const BIG_READ: u64 = 1081344
 
+/// From a pipe GNU grep fills such a piece with several reads, each of whole pages for the room that is
+/// left. The slack is what its buffer has beyond that.
+priv const PAGE: u64 = 4096
+priv const PIPE_SLACK: u64 = 2900
+
 @derive(Copy, Eq)
 pub enum Listing { None, Matching, Others }
 
@@ -43,6 +48,8 @@ pub struct Settings {
     recursive: bool = false
     /// No file was named, so this searches `.`.
     implied_root: bool = false
+    /// Little memory may be used, so little is read at a time.
+    tight: bool = false
     /// The file standard output goes to, when it is a regular file.
     out_file: Option<(u64, u64)> = .None
 }
@@ -80,6 +87,18 @@ pub fn Search.new() -> Search {
         last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
         offset: 0, after_last: 0, may_split: false, large: 0,
     }
+}
+
+/// Room for `need` bytes where memory is short: twice as much for a long line, but no more than the
+/// `left` bytes of the file can fill.
+pub fn Search.make_room(mut s: Search, need: u64, left: u64) {
+    if s.buf.len() >= need { return }
+    let to: u64 = if 2 * s.have > need { 2 * s.have } else { need }
+    if to > s.have + left + 2 { to = if need > s.have + left + 2 { need } else { s.have + left + 2 } }
+    let more: std.bytes.Bytes = std.bytes.Bytes.with_capacity(to)
+    more.push_bytes(s.buf.view_range(0, s.have))
+    s.buf = more
+    s.buf.resize(to, 0)
 }
 
 pub fn Search.count_to(mut s: Search, to: u64) {
@@ -314,16 +333,21 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     let todo: u64 = 0
     let at_end: bool = false
     let first: bool = true
+    // What came from a pipe since the last full piece, and how much of the piece that leaves unusable.
+    let taken: u64 = 0
+    let filled: u64 = 0
     while true {
         let want: u64 = match size {
             .Some(z) => {
-                let rest: u64 = if z > s.offset { z - s.offset + 1 } else { 1 }
+                // A file that has grown goes on in the pieces it would have had.
+                let rest: u64 = if z > s.offset { z - s.offset + 1 } else { PIECE - (s.offset - start) % PIECE }
                 // Small files get small buffers: clearing memory is most of the cost of reading them.
                 let pieces: u64 = (rest + PIECE - 1) / PIECE
-                if rest < PIECE { rest } else if s.first_only { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
+                if rest < PIECE { rest } else if s.first_only || c.tight { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
             }
-            .None => if waiting_for_size { FIRST_READ } else { PIECE },
+            .None => if waiting_for_size { FIRST_READ } else { PIECE - filled },
         }
+        if c.tight { if size is .Some(z) { s.make_room(s.have + want + 1, if z > s.offset { z - s.offset } else { PIECE }) } }
         if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
         if size is .None && !waiting_for_size { o.before_wait() }
         let got: i64 = read_some(fd, mut s.buf.slice_mut(s.have, s.have + want))
@@ -336,6 +360,13 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         let fresh: u64 = s.have
         s.have += got.to_u64()
         s.offset += got.to_u64()
+        if size is .None && !waiting_for_size {
+            taken += got.to_u64()
+            filled = if taken > PIPE_SLACK { (taken - PIPE_SLACK + PAGE - 1) / PAGE * PAGE } else { 0 }
+            if filled >= PIECE { taken = 0; filled = 0 }
+        } else if size is .Some(z) {
+            if s.offset > z && got.to_u64() == want { size = .Some(size_of(fd) ?? z) }
+        }
         if waiting_for_size {
             waiting_for_size = false
             size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }

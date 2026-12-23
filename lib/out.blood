@@ -76,6 +76,8 @@ pub struct Out {
     written_at: u64
     /// A write that fails ends the process at once: whoever changes files must not go on without a record.
     stops: bool
+    /// The first message about failed output is left out.
+    hushed: bool
     /// Bytes written so far.
     sent: u64
     /// Why the last write that failed did, or 0.
@@ -114,7 +116,7 @@ pub fn Out.forget(mut o: Out) {
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: if direct { BLOCK } else { FLUSH_AT }, written_at: 0, stops: false, sent: 0, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: if direct { BLOCK } else { FLUSH_AT }, written_at: 0, stops: false, hushed: false, sent: 0, broken: 0, lost: false,
     }
 }
 
@@ -122,7 +124,7 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 pub fn Out.empty() -> Out {
     Out {
         failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct: false, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, written_at: 0, stops: false, sent: 0, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, written_at: 0, stops: false, hushed: false, sent: 0, broken: 0, lost: false,
     }
 }
 
@@ -188,9 +190,9 @@ priv fn Out.flush_quietly(mut o: Out) needs { std.os.Libc, Sys } {
 pub fn Out.end(mut o: Out) needs { std.os.Libc, Sys } {
     o.flush()
     if o.broken == 0 { return }
-    if o.lost { say(o.failure.before, o.broken) }
+    if o.lost && !o.hushed { say(o.failure.before, o.broken) }
     // Closing may fail too, except when a folder that is still open took the place of the output.
-    let code: i32 = if o.quit { 0 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
+    let code: i32 = if o.quit { 0 } else if o.broken == 9 { 9 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
     if code != 0 { say("${o.failure.at_end}: ", code) } else { std.os.write_stderr("${o.failure.at_end}\n") }
     Sys.exit_now(o.failure.status)
 }
@@ -227,6 +229,13 @@ pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
 pub fn Out.settle_up(mut o: Out) needs { std.os.Libc, Sys } {
     o.flush()
     if o.sent > 0 && Sys.reader_gone() != 0 { o.broke(32) }
+}
+
+/// The same before a program runs. Then the original only says at the end that something failed.
+pub fn Out.settle_for_program(mut o: Out) needs { std.os.Libc, Sys } {
+    o.hushed = true
+    o.settle_up()
+    o.hushed = false
 }
 
 /// Now and then during a walk: whoever reads along shouldn't wait for more than a block for long.
