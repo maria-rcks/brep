@@ -166,8 +166,6 @@ priv fn write_out(data: [u8]) -> i32 needs { std.os.Libc } {
 
 pub fn Out.flush(mut o: Out) needs { std.os.Libc, Sys } {
     if o.data.len() > 0 {
-        // Early lines come early, and more at a time once there are many.
-        if o.full_at == BLOCK && o.sent >= FLUSH_AT { o.full_at = FLUSH_AT }
         o.written = true
         let code: i32 = o.write(o.data.len())
         o.data.clear()
@@ -237,7 +235,7 @@ pub fn Out.keep_up(mut o: Out) needs { std.os.Libc, Sys } {
     let now: u64 = std.perf.now_ns()
     if now - o.written_at < 5000000 { return }
     o.written_at = now
-    o.flush()
+    o.spill()
 }
 
 /// Writes each block as soon as one more byte follows it, as the C library does. For whoever changes
@@ -246,6 +244,8 @@ pub fn Out.spill(mut o: Out) needs { std.os.Libc, Sys } {
     if !o.direct || o.data.len() <= BLOCK { return }
     let n: u64 = (o.data.len() - 1) / BLOCK * BLOCK
     o.written = true
+    // Early lines come early, and more at a time once there are many.
+    if o.full_at == BLOCK && o.sent >= FLUSH_AT && !o.stops { o.full_at = FLUSH_AT }
     let code: i32 = o.write(n)
     o.data.consume(n)
     if code != 0 { o.broke(code) }
@@ -253,7 +253,7 @@ pub fn Out.spill(mut o: Out) needs { std.os.Libc, Sys } {
 
 @inline
 pub fn Out.room(mut o: Out) needs { std.os.Libc, Sys } {
-    if o.data.len() >= o.full_at { if o.direct { o.flush() } else if o.data.len() >= HELD_BLOCK { o.next_block() } }
+    if o.data.len() >= o.full_at { if o.direct { if o.full_at == BLOCK { o.spill() } else { o.flush() } } else if o.data.len() >= HELD_BLOCK { o.next_block() } }
 }
 
 /// Held output goes on in another block after this many bytes.

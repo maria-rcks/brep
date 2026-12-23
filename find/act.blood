@@ -118,14 +118,14 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
                 let code: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b".")?; std.os.DirFd.close_quiet(move d); 0 } catch { std.os.Errno { code } => code }
                 let _ = here.into_raw()
                 // Too many open files don't keep a program from running there.
-                if code != 0 && code != 24 && code != 23 { give_up(v.path.view_range(v.name_from, v.path.len()), code, utf8, mut o) }
+                if code != 0 && code != 24 && code != 23 { give_up(v.path.view_range(v.name_from, v.path.len()), code, utf8, v.pending, mut o) }
             }
         } else {
             let place: std.bytes.Bytes = std.bytes.Bytes.new()
             if v.name_from > 0 { place.push_bytes(v.path.view_range(0, v.name_from)) } else { place.push_byte(if v.path.byte(0) == '/' { '/' } else { '.' }) }
             folder = textlib.open_path(place, 0x90000) catch {
                 std.os.Errno { code } => {
-                    give_up(v.path, code, utf8, mut o)
+                    give_up(v.path, code, utf8, v.pending, mut o)
                     return false
                 }
             }
@@ -153,11 +153,12 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
 }
 
 /// Ends the process because no program can run in the folder of `name`.
-priv fn give_up(name: [u8], code: i32, utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+priv fn give_up(name: [u8], code: i32, utf8: bool, p: Pending, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
     t.push_str("Failed to save working directory in order to run a command on ")
     textlib.push_quoted(mut t, name, utf8)
     o.message(said(t, code), true)
+    p.give_back()
     finish(mut o)
 }
 
