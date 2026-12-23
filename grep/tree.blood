@@ -162,6 +162,7 @@ priv fn work(
     c: Settings, m: Matching, rules: Rules, jobs: std.sync.Channel<Batch>, results: std.sync.Channel<Done>,
     turn: std.sync.Atomic<u64>, used: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>,
 ) needs { std.os.Libc, textlib.Sys } {
+    textlib.own_files()
     let s: Search = Search.new()
     while true {
         let b: Batch = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }

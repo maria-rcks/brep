@@ -9,11 +9,12 @@ equals the original's (sorted, where a tool has no steady order). Writes OUT.jso
   TREES   folder with the trees `linux` and `node2`; made-up files go to TREES/made
   SECOND  set to 1 for the second set of inputs: another tree, other sizes and 4 cores
   COMMIT  what was built, for the record
+  TIMES   that many times the usual runs, and without the opponents: to compare OLD and BIN closely
 """
 import collections, datetime, hashlib, json, os, platform, random, re, shutil, statistics, subprocess, sys, time
 
 OPP, TREES, BIN = os.environ['OPP'], os.environ['TREES'], os.environ['BIN']
-OLD, SECOND = os.environ.get('OLD'), bool(os.environ.get('SECOND'))
+OLD, SECOND, TIMES = os.environ.get('OLD'), bool(os.environ.get('SECOND')), int(os.environ.get('TIMES', '1'))
 MADE = f'{TREES}/made{2 if SECOND else ""}'
 TREE = 'node2' if SECOND else 'linux'
 ENV = {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/bin', 'HOME': '/tmp'}
@@ -150,7 +151,8 @@ def main():
     cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')
     for name, build in ROWS.items():
         if only and not any(o in name for o in only): continue
-        row = build(); cwd = row.get('cwd', TREES); os.chdir(cwd); cmds = row['cmds']; first = {}
+        row = build(); row['runs'] *= TIMES; cwd = row.get('cwd', TREES); os.chdir(cwd); first = {}
+        cmds = {n: c for n, c in row['cmds'].items() if TIMES == 1 or n in ('original', 'ours', 'old')}
         for n, c in cmds.items(): first[n] = once(c, cwd, row.get('stdin'), None, True)
         right = answer(first['original'][3])
         got = {n: dict(ms=[], mb=[memory(cmds[n], cwd, row.get('stdin')) for _ in range(3)], cpu=[], same=answer(f[3]) == right, order=f[3] == first['original'][3], lines=f[3].count(b'\n')) for n, f in first.items()}

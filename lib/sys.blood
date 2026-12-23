@@ -16,6 +16,8 @@ pub shareable extern service Sys {
     fn exit_now(code: i32) = "_exit";
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
+    fn unshare(flags: i32) -> i32 = "unshare";
+    @target(os = "linux")
     fn error_text_linux(code: i32, mut buf: [u8]) -> i32 = "__xpg_strerror_r";
     @target(os = "macos")
     fn error_text_macos(code: i32, mut buf: [u8]) -> i32 = "strerror_r";
@@ -66,6 +68,12 @@ priv fn known_locale(v: [u8]) -> Option<bool> {
     if std.bytes.eq(v, b"C") || std.bytes.eq(v, b"POSIX") { return .Some(false) }
     if std.bytes.eq(v, b"C.UTF-8") || std.bytes.eq(v, b"C.utf8") { return .Some(true) }
     .None
+}
+
+/// Gives this thread a table of open files of its own. Opening and closing files otherwise takes a
+/// lock that all threads share. Files opened from here on can't be used by the others.
+pub fn own_files() needs { Sys } {
+    if std.os.target() is .Linux { let _ = Sys.unshare(0x400) }
 }
 
 /// How long one thread works alone before others are worth waking.
