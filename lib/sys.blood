@@ -21,6 +21,9 @@ pub shareable extern service Sys {
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
     fn unshare(flags: i32) -> i32 = "unshare";
+    /// From start.c: whether the program at `path` is this one.
+    @target(os = "linux")
+    fn is_self(path: std.ffi.CStr) -> i32 = "core_is_self";
     @target(os = "linux")
     fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")
@@ -33,21 +36,24 @@ pub fn is_set(name: str) -> bool needs { std.sys.Env } {
     match std.os.env_bytes(name) { .Some(v) => v.len() > 0, .None => false }
 }
 
-/// Runs the real program at `path` in this process, as `name`.
-pub fn become_original(name: std.ffi.CStr, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
+/// Runs the real program `name`, which lies at `path`, in this process. Not if this program was
+/// installed in its place, because it would start itself without end. The tests change `path` in the
+/// finished file, so it has to be a constant there.
+pub fn become_original(name: str, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
     provide { std.mem.Arena } {
         try {
             let words: Vec<u64> = Vec.with_capacity(args.len() + 2)
-            words.push(name.as_ptr())
+            words.push(std.ffi.CStr.from_bytes(std.bytes.of_str(name))?.as_ptr())
             for a in args { words.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
             words.push(0)
-            let _ = Sys.execv(path, words)?
+            if !(std.os.target() is .Linux) || Sys.is_self(path) == 0 { let _ = Sys.execv(path, words)? }
         } catch {
             std.os.Errno { .. } => {},
             std.Malformed { .. } => {},
         }
     }
-    std.os.write_stderr("can't start the original program\n")
+    // 0 and 1 would be an answer.
+    std.os.write_stderr("${name}: brep can't do this itself, and there is no original at /usr/bin/${name}\n")
     127
 }
 

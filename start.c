@@ -2,10 +2,22 @@
    so on a processor without them the original runs instead, with every word and variable unchanged. */
 typedef unsigned long ul;
 
-static long call3(long n, const void *a, const void *b, const void *c) {
+static long call4(long n, const void *a, const void *b, const void *c, long d) {
   long r;
-  __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+  register long r10 __asm__("r10") = d;
+  __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10) : "rcx", "r11", "memory");
   return r;
+}
+static long call3(long n, const void *a, const void *b, const void *c) { return call4(n, a, b, c, 0); }
+
+/* The path this program was started by (AT_EXECFN). */
+static const char *started_as;
+
+/* Whether `path` is this very program, under whatever name. Starting it as the original would never end. */
+int core_is_self(const char *path) {
+  ul mine[32], other[32]; /* struct stat is 144 bytes and begins with the device and the file number */
+  if (!started_as || call4(262, (void *)-100, started_as, mine, 0) || call4(262, (void *)-100, path, other, 0)) return 0;
+  return mine[0] == other[0] && mine[1] == other[1];
 }
 
 static void cpuid(unsigned leaf, unsigned *b, unsigned *c) {
@@ -34,13 +46,13 @@ static const char *base(const char *s) {
 
 /* sp: argc, argv..., 0, envp..., 0, auxv... */
 __attribute__((used)) void core_gate(ul *sp) {
-  if (fast_enough()) return;
   char **argv = (char **)(sp + 1), **envp = argv + sp[0] + 1;
   ul *aux = (ul *)envp;
   while (*aux) aux++;
-  /* The path that was run (AT_EXECFN) knows the tool even under another name; then what it was called. */
-  const char *names[2] = {"", sp[0] ? argv[0] : ""};
-  for (aux++; aux[0]; aux += 2) if (aux[0] == 31) names[0] = (const char *)aux[1];
+  for (aux++; aux[0]; aux += 2) if (aux[0] == 31) started_as = (const char *)aux[1];
+  if (fast_enough()) return;
+  /* The path that was run knows the tool even under another name; then what it was called. */
+  const char *names[2] = {started_as ? started_as : "", sp[0] ? argv[0] : ""};
   static const char *const dirs[] = {"/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"};
   for (int i = 0; i < 8; i++) {
     char path[300];
@@ -48,9 +60,9 @@ __attribute__((used)) void core_gate(ul *sp) {
     for (const char *p = dirs[i & 3]; *p; p++) path[n++] = *p;
     for (const char *p = base(names[i >> 2]); *p && n < 299; p++) path[n++] = *p;
     path[n] = 0;
-    call3(59, path, argv, envp);
+    if (!core_is_self(path)) call3(59, path, argv, envp);
   }
-  static const char no[] = "this processor lacks AVX2, and the original is missing\n";
+  static const char no[] = "brep: this processor lacks AVX2, and there is no original to run instead\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
   call3(231, (void *)127, 0, 0);
 }

@@ -43,7 +43,7 @@ priv fn Original.run(p: Original) needs { std.os.Libc, Sys } {
     provide { std.mem.Arena } {
         try {
             let path: str = "/usr/bin/${p.name}"
-            let _ = become_original(std.ffi.CStr.from_bytes(std.bytes.of_str(p.name))?, std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, p.args)
+            let _ = become_original(p.name, std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, p.args)
         } catch { std.Malformed { .. } => {} }
     }
 }

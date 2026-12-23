@@ -9,7 +9,7 @@ pub fn main() -> u8 {
         let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
         match move plan {
             .Some(p) => p.run(),
-            .None => textlib.become_original(c"grep", c"/usr/bin/grep", args),
+            .None => textlib.become_original("grep", c"/usr/bin/grep", args),
         }
     }
 }
