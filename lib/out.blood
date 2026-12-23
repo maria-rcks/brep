@@ -11,6 +11,25 @@ priv const BLOCK: u64 = 4096
 @derive(Copy)
 pub struct Mark { at: u64, from: u64, to: u64, fails: bool }
 
+/// A line number to put in at `at`, counted from the start of its part of a file.
+@derive(Copy)
+pub struct Num { at: u64, line: u64 }
+
+/// A place in held output: the byte, and how many messages came before.
+@derive(Copy)
+pub struct Spot { at: u64 = 0, marks: u64 = 0 }
+
+/// What a part of a file came to, and where its output lies.
+pub struct Part { from: Spot = Spot {}, to: Spot = Spot {}, lines: u64, selected: u64, hidden: u64, bad: bool, nul: bool, tail: Option<Tail> }
+
+/// What follows the last part of a file: the number of lines selected behind `count`, or the message
+/// `binary` if something matched that can't be printed. `skips` when a binary file never matches.
+pub struct Tail { counts: bool, count: std.bytes.Bytes, binary: std.bytes.Bytes, skips: bool }
+
+/// Of the file whose parts are being printed, up to here.
+@derive(Copy)
+pub struct Tally { lines: u64 = 0, selected: u64 = 0, hidden: u64 = 0, bad: bool = false, nul: bool = false }
+
 /// What a program says and how it ends when standard output can't be written.
 pub struct WriteFailure { before: str = "", after: str = "", status: i32 = 1 }
 
@@ -27,6 +46,13 @@ pub struct Out {
     before: u64
     messages: std.bytes.Bytes
     marks: Vec<Mark>
+    nums: Vec<Num>
+    parts: Vec<Part>
+    /// Where the output of the part under way begins.
+    part_from: Option<Spot>
+    /// Its line numbers wait until it is printed, because the lines before it aren't counted yet.
+    loose: bool
+    tally: Tally
     /// Write as it goes. Otherwise hold everything for [[Out.replay]].
     direct: bool
     /// Something reached standard output or standard error, so there is no going back.
@@ -58,6 +84,11 @@ pub fn Out.forget(mut o: Out) {
     o.data.clear()
     o.messages.clear()
     o.marks.clear()
+    o.nums.clear()
+    o.parts.clear()
+    o.part_from = .None
+    o.loose = false
+    o.tally = Tally {}
     o.written = false
     o.used = false
     o.separator_at = std.u64.MAX
@@ -69,7 +100,7 @@ pub fn Out.forget(mut o: Out) {
 
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
-        failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
+        failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct, written: false,
         used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
     }
 }
@@ -77,7 +108,7 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 /// Output without any memory, to put in the place of another.
 pub fn Out.empty() -> Out {
     Out {
-        failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], direct: false, written: false,
+        failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct: false, written: false,
         used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
     }
 }
@@ -199,12 +230,106 @@ priv fn Out.take(mut o: Out, held: Out, from: u64, to: u64) needs { std.os.Libc,
     }
 }
 
+/// Writes the number of a line, counted from the start of the file or of its part.
+@inline
+pub fn Out.number(mut o: Out, line: u64) {
+    if o.loose { o.nums.push(Num { at: o.size(), line }) } else { o.data.push_u64(o.tally.lines + line) }
+}
+
+/// What follows belongs to a part of a file. `loose` when it isn't the first.
+pub fn Out.open_part(mut o: Out, loose: bool) {
+    o.part_from = .Some(o.spot())
+    o.loose = loose && !o.direct
+}
+
+pub fn Out.close_part(mut o: Out, move p: Part) needs { std.os.Libc, Sys } {
+    if o.direct { o.settle(p) } else {
+        p.from = o.part_from ?? Spot {}
+        p.to = o.spot()
+        o.parts.push(p)
+    }
+    o.part_from = .None
+    o.loose = false
+}
+
+priv fn Out.spot(o: Out) -> Spot { Spot { at: o.size(), marks: o.marks.len() } }
+
+/// Adds a printed part to the count of its file, and ends the file after the last.
+priv fn Out.settle(mut o: Out, p: Part) needs { std.os.Libc, Sys } {
+    let t: Tally = o.tally
+    // Behind a zero byte in an earlier part nothing was to be printed.
+    if t.nul { t.hidden += p.selected + p.hidden } else {
+        t.selected += p.selected
+        t.hidden += p.hidden
+        t.bad = t.bad || p.bad
+    }
+    t.lines += p.lines
+    t.nul = t.nul || p.nul
+    o.tally = t
+    let .Some(tail) = p.tail else { return }
+    o.tally = Tally {}
+    let all: u64 = t.selected + t.hidden
+    if tail.counts {
+        if t.nul && tail.skips { all = 0 }
+        o.data.push_bytes(tail.count)
+        o.data.push_u64(all)
+        o.data.push_byte('\n')
+        o.room()
+    } else {
+        if t.nul && tail.skips { all = 0 }
+        if (t.bad || t.hidden > 0) && tail.binary.len() > 0 { o.message(tail.binary, false) }
+    }
+    if all > 0 { o.matched = true; o.used = true }
+}
+
+/// Continues with `from..to` of what `held` holds, with its messages and line numbers. `mute`
+/// leaves out all but the messages.
+priv fn Out.take_part(mut o: Out, held: Out, mut num: u64, from: Spot, to: Spot, mute: bool) needs { std.os.Libc, Sys } {
+    let at: u64 = from.at
+    let mark: u64 = from.marks
+    while true {
+        let m: u64 = if mark < to.marks { held.marks[mark].at } else { std.u64.MAX }
+        // A number at the very end belongs to the line that comes after.
+        let n: u64 = if num < held.nums.len() && held.nums[num].at < to.at { held.nums[num].at } else { std.u64.MAX }
+        let stop: u64 = if m < n { m } else { n }
+        if stop > to.at || stop == std.u64.MAX { break }
+        if !mute { o.take(held, at, stop) }
+        at = stop
+        if n <= m {
+            if !mute { o.data.push_u64(o.tally.lines + held.nums[num].line) }
+            num += 1
+        } else {
+            o.message(held.messages.view_range(held.marks[mark].from, held.marks[mark].to), held.marks[mark].fails)
+            mark += 1
+        }
+    }
+    if !mute { o.take(held, at, to.at) }
+}
+
+/// [[Out.replay]] for output with parts of files in it.
+priv fn Out.replay_parts(mut o: Out, held: Out) needs { std.os.Libc, Sys } {
+    let num: u64 = 0
+    let at: Spot = Spot {}
+    for p in held.parts {
+        o.take_part(held, mut num, at, p.from, false)
+        o.take_part(held, mut num, p.from, p.to, o.tally.nul)
+        o.settle(p)
+        at = p.to
+    }
+    let open: Spot = held.part_from ?? held.spot()
+    o.take_part(held, mut num, at, open, false)
+    o.take_part(held, mut num, open, held.spot(), o.tally.nul)
+}
+
 /// Continues with what another [[Out]] held.
 pub fn Out.replay(mut o: Out, held: Out, group: [u8]) needs { std.os.Libc, Sys } {
     let at: u64 = 0
     let next: u64 = 0
     let sep: u64 = if o.used { held.separator_at } else { std.u64.MAX }
-    while true {
+    // Parts and groups of context never come together.
+    let whole: bool = held.parts.len() == 0 && held.nums.len() == 0 && held.part_from is .None
+    if !whole { o.replay_parts(held) }
+    while whole {
         let stop: u64 = if next < held.marks.len() { held.marks[next].at } else { held.size() }
         if sep >= at && sep <= stop && sep != std.u64.MAX {
             o.take(held, at, sep)

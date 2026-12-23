@@ -66,17 +66,20 @@ pub struct Search {
     /// Offset in the file of `buf[have]`.
     offset: u64
     after_last: u64
+    /// Whether a large file may be left to [[Hunt.parts]], and the size of the one that was.
+    may_split: bool
+    large: u64
 }
 
 pub fn Search.new() -> Search {
     Search {
         buf: std.bytes.Bytes.new(), hits: [], have: 0, work: MatchWork.new(), name: std.bytes.Bytes.new(), show_name: false,
         last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
-        offset: 0, after_last: 0,
+        offset: 0, after_last: 0, may_split: false, large: 0,
     }
 }
 
-priv fn Search.count_to(mut s: Search, to: u64) {
+pub fn Search.count_to(mut s: Search, to: u64) {
     if to > s.counted_to {
         s.lines += std.bytes.count_byte(s.buf.view_range(s.counted_to, to), '\n')
         s.counted_to = to
@@ -126,7 +129,7 @@ priv fn Search.head(mut s: Search, c: Settings, mut o: textlib.Out, from: u64, t
             s.lines += 1
             s.counted_to = line_end
         }
-        o.data.push_u64(s.lines)
+        o.number(s.lines)
         o.data.push_byte(sep)
     }
     true
@@ -221,7 +224,7 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
 }
 
 /// Searches the whole lines in `from..to`. Returns how many it selected.
-priv fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
     // Counting needs no positions.
     if s.quiet && !s.first_only && s.left == std.u64.MAX {
         let n: u64 = m.count(mut s.work, s.buf.view_range(from, to))
@@ -279,7 +282,7 @@ priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: V
             if a > s.counted_to { s.count_to(a) }
             s.lines += 1
             s.counted_to = b
-            o.data.push_u64(s.lines)
+            o.number(s.lines)
             o.data.push_byte(':')
         }
         o.data.push_bytes(s.buf.view_range(a, b))
@@ -346,6 +349,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         if waiting_for_size {
             waiting_for_size = false
             size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }
+            if got.to_u64() == want && s.leaves(fd, size) { return Outcome { selected: 0, at_end: false } }
             // The pieces a NUL is looked for in are larger than this first read, so finish one.
             if got.to_u64() == want {
                 if s.buf.len() < PIECE + 1 { s.buf.resize(PIECE + 1, 0) }
@@ -431,12 +435,18 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     Outcome { selected: n, at_end }
 }
 
+/// Whether a file of this size is left to be searched in parts. One with a hole counts as binary.
+priv fn Search.leaves(mut s: Search, fd: i32, size: Option<u64>) -> bool needs { textlib.Sys } {
+    s.large = if s.may_split && (size ?? 0) >= SPLIT_FROM && !has_hole(fd, size, 0) { size ?? 0 } else { 0 }
+    s.large > 0
+}
+
 /// Past the last newline in `from..to`, or `from`.
-priv fn Search.line_start(s: Search, from: u64, to: u64) -> u64 {
+pub fn Search.line_start(s: Search, from: u64, to: u64) -> u64 {
     match std.bytes.rfind_byte(s.buf.view_range(from, to), '\n') { .Some(i) => from + i + 1, .None => from }
 }
 
-priv fn clear_nuls(mut d: [u8]) {
+pub fn clear_nuls(mut d: [u8]) {
     let at: u64 = 0
     while at < d.len {
         at = std.bytes.find_byte(d, at, d.len, 0)
@@ -479,9 +489,9 @@ priv fn has_hole(fd: i32, size: Option<u64>, start: u64) -> bool needs { textlib
 }
 
 priv const O_NONBLOCK_LINUX: i32 = 0x800
-priv const O_NOCTTY_LINUX: i32 = 0x100
-priv const O_NOFOLLOW_LINUX: i32 = 0x20000
-priv const O_CLOEXEC_LINUX: i32 = 0x80000
+pub const O_NOCTTY_LINUX: i32 = 0x100
+pub const O_NOFOLLOW_LINUX: i32 = 0x20000
+pub const O_CLOEXEC_LINUX: i32 = 0x80000
 
 priv const S_IFMT: u32 = 0xF000u32
 
@@ -504,6 +514,7 @@ pub enum Found { Searched, Folder }
 /// Opens and searches one file whose name to print is already in `s.name`.
 /// With `-r`, a folder named on the command line is left to the caller.
 pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool) -> Found needs { std.os.Libc, textlib.Sys } {
+    s.large = 0
     let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
     let fd: i32 = textlib.open_path(path, flags) catch {
         std.os.Errno { code } => {
@@ -559,6 +570,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
         if here < 0 { seekable = false } else { start = here.to_u64() }
     }
     let size: Option<u64> = if kind is .Regular && std.sys.stat_size(st) > 0 { .Some(std.sys.stat_size(st).to_u64()) } else { .None }
+    if fd != 0 && s.leaves(fd, size) { return .Searched }
     let r: Outcome = s.run(c, m, mut o, fd, size, false, start)
     if o.quit { return .Searched }
     if c.count {

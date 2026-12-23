@@ -1,0 +1,182 @@
+/// Searches a large file in parts, which threads share like folders: see [[textlib.Crew]].
+///
+/// A part owns the lines that start in it. Its borders are multiples of [[PIECE]], so that every zero
+/// byte is found in the same piece as when one thread reads the file from the front.
+namespace gnugrep
+
+/// Files smaller than this are searched whole.
+pub const SPLIT_FROM: u64 = 2162688
+
+/// Read at a time. More would no longer fit the processor's cache.
+priv const READ: u64 = 393216
+
+/// The least that is worth giving away.
+priv const LEAST: u64 = 1081344
+
+/// Whether the settings let parts of a file be searched apart: nothing may depend on how many lines
+/// came before, or on lines around.
+pub fn Settings.splits(c: Settings) -> bool { c.before < 0 && c.after < 0 && c.most == std.u64.MAX && !c.first_only && !c.exit_on_match }
+
+/// The part one thread is at.
+pub struct PartRun {
+    fd: i32
+    /// Where the next read starts in the file, and where the part ends.
+    at: u64
+    to: u64
+    size: u64
+    /// The start of its first line was found.
+    started: bool
+    /// A zero byte was found, and what comes after isn't printed.
+    nul: bool
+    /// Bytes of the buffer that were searched.
+    todo: u64
+    selected: u64
+    /// Selected after the zero byte.
+    hidden: u64
+}
+
+/// Begins the part of the open file `fd` that `f` says.
+pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32, f: textlib.FilePart) -> PartRun needs { std.os.Libc, textlib.Sys } {
+    s.have = 0
+    s.last_out = .None
+    s.pending = 0
+    s.left = std.u64.MAX
+    s.lines = 0
+    s.counted_to = 0
+    s.quiet = c.quiet
+    s.first_only = false
+    s.bad_text = false
+    o.open_part(f.from > 0)
+    let started: bool = f.from == 0
+    if !started {
+        // A line starts here if a newline is right before, or a zero byte: that makes the file binary,
+        // and then counts as one.
+        let one: [u8; 1] = [0u8]
+        let _ = textlib.Sys.seek(fd, (f.from - 1).to_i64(), 0)
+        started = read_some(fd, mut one) == 1 && (one[0] == '\n' || (one[0] == 0u8 && !c.text))
+    } else { let _ = textlib.Sys.seek(fd, 0, 0) }
+    PartRun { fd, at: f.from, to: f.to, size: f.size, started, nul: false, todo: 0, selected: 0, hidden: 0 }
+}
+
+/// Reads and searches the next piece. False when the part is done.
+pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, mut p: PartRun) -> bool needs { std.os.Libc, textlib.Sys } {
+    // Past its end only the last line is still read, but in whole pieces, for the zero bytes.
+    let want: u64 = if p.at < p.to { if p.to - p.at < READ { p.to - p.at } else { READ } } else { PIECE }
+    if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
+    let fresh: u64 = s.have
+    let got: u64 = 0
+    while got < want {
+        let r: i64 = read_some(p.fd, mut s.buf.slice_mut(fresh + got, fresh + want))
+        if r < 0 {
+            if c.silent { o.failed = true } else { o.message(error_line(s.name, (0 - r).to_i32()), true) }
+            return false
+        }
+        if r == 0 { break }
+        got += r.to_u64()
+    }
+    s.have += got
+    p.at += got
+    s.offset = p.at
+    let at_end: bool = got < want
+    if !p.nul && !c.text {
+        let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
+        if z < s.have {
+            // The original had printed what it read before the piece that holds the zero.
+            let clean: u64 = fresh + (z - fresh) / PIECE * PIECE
+            s.part_lines(c, m, mut o, mut p, clean)
+            p.nul = true
+        }
+    }
+    if p.nul { clear_nuls(mut s.buf.slice_mut(fresh, s.have)) }
+    if at_end && s.have > 0 && s.buf.byte(s.have - 1) != '\n' {
+        s.buf.set(s.have, '\n')
+        s.have += 1
+        p.at += 1
+        s.offset += 1
+    }
+    let more: bool = s.part_lines(c, m, mut o, mut p, s.have) && !at_end
+    // What is left is the start of a line.
+    if c.line_number { s.count_to(p.todo) }
+    s.counted_to = 0
+    s.buf.copy_within(0, p.todo, s.have - p.todo)
+    s.have -= p.todo
+    p.todo = 0
+    s.last_out = .None
+    more
+}
+
+/// Searches the whole lines before `limit` in the buffer that start in this part. False when the next
+/// line starts behind it.
+priv fn Search.part_lines(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, mut p: PartRun, limit: u64) -> bool needs { std.os.Libc, textlib.Sys } {
+    if !p.started {
+        let nl: u64 = std.bytes.find_byte(s.buf, p.todo, limit, '\n')
+        if nl == limit {
+            // All of this belongs to a line that started before.
+            if p.nul || limit == s.have { p.todo = limit }
+            s.counted_to = p.todo
+            return p.at < p.to
+        }
+        p.started = true
+        p.todo = nl + 1
+        s.counted_to = p.todo
+    }
+    let from: u64 = p.todo
+    // Where the buffer starts in the file, and where the part ends in the buffer.
+    let origin: u64 = p.at - s.have
+    if origin + from >= p.to { return false }
+    let upto: u64 = s.line_start(from, limit)
+    let last: bool = false
+    if origin + upto >= p.to {
+        // The line that crosses the end is the last. It may end right there.
+        let end: u64 = std.bytes.find_byte(s.buf, p.to - 1 - origin, upto, '\n')
+        if end < upto { upto = end + 1; last = true }
+    }
+    if upto > from {
+        // Nothing is printed any more once a zero byte was found, here or in an earlier part.
+        let mute: bool = p.nul || (o.direct && o.tally.nul)
+        s.quiet = c.quiet || mute
+        s.first_only = mute && !c.count
+        let n: u64 = s.block(c, m, mut o, from, upto)
+        if mute { p.hidden += n } else { p.selected += n }
+        p.todo = upto
+    }
+    !last
+}
+
+/// Ends the part: what it came to, and for the last one what the file did.
+pub fn Search.end_part(mut s: Search, c: Settings, mut o: textlib.Out, p: PartRun, last: bool) needs { std.os.Libc, textlib.Sys } {
+    let tail: Option<textlib.Tail> = .None
+    if last {
+        let count: std.bytes.Bytes = std.bytes.Bytes.new()
+        if c.count && s.show_name {
+            count.push_bytes(s.name)
+            count.push_byte(if c.null_names { 0u8 } else { ':' })
+        }
+        let binary: std.bytes.Bytes = std.bytes.Bytes.new()
+        if !c.text && !c.skip_binary && !c.quiet {
+            binary.push_str("grep: ")
+            binary.push_bytes(s.name)
+            binary.push_str(": binary file matches\n")
+        }
+        tail = .Some(textlib.Tail { counts: c.count, count, binary, skips: c.skip_binary })
+    }
+    o.close_part(textlib.Part { lines: s.lines, selected: p.selected, hidden: p.hidden, bad: s.bad_text, nul: p.nul, tail })
+}
+
+/// Where to cut what is left of the part for another thread, if that is worth it.
+pub fn PartRun.cut(mut p: PartRun) -> Option<textlib.FilePart> {
+    let end: u64 = if p.to < p.size { p.to } else { p.size }
+    if p.at >= end || end - p.at < 2 * LEAST { return .None }
+    let half: u64 = p.at + ((end - p.at) / 2 + PIECE - 1) / PIECE * PIECE
+    let rest: textlib.FilePart = textlib.FilePart { from: half, to: p.to, size: p.size }
+    p.to = half
+    .Some(rest)
+}
+
+/// Ends this part where the next read would start, and returns the rest of the file.
+pub fn PartRun.rest(mut p: PartRun) -> Option<textlib.FilePart> {
+    if p.at >= p.size || p.at >= p.to { return .None }
+    let rest: textlib.FilePart = textlib.FilePart { from: p.at, to: p.to, size: p.size }
+    p.to = p.at
+    .Some(rest)
+}

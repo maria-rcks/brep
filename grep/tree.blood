@@ -11,8 +11,8 @@ priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_
 pub struct Rules { files: NameRules, folders: NameRules, files_named: NameRules, folders_named: NameRules }
 
 /// What all threads read. `hide` is how many leading bytes to leave out of printed names, for a walk
-/// of `.` nobody named.
-priv struct Hunt { c: view Settings, m: view Matching, rules: view Rules, hide: u64 }
+/// of `.` nobody named. `named` shows names, and `follow` goes through links.
+priv struct Hunt { c: view Settings, m: view Matching, rules: view Rules, hide: u64, named: bool, follow: bool }
 
 /// Searches everything under `root`.
 /// `last` when nothing is searched after it, so the process can end from inside.
@@ -24,12 +24,36 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
     while end > 2 && root[end - 1] == '/' && root[end - 2] == '/' { end -= 1 }
     w.path.push_bytes(root[..end])
     w.enter(1, true)
-    let hide: u64 = if hide_dot { 2 } else { 0 }
+    hunt(c, mut m, mut s, mut o, rules, move w, if hide_dot { 2 } else { 0 }, c.with_name ?? true, false, last)
+}
+
+/// Searches the large file `name`, which was named by itself, in parts.
+pub fn search_large(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, rules: Rules, name: [u8], size: u64, last: bool)
+    needs { std.os.Libc, textlib.Sys, std.tasks.Tasks }
+{
+    let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
+    w.path.push_bytes(name)
+    w.file = .Some(textlib.FilePart { from: 0, to: std.u64.MAX, size })
+    hunt(c, mut m, mut s, mut o, rules, move w, 0, c.with_name ?? false, true, last)
+}
+
+/// Goes through the walk in `w`, with more threads once that pays.
+priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, rules: Rules, move w: textlib.Walker, hide: u64, named: bool, follow: bool, last: bool)
+    needs { std.os.Libc, textlib.Sys, std.tasks.Tasks }
+{
     let done: bool = {
-        let h: Hunt = Hunt { c, m, rules, hide }
+        let h: Hunt = Hunt { c, m, rules, hide, named, follow }
         let began: u64 = std.perf.now_ns()
         let all: bool = true
-        while h.step(mut s, mut w) { if w.wants_help(mut began) { all = false; break } }
+        s.may_split = c.splits()
+        // A large file is only begun here: its first piece tells how long it takes.
+        while true {
+            if w.file is .Some(f) {
+                if !h.alone(mut s, mut w, f, mut began) { all = false; break }
+            } else if !h.step(mut s, mut w) { break }
+            if w.wants_help(mut began) { all = false; break }
+        }
+        s.may_split = false
         all
     }
     if done {
@@ -37,7 +61,7 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
         return
     }
     m.build()
-    let h: Hunt = Hunt { c, m, rules, hide }
+    let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
     let crew: textlib.Crew = textlib.Crew.new(threads, c.group, .None)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
@@ -56,8 +80,10 @@ priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>,
         if !crew.next(mut w) { return }
     }
     let s: Search = Search.new()
+    s.may_split = h.c.splits()
     while true {
-        while h.step(mut s, mut w) {
+        while true {
+            if w.file is .Some(f) { h.parts(mut s, mut w, f, crew, start) } else if !h.step(mut s, mut w) { break }
             crew.look(mut w)
             if start {
                 let more: u64 = crew.grow(w)
@@ -89,14 +115,72 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
                 let shown: [u8] = shown_name(w.path, h.hide)
                 s.name.clear()
                 s.name.push_bytes(shown)
-                s.show_name = h.c.with_name ?? true
+                s.show_name = h.named
                 let _ = s.path_file(h.c, h.m, mut w.out, h.rules, shown, false)
+                if s.large > 0 { w.file = .Some(textlib.FilePart { from: 0, to: std.u64.MAX, size: s.large }) }
             }
         }
         .Unread(code) => if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), code), true) },
         .Done => return false,
     }
     !w.out.quit
+}
+
+/// Opens the file at hand to search part of it. A failure is reported, as for any file.
+priv fn Hunt.open(h: Hunt, mut s: Search, mut w: textlib.Walker) -> i32 needs { std.os.Libc, textlib.Sys } {
+    let shown: [u8] = shown_name(w.path, h.hide)
+    s.name.clear()
+    s.name.push_bytes(shown)
+    s.show_name = h.named
+    s.large = 0
+    w.file = .None
+    textlib.open_path(shown, O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if h.follow { 0 } else { O_NOFOLLOW_LINUX })) catch {
+        std.os.Errno { code } => {
+            if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown, code), true) }
+            -1
+        }
+    }
+}
+
+/// Searches part `f` of the file at hand, and gives away half of what is left while others wait. The
+/// thread that began stops when it is time for more of them, and leaves the rest in `w`.
+priv fn Hunt.parts(h: Hunt, mut s: Search, mut w: textlib.Walker, f: textlib.FilePart, crew: textlib.Crew, start: bool) needs { std.os.Libc, textlib.Sys } {
+    let fd: i32 = h.open(mut s, mut w)
+    if fd < 0 { return }
+    let p: PartRun = s.begin_part(h.c, mut w.out, fd, f)
+    while s.part_step(h.c, h.m, mut w.out, mut p) {
+        while crew.look_inside(mut w) {
+            let .Some(rest) = p.cut() else { break }
+            if crew.claim() { crew.give_part(mut w, rest) } else { p.to = rest.to; break }
+        }
+        if start && w.file is .None && crew.is_long(w) { w.file = p.rest() }
+    }
+    s.end_part(h.c, mut w.out, p, p.to == std.u64.MAX)
+    std.os.close_quiet(std.os.from_raw(fd))
+}
+
+/// The same on one thread. False when it is worth having more. Then `w` has what is left of the file.
+priv fn Hunt.alone(h: Hunt, mut s: Search, mut w: textlib.Walker, f: textlib.FilePart, mut began: u64) -> bool needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+    let fd: i32 = h.open(mut s, mut w)
+    if fd < 0 { return true }
+    let p: PartRun = s.begin_part(h.c, mut w.out, fd, f)
+    let done: bool = true
+    while s.part_step(h.c, h.m, mut w.out, mut p) {
+        // Asks every time: each piece is worth many small files.
+        w.steps = 15
+        if w.wants_help(mut began) {
+            // The rest begins at the next piece, and this part ends there.
+            if p.rest() is .Some(rest) {
+                while s.part_step(h.c, h.m, mut w.out, mut p) { }
+                w.file = .Some(rest)
+                done = false
+                break
+            }
+        }
+    }
+    s.end_part(h.c, mut w.out, p, done)
+    std.os.close_quiet(std.os.from_raw(fd))
+    done
 }
 
 /// The name to print for `path`.

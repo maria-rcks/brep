@@ -5,6 +5,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | File | What it does |
 |---|---|
 | `fuzz.py` | random calls to both programs, comparing output, errors and exit code |
+| `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
