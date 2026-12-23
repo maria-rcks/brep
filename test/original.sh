@@ -19,7 +19,9 @@ for t in grep find; do
   put 711 < "$d/real-$t"; found "$t, an original that can't be read" $nobody "$ours" $arg
   put <<< $'#!/bin/bash\n# in place of a blood-tool, not brep\nexec '"$d/real-$t"' "$@"'; found "$t, behind a script" "$ours" $arg
   put <<< $'#!/bin/bash\n'"$d/real-$t"' "$@"; exit $?'; found "$t, behind a script that waits for it" "$ours" $arg
-  put <<< $'#!/bin/bash\n[ -n "$INNER" ] && exec '"$d/real-$t"$' "$@"\nINNER=1 '"$ours"' "$@"'; found "$t, a script that comes back once" "$ours" $arg
+  put <<< $'#!/bin/bash\n[ ${N:-0} -lt 300 ] && N=$((N + 1)) exec "$0" "$@"\nexec '"$d/real-$t"' "$@"'; found "$t, a script that starts itself 300 times first" "$ours" $arg
+  put <<< $'#!/bin/bash\n# exec brep\n  #exec '"$ours"$' "$@"\nbreps=1 libbrep2=1\nexec '"$d/real-$t"' "$@"'; found "$t, a script that only mentions us" "$ours" $arg
+  put <<< $'#!/bin/bash\nexec brep '"$t"' "$@"'; none "$t, a script that names brep" "$ours" $arg
   if [ $t = find ]; then # Calls inside each other are no circle, however deep.
     put <<< $'#!/bin/bash\nexec '"$d/real-$t"' "$@"'; right_was=$right; right=$("$d/real-$t" /etc -maxdepth 0 -exec echo {} \;)
     # Each call is part of the words of the one around it. Its `;` is written as E and a number until its turn.

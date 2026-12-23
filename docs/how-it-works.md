@@ -43,7 +43,7 @@ They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread
 
 ## The original, or none
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. A script, a packed program or a file that can't be read is started, and if it leads back here again and again, that ends after 200 times. The process's timer slack holds the count.
+A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
 
 ## What the originals still answer
 

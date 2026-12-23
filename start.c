@@ -37,57 +37,69 @@ static int holds(const char *h, long n, const char *text, long size) {
 }
 static int has_mark(const char *h, long n) { return holds(h, n, start_mark.who, sizeof "blood-tool"); }
 
-/* What the file at `path` is: an original, one of ours, which could hand the call back for ever, or a
-   script, a packed program or a file that can't be read, which may be either. */
-enum { ORIGINAL, OURS, UNKNOWN, ABSENT };
-static int kind_of(const char *path) {
-  char h[1024], runs[256];
-  long n = head_of(path, h, sizeof h), at = 2, k = 0;
-  if (n < 0) return call3(21, path, (void *)1, 0) == 0 ? UNKNOWN : ABSENT;
-  if (has_mark(h, n)) return OURS;
-  /* A copy of this very build that lost its notes still starts at the same address. */
-  if (n >= 64 && same(h, "\177ELF", 4) && *(ul *)(h + 24) == (ul)core_start) return OURS;
-  if (n < 3 || h[0] != '#' || h[1] != '!') return holds(h, n, "UPX!", 4) ? UNKNOWN : ORIGINAL;
-  while (at < n && (h[at] == ' ' || h[at] == '\t')) at++;
-  while (at < n && k < 255 && h[at] != ' ' && h[at] != '\t' && h[at] != '\n') runs[k++] = h[at++];
-  runs[k] = 0;
-  n = head_of(runs, h, sizeof h);
-  return n > 0 && has_mark(h, n) ? OURS : UNKNOWN;
+static int in_word(char c) {
+  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return 1;
+  for (const char *p = "_/.-+@%:,"; *p; p++) if (c == *p) return 1;
+  return 0;
 }
 
-/* Counts this call among those that led here without a pause. 0 when there were too many.
+/* Whether a script leads to one of ours: by the program in its first line, by a path, or by the word
+   `brep`, but not in a comment. */
+static int leads_to_us(const char *h, long n) {
+  char head[1024], word[256];
+  long at = 2;
+  while (at < n) {
+    long k = 0;
+    if (h[at] == '\n') {
+      at++;
+      while (at < n && (h[at] == ' ' || h[at] == '\t')) at++;
+      if (at < n && h[at] == '#') while (at < n && h[at] != '\n') at++;
+      continue;
+    }
+    while (at + k < n && k < 255 && in_word(h[at + k])) { word[k] = h[at + k]; k++; }
+    word[k] = 0;
+    if (k == 4 && same(word, "brep", 4)) return 1;
+    if (word[0] == '/' && has_mark(head, head_of(word, head, sizeof head))) return 1;
+    at += k ? k : 1;
+  }
+  return 0;
+}
 
-   A script, a file that can't be read or a packed copy of this very program may lead back here, which
-   can't be seen from outside, and then without end. What `exec`, `fork`, `env -i` and `sudo` all keep is
-   the timer slack, by which the kernel may be late with a timer: usually 50,000 ns. At most 4,095 more
-   hold the count and the second of the last call. Calls inside each other don't come near the limit, a
-   circle gets there in about a second. */
-static int may_go_on(void) {
-  long now[2] = {0, 0}, slack = call3(157, (void *)30, 0, 0), times = 0;
-  if (slack <= 0) return 1;
-  call3(228, (void *)1, now, 0);
-  long mark = slack % 10000;
-  if (mark >= 16 && mark < 4096) {
-    slack -= mark;
-    if (((now[0] - mark) & 15) <= 1) times = mark >> 4;
-  } else if (mark) return 1; /* somebody else's number */
-  if (times >= 200) return 0;
-  call3(157, (void *)29, (void *)(slack + (times + 1) * 16 + (now[0] & 15)), 0);
+/* The path this program was started by (AT_EXECFN). */
+static const char *started_as;
+
+struct file { ul device, number; }; /* struct stat is 144 bytes and begins with these */
+static int look(const char *path, struct file *f) {
+  ul st[32];
+  f->device = f->number = 0;
+  if (!path || call3(4, path, st, 0)) return 0;
+  f->device = st[0];
+  f->number = st[1];
   return 1;
 }
+static int is(const struct file *a, const struct file *b) { return a->number && a->device == b->device && a->number == b->number; }
 
-/* Becomes the original, or returns when there is none. One that is certain is started as it is, without a
-   count: the timer slack is the caller's, and may be any number. */
+/* Becomes the original, or returns when there is none. The original finds everything as the caller left it.
+
+   It must not be one of ours, or they would start each other without end. Ours carry the mark. A copy that
+   lost it, is packed or can't be read doesn't show what it is, and is started: if it is this program, it
+   runs from the very file that it would start next, and knows that. A script that calls the tool by its
+   name calls itself, with or without us. */
 static void hand_over(char **argv, char **envp) {
   static const char *const places[] = {"/usr/bin/" TOOL, "/bin/" TOOL};
-  int counted = 0;
+  struct file me, at[2];
+  char h[1024];
+  int mine = 2;
+  look(started_as, &me);
+  for (int i = 1; i >= 0; i--) if (look(places[i], &at[i]) && is(&me, &at[i])) mine = i;
   for (int i = 0; i < 2; i++) {
-    int kind = kind_of(places[i]);
-    if (kind == OURS || kind == ABSENT) continue;
-    if (kind == UNKNOWN && !counted) {
-      if (!may_go_on()) return;
-      counted = 1;
-    }
+    if (!at[i].number || is(&me, &at[i]) || (i && is(&at[0], &at[i]))) continue;
+    long n = head_of(places[i], h, sizeof h);
+    if (has_mark(h, n)) continue;
+    if (n >= 64 && same(h, "\177ELF", 4) && *(ul *)(h + 24) == (ul)core_start) continue;
+    if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(h, n)) continue;
+    /* Two hidden copies could start each other: from the second there is no way back to the first. */
+    if (mine < 2 && i < mine && (n < 0 || holds(h, n, "UPX!", 4))) continue;
     call3(59, places[i], argv, envp);
   }
 }
@@ -113,8 +125,12 @@ static int fast_enough(void) {
 
 /* sp: argc, argv..., 0, envp..., 0, auxv... */
 __attribute__((used)) void core_gate(ul *sp) {
+  char **envp = (char **)(sp + 1) + sp[0] + 1;
+  ul *aux = (ul *)envp;
+  while (*aux) aux++;
+  for (aux++; aux[0]; aux += 2) if (aux[0] == 31) started_as = (const char *)aux[1];
   if (fast_enough()) return;
-  hand_over((char **)(sp + 1), (char **)(sp + 1) + sp[0] + 1);
+  hand_over((char **)(sp + 1), envp);
   static const char no[] = TOOL ": this processor lacks AVX2, and there is no original to run instead\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
   call3(231, (void *)127, 0, 0);
