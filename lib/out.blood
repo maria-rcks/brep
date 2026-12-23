@@ -35,6 +35,8 @@ pub struct Out {
     matched: bool
     /// A match settled the whole run.
     quit: bool
+    /// Something couldn't be looked up, and what the original says then depends on its inner order.
+    odd: bool
 }
 
 /// Output that goes straight to standard output.
@@ -54,12 +56,21 @@ pub fn Out.forget(mut o: Out) {
     o.failed = false
     o.matched = false
     o.quit = false
+    o.odd = false
 }
 
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), messages: std.bytes.Bytes.new(), marks: [], direct, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
+    }
+}
+
+/// Output without any memory, to put in the place of another.
+pub fn Out.empty() -> Out {
+    Out {
+        failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), messages: std.bytes.Bytes.new(), marks: [], direct: false, written: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
     }
 }
 

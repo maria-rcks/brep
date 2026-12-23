@@ -39,9 +39,7 @@ priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.
     let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, after: "find: write error\n", status: 1 })
     let e: Expression = p.expression
     for i in 0..p.roots.len() {
-        let (back, quit) = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
-        e = back
-        if quit { break }
+        e = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
     }
     finish(mut o)
     0

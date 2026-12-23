@@ -1,0 +1,329 @@
+/// Walks a tree on several threads and writes what one thread would, in the same order.
+///
+/// Each thread goes through its part like a single one, into one output. When another has nothing to
+/// do, it gives away the second half of what it has left, from the highest folder on. So all output
+/// is a chain of pieces, and a new piece comes right after the one it was cut from. Whoever has the
+/// first unfinished piece writes it directly, and then the finished ones behind it. Nothing in front
+/// ever waits for another thread to print it.
+namespace textlib
+
+/// What a walk comes to next. The file's path and place are in the [[Walker]].
+@derive(Copy, Eq)
+pub enum Event {
+    /// A file, or a folder that [[Walker.enter]] would go into. This is the kernel's `DT_*` type.
+    File(u8)
+    /// The folder at `path` couldn't be opened, or not read to its end.
+    Unread(i32)
+    Done
+}
+
+/// How a program walks.
+@derive(Copy)
+pub struct Manner {
+    /// Whether a folder read in part is reported before its files, or after them.
+    reports_first: bool
+    /// The fewest files without a folder among them that are worth another thread.
+    least: u64
+}
+
+/// The program to run instead when something `odd` turns up before anything is written: the one with
+/// this name in `/usr/bin`.
+pub struct Original { name: str, args: Vec<std.bytes.Bytes> }
+
+priv fn Original.run(p: Original) needs { std.os.Libc, Sys } {
+    provide { std.mem.Arena } {
+        try {
+            let path: str = "/usr/bin/${p.name}"
+            let _ = become_original(std.ffi.CStr.from_bytes(std.bytes.of_str(p.name))?, std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, p.args)
+        } catch { std.Malformed { .. } => {} }
+    }
+}
+
+/// A folder being gone through. `path_len` is the length of its path with the slash.
+pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: u64, note: i32 }
+
+/// Part of the walk, for another thread. Its folders all lie on `path`.
+pub struct Job { id: u64, after: u64, path: std.bytes.Bytes, levels: Vec<Level> }
+
+/// No piece comes after this one.
+priv const END: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// One thread's place in the walk. `levels` keeps its memory, `used` says how many count.
+pub struct Walker {
+    manner: Manner
+    levels: Vec<Level>
+    used: u64
+    /// Of the file at hand. Its name starts at `name_from`.
+    path: std.bytes.Bytes
+    name_from: u64
+    depth: u64
+    /// Belongs to the folder it is in, for the program to use. 0 at first.
+    note: i32
+    raw: std.bytes.Bytes
+    /// A folder that couldn't be read to its end, to report now.
+    trouble: i32
+    /// The piece this thread writes, and the one behind it.
+    id: u64
+    after: u64
+    out: Out
+    spare: Out
+    steps: u64
+}
+
+pub fn Walker.new(m: Manner, move out: Out) -> Walker {
+    Walker {
+        manner: m, levels: [], used: 0, path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0, raw: std.bytes.Bytes.zeroed(32768),
+        trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0,
+    }
+}
+
+/// Opens and lists the folder at `path`, whose files are `depth` deep. They come next.
+pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool) needs { std.os.Libc, Sys } {
+    let dir: std.os.DirFd = open_folder(w.path, follow) catch {
+        std.os.Errno { code } => { w.trouble = code; return }
+    }
+    let i: u64 = w.used
+    if i == w.levels.len() { w.levels.push(Level { list: Listing.new(), next: 0, path_len: 0, slash: false, depth: 0, note: 0 }) }
+    w.levels[i].list.fill(dir, mut w.raw)
+    std.os.DirFd.close_quiet(move dir)
+    if w.manner.reports_first {
+        w.trouble = w.levels[i].list.error
+        w.levels[i].list.error = 0
+    }
+    let slash: bool = w.path.byte(w.path.len() - 1) != '/'
+    w.levels[i].next = 0
+    w.levels[i].path_len = w.path.len() + (if slash { 1 } else { 0 })
+    w.levels[i].slash = slash
+    w.levels[i].depth = depth
+    w.levels[i].note = 0
+    w.used = i + 1
+}
+
+/// Goes on to the next file. `path` is what [[Event]] is about.
+pub fn Walker.next(mut w: Walker) -> Event {
+    if w.trouble != 0 {
+        let code: i32 = w.trouble
+        w.trouble = 0
+        return .Unread(code)
+    }
+    while w.used > 0 {
+        let top: u64 = w.used - 1
+        let len: u64 = w.levels[top].path_len
+        let at: u64 = w.levels[top].next
+        if at < w.levels[top].list.entries.len() {
+            w.levels[top].next = at + 1
+            // After entering, the path still lacks its slash.
+            if w.path.len() < len { w.path.push_byte('/') } else { w.path.truncate(len) }
+            let e: Entry = w.levels[top].list.entries[at]
+            w.path.push_bytes(w.levels[top].list.names.view_range(e.from, e.to))
+            w.name_from = len
+            w.depth = w.levels[top].depth
+            w.note = w.levels[top].note
+            return .File(e.kind)
+        }
+        w.used = top
+        if w.levels[top].list.error != 0 {
+            w.path.truncate(if w.levels[top].slash { len - 1 } else { len })
+            return .Unread(w.levels[top].list.error)
+        }
+    }
+    .Done
+}
+
+/// Keeps `note` for the other files in the same folder. Before [[Walker.enter]].
+pub fn Walker.keep_note(mut w: Walker, note: i32) { w.levels[w.used - 1].note = note }
+
+/// Whether it is time to have more threads: one worked alone for a while, and others are idle.
+pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, std.tasks.Tasks } {
+    w.steps += 1
+    if w.steps % 16 != 0 { return false }
+    let now: u64 = std.perf.now_ns()
+    if now - began < ALONE_NS { return false }
+    // Too busy now? Look again after as long.
+    began = now
+    idle_threads() > 0
+}
+
+/// What the threads share.
+pub struct Crew {
+    size: u64
+    jobs: std.sync.Channel<Job>
+    /// Threads with nothing to do, less the jobs on their way to them.
+    hungry: std.sync.Atomic<u64>
+    ids: std.sync.Atomic<u64>
+    /// The first unfinished piece. Whoever writes it has the real output, or finds it in `desk`.
+    turn: std.sync.Atomic<u64>
+    /// Bytes in finished pieces that can't be printed yet.
+    held: std.sync.Atomic<u64>
+    desk: std.sync.Mutex<Desk>
+    /// Between groups of context lines.
+    group: std.bytes.Bytes
+    original: Option<Original>
+}
+
+priv struct Piece { out: Out, after: u64 }
+
+pub struct Desk { out: Option<Out>, done: Map<u64, Piece> }
+
+pub fn Crew.new(size: u64, group: [u8], move original: Option<Original>) -> Crew {
+    let g: std.bytes.Bytes = std.bytes.Bytes.new()
+    g.push_bytes(group)
+    Crew {
+        size, jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
+        turn: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64),
+        desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new() }), group: g, original,
+    }
+}
+
+/// Leaves the real output for [[Crew.close]].
+pub fn Crew.leave(c: Crew, mut w: Walker) { c.desk.with { mut d => d.out = .Some(std.mem.replace(mut w.out, Out.empty())) } }
+
+/// The real output, once all threads are done.
+pub fn Crew.close(move c: Crew) -> Out {
+    let Crew { jobs, desk, .. } = move c
+    std.sync.Channel.release(move jobs)
+    let d: Desk = std.sync.Mutex.into_inner(move desk)
+    match move d.out { .Some(o) => o, .None => Out.empty() }
+}
+
+/// Pieces hold at most about this much together before threads wait for their turn.
+priv const MOST_HELD: u64 = 134217728
+
+/// Between two files: takes over the output if it is this piece's turn, and shares with others.
+pub fn Crew.look(c: Crew, mut w: Walker) needs { std.os.Libc, Sys } {
+    w.steps += 1
+    if w.steps % 8 != 0 { return }
+    if !w.out.direct {
+        while true {
+            if c.turn.load(.Acquire) == w.id {
+                let real: Option<Out> = c.desk.with { mut d => std.mem.replace(mut d.out, .None) }
+                if move real is .Some(o) { c.take_over(mut w, move o) }
+                break
+            }
+            // Its turn comes in any case, because the piece before it never waits here.
+            if w.out.data.len() + c.held.load(.Relaxed) < MOST_HELD { break }
+            Sys.pause(100u32)
+        }
+    }
+    if c.hungry.load(.Relaxed) > 0 { c.share(mut w) }
+}
+
+/// Runs the original if `o` met something odd and nothing was written yet.
+priv fn Crew.retreat(c: Crew, odd: bool, written: bool) needs { std.os.Libc, Sys } {
+    if odd && !written { if c.original is .Some(p) { p.run() } }
+}
+
+/// Writes what this thread held so far to the real output `o`, and goes on with that.
+priv fn Crew.take_over(c: Crew, mut w: Walker, move o: Out) needs { std.os.Libc, Sys } {
+    c.retreat(w.out.odd, o.written)
+    o.replay(w.out, c.group)
+    w.out.forget()
+    std.mem.swap(mut w.out, mut o)
+    w.spare = o
+}
+
+/// Gives half of what is left to a thread that waits, if that is worth it.
+priv fn Crew.share(c: Crew, mut w: Walker) {
+    let i: u64 = 0
+    // Files passed over on the way are in higher folders. They come later, so they go along.
+    let along: u64 = 0
+    while i < w.used {
+        let end: u64 = w.levels[i].list.entries.len()
+        let left: u64 = end - w.levels[i].next
+        if left > 1 || (left == 1 && i + 1 < w.used) {
+            let from: u64 = w.levels[i].next + left / 2
+            let worth: bool = along + end - from >= w.manner.least
+            for k in from..end { if w.levels[i].list.entries[k].kind == DT_DIR { worth = true; break } }
+            if worth {
+                if c.claim() { c.give(mut w, i, from) }
+                return
+            }
+        }
+        along += left
+        i += 1
+    }
+}
+
+/// Reserves a waiting thread.
+priv fn Crew.claim(c: Crew) -> bool {
+    let n: u64 = c.hungry.load(.Relaxed)
+    while n > 0 {
+        let (seen, ok) = c.hungry.compare_exchange(n, n - 1, .AcqRel, .Relaxed)
+        if ok { return true }
+        n = seen
+    }
+    false
+}
+
+/// Sends the entries of level `at` from `from` on, and all that is left in the levels above it.
+priv fn Crew.give(c: Crew, mut w: Walker, at: u64, from: u64) {
+    let id: u64 = c.ids.fetch_add(1, .Relaxed)
+    let path: std.bytes.Bytes = std.bytes.Bytes.new()
+    // After entering, the path still lacks its slash.
+    let len: u64 = w.levels[at].path_len
+    path.push_bytes(w.path.view_range(0, if w.path.len() < len { w.path.len() } else { len }))
+    if path.len() < len { path.push_byte('/') }
+    let levels: Vec<Level> = []
+    for i in 0..at + 1 {
+        let first: u64 = if i == at { from } else { w.levels[i].next }
+        let list: Listing = w.levels[i].list.cut(first)
+        if list.entries.len() == 0 && list.error == 0 { continue }
+        levels.push(Level { list, next: 0, path_len: w.levels[i].path_len, slash: w.levels[i].slash, depth: w.levels[i].depth, note: w.levels[i].note })
+    }
+    let _ = c.jobs.send(move Job { id, after: w.after, path, levels })
+    w.after = id
+}
+
+/// Waits for a part of the tree. False when nobody has anything left.
+pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
+    if c.hungry.fetch_add(1, .AcqRel) + 1 == c.size { std.sync.Channel.close(c.jobs) }
+    let j: Job = c.jobs.recv() catch { std.sync.ChannelClosed { .. } => return false }
+    w.id = j.id
+    w.after = j.after
+    w.path = j.path
+    w.used = j.levels.len()
+    w.levels = j.levels
+    w.trouble = 0
+    true
+}
+
+/// Ends the piece in `w`. If it was its turn, writes the finished pieces behind it and passes the
+/// real output on. True when that was the end of everything, and then `w` has the real output.
+pub fn Crew.finish(c: Crew, mut w: Walker) -> bool needs { std.os.Libc, Sys } {
+    if !w.out.direct {
+        let size: u64 = w.out.data.len()
+        let mine: Out = std.mem.replace(mut w.out, std.mem.replace(mut w.spare, Out.empty()))
+        let real: Option<Out> = c.desk.with { mut d =>
+            if d.out is .Some(_) && c.turn.load(.Acquire) == w.id {
+                std.mem.replace(mut d.out, .None)
+            } else {
+                let _ = c.held.fetch_add(size, .Relaxed)
+                d.done.insert(w.id, Piece { out: std.mem.replace(mut mine, Out.empty()), after: w.after })
+                .None
+            }
+        }
+        let .Some(o) = move real else { return false }
+        w.out = mine
+        c.take_over(mut w, move o)
+    }
+    let at: u64 = w.after
+    while true {
+        if w.out.quit || at == END { return true }
+        if w.out.data.len() >= BLOCK { w.out.flush() }
+        let ready: Option<Piece> = c.desk.with { mut d =>
+            let p: Option<Piece> = d.done.remove(at)
+            if p is .None {
+                d.out = .Some(std.mem.replace(mut w.out, Out.empty()))
+                c.turn.store(at, .Release)
+            }
+            p
+        }
+        let .Some(p) = move ready else { break }
+        let _ = c.held.fetch_sub(p.out.data.len(), .Relaxed)
+        c.retreat(p.out.odd, w.out.written)
+        w.out.replay(p.out, c.group)
+        at = p.after
+    }
+    w.out = std.mem.replace(mut w.spare, Out.empty())
+    false
+}

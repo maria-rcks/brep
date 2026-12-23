@@ -128,7 +128,7 @@ def fixture(r,d):
     open(d+'/noperm','w').write('foo\n'); os.chmod(d+'/noperm',0); os.mkdir(d+'/d0/locked'); os.chmod(d+'/d0/locked',0)
     return fs+['noperm']
 def worker(a):
-    seed,secs,quiet=a; r=random.Random(seed); d=f'{W}/{seed}'; end=time.time()+secs; n=0; bad=[]; defer=0; log=f'{W}/log{seed}'
+    seed,secs,quiet=a; r=random.Random(seed); d=f'{W}/{seed}/t'; end=time.time()+secs; n=0; bad=[]; defer=0; log=f'{W}/log{seed}'
     while time.time()<end:
         subprocess.run(['chmod','-R','u+rwx',d],stderr=subprocess.DEVNULL); files=ffix(r,d) if TOOL=='find' else fixture(r,d)
         for _ in range(60):

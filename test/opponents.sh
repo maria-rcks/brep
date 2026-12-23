@@ -1,6 +1,7 @@
 #!/bin/bash
 # opponents.sh: fetches what climb.py compares with, in their current versions, into ~/opp/bin, and two
-# source trees into ~/trees. Needs Blood, clang, gcc, g++, make and git, and takes about two minutes.
+# source trees into ~/trees. Needs Blood, clang, gcc, g++, make, cmake, autotools, Go, git
+# and the development files of liblzma, pcre2, zlib, libcap, acl, attr and oniguruma.
 export PATH=$HOME/.blood/bin:$PATH; mkdir -p ~/opp/bin ~/opp/src ~/trees ~/opp/log; cd ~/opp/src
 tag(){ curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/$1/releases/latest | sed 's#.*/##'; }
 ( v=$(tag BurntSushi/ripgrep); curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/$v/ripgrep-$v-x86_64-unknown-linux-musl.tar.gz | tar xz && cp ripgrep-*/rg ../bin/ && echo "rg $v" || echo "rg FAILED" ) &
@@ -11,4 +12,13 @@ tag(){ curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/$1/rele
 ( git clone -q --depth 1 https://github.com/anomalyco/blood blood && cd blood && git log -1 --format='blood %h %cs' && for a in bgrep bfd; do (cd apps/$a && blood build --release -o ~/opp/bin/$a > ~/opp/log/$a 2>&1 && echo "$a $(grep -hoE 'version: "[^"]+"|VERSION: str = "[^"]+"' package.blood main.blood 2>/dev/null | head -1)" || echo "$a FAILED") & done; wait ) &
 ( cd ~/trees; v=$(curl -fsSL https://www.kernel.org/finger_banner | grep 'latest stable version' | grep -oE '[0-9.]+$'); curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v${v%%.*}.x/linux-$v.tar.xz | tar xJ && mv linux-$v linux && echo "linux $v: $(find linux -type f | wc -l) files, $(du -sm linux | cut -f1) MB" || echo "linux FAILED" ) &
 ( cd ~/trees; git clone -q --depth 1 https://github.com/nodejs/node node2 && rm -rf node2/.git && echo "node (second set): $(find node2 -type f | wc -l) files, $(du -sm node2 | cut -f1) MB" || echo "node FAILED" ) &
-wait; ls "$HOME/opp/bin"; for f in bgrep bfd ugrep; do [ -x ~/opp/bin/$f ] || { echo "== $f"; tail -5 ~/opp/log/$f; }; done
+# The rest is built from source with the newest Rust and Go.
+( command -v ~/.cargo/bin/cargo >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal > ../log/rustup 2>&1; export PATH=$HOME/.cargo/bin:$PATH
+  crate(){ local n=$1 bin=$2 to=$3; shift 3; RUSTFLAGS="-C target-cpu=native" cargo install --root ~/opp/cargo-$to "$@" > ~/opp/log/$to 2>&1 && cp ~/opp/cargo-$to/bin/$bin ~/opp/bin/$to && echo "$n $(grep -oE "Installing [a-z-]+ v[0-9.]+" ~/opp/log/$to | tail -1)" || echo "$n FAILED"; }
+  crate "uutils find" find ufind findutils & crate fdf fdf fdf fdf & crate fastripgrep frg frg --git https://github.com/qhkm/fastripgrep & wait ) &
+( v=$(tag tavianator/bfs); mkdir -p bfs && curl -fsSL https://github.com/tavianator/bfs/archive/refs/tags/$v.tar.gz | tar xz -C bfs --strip-components=1 && cd bfs && ./configure --enable-release > ../../log/bfs 2>&1 && make -j4 >> ../../log/bfs 2>&1 && cp bin/bfs ../../bin/ && echo "bfs $v" || echo "bfs FAILED" ) &
+( git clone -q --depth 1 https://github.com/ggreer/the_silver_searcher ag && cd ag && ./build.sh > ../../log/ag 2>&1 && cp ag ../../bin/ && echo "ag $(git log -1 --format=%cs)" || echo "ag FAILED" ) &
+( git clone -q --depth 1 https://github.com/davidesantangelo/krep && cd krep && make > ../../log/krep 2>&1 && cp krep ../../bin/ && echo "krep $(git log -1 --format=%cs)" || echo "krep FAILED" ) &
+( git clone -q --depth 1 https://github.com/svent/sift && cd sift && (go build -o ../../bin/sift . || { go mod init sift && go mod tidy && go build -o ../../bin/sift .; }) > ../../log/sift 2>&1 && echo "sift $(git log -1 --format=%cs)" || echo "sift FAILED" ) &
+( git clone -q --depth 1 https://github.com/p-ranav/hypergrep && cd hypergrep && cmake -B build -DCMAKE_BUILD_TYPE=Release > ../../log/hypergrep 2>&1 && make -C build -j4 >> ../../log/hypergrep 2>&1 && cp build/hgrep ../../bin/ && echo "hypergrep $(git log -1 --format=%cs)" || echo "hypergrep FAILED" ) &
+wait; ls "$HOME/opp/bin"; for f in bgrep bfd ugrep ufind fdf frg bfs ag krep sift hypergrep; do [ -x ~/opp/bin/$f ] || { echo "== $f"; tail -5 ~/opp/log/$f; }; done

@@ -1,118 +1,79 @@
-/// Walks folders on several threads and prints in the order one thread would.
+/// Applies the expression to everything under the starting points.
 namespace gnufind
 
-/// A folder inside another: where it falls in the other's output.
-@derive(Copy)
-priv struct Kid { at: u64, marks: u64, id: u64, from: u64, to: u64 }
-
-/// What reading one folder came to.
-///
-/// In an `odd` one something couldn't be looked up. Which messages that gives depends on how the
-/// original reorders the expression.
-priv struct Folder { odd: bool, held: textlib.Out, kids: Vec<Kid>, paths: std.bytes.Bytes, quit: bool, depth: u64 }
-
-priv fn Folder.new() -> Folder { Folder { odd: false, held: textlib.Out.held(), kids: [], paths: std.bytes.Bytes.new(), quit: false, depth: 0 } }
-
-/// Folders with more output than this give their memory back instead of keeping it for another.
-priv const KEEP: u64 = 262144
-
-priv struct Job { id: u64, path: std.bytes.Bytes, depth: u64 }
-
-priv struct Done { id: u64, folder: Folder }
-
-/// A folder being printed.
-priv struct Frame { folder: Folder, place: textlib.ReplayAt, next: u64 }
-
-priv struct Lead { args: Vec<std.bytes.Bytes>, out: textlib.Out, frames: Vec<Frame>, space: Space, last: bool, quit: bool, spare: Vec<Folder> }
-
-/// One thread's memory for listing folders.
-priv struct Space { raw: std.bytes.Bytes, list: textlib.Listing }
-
-priv fn Space.new() -> Space { Space { raw: std.bytes.Bytes.zeroed(32768), list: textlib.Listing.new() } }
-
+/// What all threads read.
 pub struct Run { expression: Expression, utf8: bool, root_len: u64 }
 
-/// Reads the folder at `job.path` and applies the expression to everything in it. `f` is a new
-/// folder, or one that was printed. Making and freeing them on different threads would keep the
-/// kernel busy mapping memory.
-priv fn Run.read(r: Run, job: Job, ids: std.sync.Atomic<u64>, mut space: Space, move f: Folder) -> Folder needs { std.os.Libc, textlib.Sys } {
-    f.odd = false
-    f.quit = false
-    f.depth = job.depth
-    f.held.forget()
-    f.kids.clear()
-    f.paths.clear()
-    let dir: std.os.DirFd = textlib.open_folder(job.path, false) catch {
-        std.os.Errno { code } => { f.held.message(trouble(job.path, code, r.utf8), true); return f }
-    }
-    space.list.fill(dir, mut space.raw)
-    let v: Visit = Visit {
-        path: job.path.clone(), name_from: 0, kind: 0u8, depth: job.depth + 1, root_len: r.root_len, stat: .None,
-        stat_failed: false, pruned: false, quit: false,
-    }
-    if v.path.len() > 0 && v.path.byte(v.path.len() - 1) != '/' { v.path.push_byte('/') }
-    v.name_from = v.path.len()
-    let descend: bool = v.depth < r.expression.max_depth
-    let wanted: bool = v.depth >= r.expression.min_depth
-    // Without search permission here the original can't tell what a folder holds and says so.
-    let checked: bool = false
-    let closed: i32 = 0
-    for i in 0..space.list.entries.len() {
-        let e: textlib.Entry = space.list.entries[i]
-        v.path.truncate(v.name_from)
-        v.path.push_bytes(space.list.names.view_range(e.from, e.to))
-        v.kind = e.kind
-        v.stat = .None
-        v.stat_failed = false
-        v.pruned = false
-        if e.kind == textlib.DT_UNKNOWN || (e.kind == textlib.DT_DIR && !checked) {
-            let st: Option<std.sys.CStat> = try { .Some(dir.fstatat_bytes(space.list.names.view_range(e.from, e.to), no_follow())?) } catch {
-                std.os.Errno { code } => { closed = code; .None }
-            }
-            checked = true
-            if st is .Some(s) {
-                v.stat = .Some(s)
-                v.kind = kind_of_mode(std.sys.stat_mode(s))
-                closed = 0
-            }
-        }
-        let shut: bool = e.kind == textlib.DT_DIR && closed != 0
-        if shut {
-            f.odd = true
-            f.held.message(trouble(v.path, closed, r.utf8), true)
-            v.stat_failed = true
-            // The original no longer knows what this is.
-            v.kind = textlib.DT_UNKNOWN
-        }
-        if wanted {
-            let _ = r.expression.holds(r.expression.root, mut v, dir, r.utf8, mut f.held)
-            if v.stat_failed { f.odd = true }
-            if v.quit { f.quit = true; break }
-        }
-        if v.kind == textlib.DT_DIR && descend && !v.pruned {
-            let from: u64 = f.paths.len()
-            f.paths.push_bytes(v.path)
-            f.kids.push(Kid { at: f.held.data.len(), marks: f.held.mark_count(), id: ids.fetch_add(1, .Relaxed), from, to: f.paths.len() })
-        }
-    }
-    if space.list.error != 0 { f.held.message(trouble(job.path, space.list.error, r.utf8), true) }
-    std.os.DirFd.close_quiet(move dir)
-    f
+/// What `note` says about a folder: whether its files can be looked up at all, or why not.
+priv const SEARCHABLE: i32 = -1
+
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, least: 1024 }
+
+priv fn Visit.new(root_len: u64) -> Visit {
+    Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, pruned: false, quit: false }
 }
 
-/// Walks one starting point. Returns whether `-quit` ended everything.
-pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> (Expression, bool) needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
-    let r: Run = Run { expression: e, utf8, root_len: root.len }
-    let here: std.os.DirFd = std.os.DirFd.from_raw(-100)
-    let v: Visit = Visit {
-        path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len: root.len, stat: .None, stat_failed: false, pruned: false, quit: false,
+/// Deals with the next file of the walk in `w`. False when there is none, or `-quit` ended it.
+priv fn Run.step(r: Run, mut v: Visit, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
+    match w.next() {
+        .File(kind) => {
+            std.mem.swap(mut v.path, mut w.path)
+            let inside: bool = r.look(mut v, mut w, kind)
+            std.mem.swap(mut v.path, mut w.path)
+            if v.quit { w.out.quit = true; return false }
+            if inside { w.enter(w.depth + 1, false) }
+        }
+        .Unread(code) => w.out.message(trouble(w.path, code, r.utf8), true),
+        .Done => return false,
     }
+    true
+}
+
+/// Applies the expression to the file whose path is in `v`.
+/// Returns whether to go into it.
+priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool needs { std.os.Libc, textlib.Sys } {
+    v.name_from = w.name_from
+    v.kind = kind
+    v.depth = w.depth
+    v.stat = .None
+    v.stat_failed = false
+    v.pruned = false
+    // Without search permission in a folder the original can't tell what it holds and says so.
+    if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && w.note == 0) {
+        let st: Option<std.sys.CStat> = try { .Some(textlib.stat_path(v.path)?) } catch {
+            std.os.Errno { code } => { w.note = code; .None }
+        }
+        if st is .Some(s) {
+            v.stat = .Some(s)
+            v.kind = kind_of_mode(std.sys.stat_mode(s))
+            w.note = SEARCHABLE
+        }
+        w.keep_note(w.note)
+    }
+    if kind == textlib.DT_DIR && w.note > 0 {
+        w.out.odd = true
+        w.out.message(trouble(v.path, w.note, r.utf8), true)
+        v.stat_failed = true
+        // The original no longer knows what this is.
+        v.kind = textlib.DT_UNKNOWN
+    }
+    if v.depth >= r.expression.min_depth {
+        let _ = r.expression.holds(r.expression.root, mut v, r.utf8, mut w.out)
+        if v.stat_failed { w.out.odd = true }
+        if v.quit { return false }
+    }
+    v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && !v.pruned
+}
+
+/// Walks one starting point, and ends the process after the last.
+pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> Expression needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+    let r: Run = Run { expression: e, utf8, root_len: root.len }
+    let v: Visit = Visit.new(root.len)
     v.path.push_bytes(root)
-    let st: std.sys.CStat = here.fstatat_bytes(root, no_follow()) catch {
+    let st: std.sys.CStat = textlib.stat_path(root) catch {
         std.os.Errno { code } => {
-            let _ = here.into_raw()
             o.message(trouble(root, code, utf8), true)
-            return (move r.expression, false)
+            return move r.expression
         }
     }
     v.stat = .Some(st)
@@ -120,185 +81,49 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     let end: u64 = root.len
     while end > 1 && root[end - 1] == '/' { end -= 1 }
     v.name_from = match std.bytes.rfind_byte(root[..end], '/') { .Some(i) => if end == 1 { 0 } else { i + 1 }, .None => 0 }
-    if r.expression.min_depth == 0 { let _ = r.expression.holds(r.expression.root, mut v, here, utf8, mut o) }
-    let _ = here.into_raw()
-    if v.quit { return (move r.expression, true) }
-    if v.kind != textlib.DT_DIR || v.pruned || r.expression.max_depth == 0 { return (move r.expression, false) }
+    if r.expression.min_depth == 0 { let _ = r.expression.holds(r.expression.root, mut v, utf8, mut o) }
+    if v.quit { finish(mut o) }
+    if v.kind != textlib.DT_DIR || v.pruned || r.expression.max_depth == 0 { return move r.expression }
 
-    let ids: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
-    let lead: Lead = Lead { args: args.clone(), out: std.mem.replace(mut o, textlib.Out.held()), frames: [], space: Space.new(), last, quit: false, spare: [] }
-    let first: Folder = r.read(Job { id: 0, path: v.path.clone(), depth: 0 }, ids, mut lead.space, Folder.new())
-    lead.push(move first)
+    let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
+    w.path.push_bytes(root)
+    w.enter(1, false)
+    v = Visit.new(root.len)
     let began: u64 = std.perf.now_ns()
-    let more: bool = true
-    let steps: u64 = 0
-    let threads: u64 = 0
-    while more {
-        more = lead.step(r, ids)
-        steps += 1
-        if more && steps % 8 == 0 && std.perf.now_ns() - began > textlib.ALONE_NS && lead.waiting() > 1 {
-            threads = textlib.idle_threads()
-            if threads > 0 { break }
-            // Too busy now. Look again after as long.
-            began = std.perf.now_ns()
-        }
+    let done: bool = true
+    while r.step(mut v, mut w) { if w.wants_help(mut began) { done = false; break } }
+    if w.out.odd && !w.out.written { let _ = textlib.become_original(c"find", c"/usr/bin/find", args) }
+    if done {
+        o = std.mem.replace(mut w.out, textlib.Out.empty())
+        if o.quit { finish(mut o) }
+        return move r.expression
     }
-    if more {
-        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let results: std.sync.Channel<Vec<Done>> = std.sync.Channel.unbounded<Vec<Done>>()
-        let spare: std.sync.Channel<Vec<Folder>> = std.sync.Channel.unbounded<Vec<Folder>>()
-        let idle: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-        lead.hand_out(jobs)
-        let shared: std.sync.Mutex<Lead> = std.sync.Mutex.new(move lead)
-        let _done: Vec<bool> = std.tasks.run_workers<bool>(threads + 1, |i: u64| -> bool {
-            if i == 0 { print_all(shared, jobs, results, spare) } else { read_all(r, ids, jobs, results, spare, idle) }
-            true
-        })
-        std.sync.Channel.release(move jobs)
-        std.sync.Channel.release(move results)
-        std.sync.Channel.release(move spare)
-        lead = std.sync.Mutex.into_inner(move shared)
+    let threads: u64 = textlib.idle_threads() + 1
+    let crew: textlib.Crew = textlib.Crew.new(threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
+    let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
+    let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { r.work(i, mine, crew, last); true })
+    let _ = std.sync.Mutex.into_inner(move mine)
+    o = textlib.Crew.close(move crew)
+    move r.expression
+}
+
+/// Thread `i`. The first one goes on with the walk in `mine`.
+priv fn Run.work(r: Run, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys } {
+    let first: Option<textlib.Walker> = if i == 0 { mine.with { mut m => std.mem.replace(mut m, .None) } } else { .None }
+    let start: bool = first is .Some(_)
+    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(MANNER, textlib.Out.held()) }
+    if !start {
+        textlib.own_files()
+        if !crew.next(mut w) { return }
     }
-    let quit: bool = lead.quit
-    o = lead.out
-    (move r.expression, quit)
-}
-
-/// Prints up to the next folder and reads it. False when all is printed.
-priv fn Lead.step(mut l: Lead, r: Run, ids: std.sync.Atomic<u64>) -> bool needs { std.os.Libc, textlib.Sys } {
-    let .Some(job) = l.advance() else { return false }
-    let f: Folder = r.read(job, ids, mut l.space, l.spare.pop() ?? Folder.new())
-    l.push(move f)
-    true
-}
-
-/// Prints everything up to the next folder that hasn't been read, and names it.
-priv fn Lead.advance(mut l: Lead) -> Option<Job> needs { std.os.Libc, textlib.Sys } {
-    while l.frames.len() > 0 {
-        let top: u64 = l.frames.len() - 1
-        let n: u64 = l.frames[top].next
-        if n < l.frames[top].folder.kids.len() {
-            let k: Kid = l.frames[top].folder.kids[n]
-            l.frames[top].next = n + 1
-            l.print(top, k.at, k.marks)
-            return .Some(Job { id: k.id, path: copy_of(l.frames[top].folder.paths.view_range(k.from, k.to)), depth: l.frames[top].folder.depth + 1 })
-        }
-        l.print(top, l.frames[top].folder.held.data.len(), l.frames[top].folder.held.mark_count())
-        if l.frames[top].folder.quit {
-            l.quit = true
-            l.frames.clear()
-            return .None
-        }
-        let printed: Frame = l.frames.pop() catch { std.NotFound { .. } => return .None }
-        if printed.folder.held.data.len() < KEEP { l.spare.push(printed.folder) }
-    }
-    .None
-}
-
-priv fn Lead.print(mut l: Lead, top: u64, at: u64, marks: u64) needs { std.os.Libc, textlib.Sys } {
-    let place: textlib.ReplayAt = std.mem.replace(mut l.frames[top].place, textlib.ReplayAt {})
-    l.out.replay_part(l.frames[top].folder.held, mut place, at, marks)
-    l.frames[top].place = place
-}
-
-/// Adds a folder to print. An odd one is left to the original while that is still possible.
-priv fn Lead.push(mut l: Lead, move f: Folder) needs { std.os.Libc, textlib.Sys } {
-    if f.odd && !l.out.written { let _ = textlib.become_original(c"find", c"/usr/bin/find", l.args) }
-    l.frames.push(Frame { folder: f, place: textlib.ReplayAt {}, next: 0 })
-}
-
-priv fn copy_of(d: [u8]) -> std.bytes.Bytes {
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(d.len + 1)
-    b.push_bytes(d)
-    b
-}
-
-/// Folders found but not read yet.
-priv fn Lead.waiting(l: Lead) -> u64 {
-    let n: u64 = 0
-    for i in 0..l.frames.len() { n += l.frames[i].folder.kids.len() - l.frames[i].next }
-    n
-}
-
-/// Gives the folders still to read to the other threads, nearest first.
-priv fn Lead.hand_out(l: Lead, jobs: std.sync.Channel<Job>) {
-    let i: u64 = l.frames.len()
-    while i > 0 {
-        i -= 1
-        for k in l.frames[i].next..l.frames[i].folder.kids.len() {
-            let kid: Kid = l.frames[i].folder.kids[k]
-            let _ = jobs.send(move Job { id: kid.id, path: copy_of(l.frames[i].folder.paths.view_range(kid.from, kid.to)), depth: l.frames[i].folder.depth + 1 })
-        }
-    }
-}
-
-priv fn print_all(shared: std.sync.Mutex<Lead>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>, spare: std.sync.Channel<Vec<Folder>>) needs { std.os.Libc, textlib.Sys } {
-    shared.with { mut l => l.collect(jobs, results, spare) }
-}
-
-priv fn Lead.collect(mut l: Lead, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>, spare: std.sync.Channel<Vec<Folder>>) needs { std.os.Libc, textlib.Sys } {
-    let ready: Map<u64, Folder> = Map.new()
-    while l.advance() is .Some(job) {
-        let got: Option<Folder> = ready.remove(job.id)
-        while got is .None {
-            let some: Vec<Done> = results.recv() catch { std.sync.ChannelClosed { .. } => return }
-            for d in move some { ready.insert(d.id, d.folder) }
-            got = ready.remove(job.id)
-        }
-        if move got is .Some(f) { l.push(move f) }
-        if l.spare.len() >= BATCH { let _ = spare.send(std.mem.take(mut l.spare)) }
-    }
-    if l.last || l.quit { finish(mut l.out) }
-    std.sync.Channel.close(jobs)
-}
-
-/// Folders passed on together, read or printed.
-priv const BATCH: u64 = 32
-
-/// Reads folders until there are no more. Threads share as little as they can: each goes on with the
-/// folders it finds itself, in the order they are printed, and gives some away only while others
-/// wait. It has its own table of open files, and fills folders again that were printed.
-priv fn read_all(
-    r: Run, ids: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Vec<Done>>,
-    spare: std.sync.Channel<Vec<Folder>>, idle: std.sync.Atomic<u64>,
-) needs { std.os.Libc, textlib.Sys } {
-    textlib.own_files()
-    let space: Space = Space.new()
-    // The next one is last. Those before `first` were given away.
-    let mine: Vec<Option<Job>> = []
-    let first: u64 = 0
-    let done: Vec<Done> = []
-    let empty: Vec<Folder> = []
+    let v: Visit = Visit.new(r.root_len)
     while true {
-        let next: Option<Job> = .None
-        if mine.len() > first { next = mine.pop() ?? .None }
-        if next is .None {
-            mine.clear()
-            first = 0
-            if done.len() > 0 { let _ = results.send(std.mem.take(mut done)) }
-            let _ = idle.fetch_add(1, .Relaxed)
-            next = .Some(jobs.recv() catch { std.sync.ChannelClosed { .. } => return })
-            let _ = idle.fetch_sub(1, .Relaxed)
+        while r.step(mut v, mut w) { crew.look(mut w) }
+        if crew.finish(mut w) {
+            if last || w.out.quit { finish(mut w.out) }
+            crew.leave(mut w)
         }
-        let .Some(job) = move next else { return }
-        let id: u64 = job.id
-        if empty.len() == 0 { if spare.try_recv() is .Ok(old) { empty = old } }
-        let f: Folder = r.read(job, ids, mut space, empty.pop() ?? Folder.new())
-        let k: u64 = f.kids.len()
-        while k > 0 {
-            k -= 1
-            let kid: Kid = f.kids[k]
-            mine.push(.Some(Job { id: kid.id, path: copy_of(f.paths.view_range(kid.from, kid.to)), depth: f.depth + 1 }))
-        }
-        done.push(Done { id, folder: f })
-        // The ones found first are highest up, and most likely to hold many more.
-        let waiting: u64 = idle.load(.Relaxed)
-        while waiting > 0 && mine.len() > first + 1 {
-            if std.mem.replace(mut mine[first], .None) is .Some(away) { let _ = jobs.send(move away) }
-            first += 1
-            waiting -= 1
-        }
-        if done.len() >= BATCH { let _ = results.send(std.mem.take(mut done)) }
+        if !crew.next(mut w) { return }
     }
 }
 
