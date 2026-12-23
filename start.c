@@ -54,53 +54,34 @@ static int kind_of(const char *path) {
   return n > 0 && has_mark(h, n) ? OURS : UNKNOWN;
 }
 
-static long number(const char **s) {
-  long n = 0;
-  while (**s == ' ') (*s)++;
-  while (**s >= '0' && **s <= '9') n = n * 10 + *(*s)++ - '0';
-  return n;
-}
-static char *put_number(char *to, long n) {
-  char d[20];
-  int k = 0;
-  do d[k++] = '0' + n % 10; while (n /= 10);
-  while (k) *to++ = d[--k];
-  return to;
+/* Counts this call among those that led here without a pause. 0 when there were too many.
+
+   A script, a file that can't be read or a packed copy of this very program may lead back here, which
+   can't be seen from outside, and then without end. What `exec`, `fork`, `env -i` and `sudo` all keep is
+   the timer slack, by which the kernel may be late with a timer: usually 50,000 ns. At most 4,095 more
+   hold the count and the second of the last call. Calls inside each other don't come near the limit, a
+   circle gets there in about a second. */
+static int may_go_on(void) {
+  long now[2] = {0, 0}, slack = call3(157, (void *)30, 0, 0), times = 0;
+  if (slack <= 0) return 1;
+  call3(228, (void *)1, now, 0);
+  long mark = slack % 10000;
+  if (mark >= 16 && mark < 4096) {
+    slack -= mark;
+    if (((now[0] - mark) & 15) <= 1) times = mark >> 4;
+  } else if (mark) return 1; /* somebody else's number */
+  if (times >= 200) return 0;
+  call3(157, (void *)29, (void *)(slack + (times + 1) * 16 + (now[0] & 15)), 0);
+  return 1;
 }
 
-/* Becomes the original, or returns when there is none. What may lead back here gets a note in its
-   environment: which tool asked, in which process, and how many times in a row. `exec` keeps the
-   process, so its own number there means a circle. So does the ninth time in a row, for a script that
-   starts us as a child. */
+/* Becomes the original, or returns when there is none. */
 static void hand_over(char **argv, char **envp) {
   static const char *const places[] = {"/usr/bin/" TOOL, "/bin/" TOOL};
-  static const char key[] = "BLOOD_TOOLS_ASKED=" TOOL " ";
-  const long asked = sizeof "BLOOD_TOOLS_ASKED=" - 1, mine = sizeof key - 1;
-  long all = 0, n = 0, times = 0, me = call3(39, 0, 0, 0);
-  int circle = 0;
-  while (envp[all]) all++;
-  char note[100], *vars[all + 2];
-  for (long i = 0; i < all; i++) {
-    long k = 0;
-    while (k < mine && envp[i][k] == key[k]) k++;
-    if (k < asked) { vars[n++] = envp[i]; continue; }
-    if (k < mine) continue; /* another tool's */
-    const char *s = envp[i] + mine;
-    long pid = number(&s);
-    times = number(&s);
-    circle = pid == me || times >= 8;
-  }
-  char *end = note;
-  for (long k = 0; k < mine; k++) *end++ = key[k];
-  end = put_number(end, me);
-  *end++ = ' ';
-  *put_number(end, times + 1) = 0;
+  if (!may_go_on()) return;
   for (int i = 0; i < 2; i++) {
     int kind = kind_of(places[i]);
-    if (kind == OURS || kind == ABSENT || (kind == UNKNOWN && circle)) continue;
-    vars[n] = kind == UNKNOWN ? note : 0;
-    vars[n + 1] = 0;
-    call3(59, places[i], argv, vars);
+    if (kind == ORIGINAL || kind == UNKNOWN) call3(59, places[i], argv, envp);
   }
 }
 void core_hand_over(char **argv) { hand_over(argv, environ); }

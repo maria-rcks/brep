@@ -7,7 +7,7 @@ d=$(mktemp -d); mkdir "$d/up" "$d/work" "$d/other"; mount -t tmpfs none "$d/up";
 mount -t overlay overlay -o "lowerdir=/usr/bin,upperdir=$d/up/u,workdir=$d/up/w" /usr/bin || exit 1
 cd /; bad=0; chmod 755 "$d" "$d/other"; nobody="setpriv --reuid 65534 --regid 65534 --clear-groups"
 say() { if [ "$1" = 1 ]; then echo "ok   $2"; else echo "BAD  $2: exit $code: ${out:0:200}"; bad=1; fi; }
-run() { out=$(BLOOD_TOOLS_OFF=1 timeout 5 "$@" 2>&1 < /dev/null); code=$?; }
+run() { out=$(BLOOD_TOOLS_OFF=1 timeout 9 "$@" 2>&1 < /dev/null); code=$?; }
 none() { local w=$1; shift; run "$@"; say "$([ $code = 127 ] && [ "$(echo "$out" | wc -l)" = 1 ] && [[ $out == *"no original at /usr/bin/"* ]] && echo 1)" "$w"; }
 found() { local w=$1; shift; run "$@"; say "$([ $code = 0 ] && [ "$out" = "$right" ] && echo 1)" "$w"; }
 put() { rm -f "/usr/bin/$t"; cat > "/usr/bin/$t"; chmod "${1:-755}" "/usr/bin/$t"; }
@@ -20,8 +20,15 @@ for t in grep find; do
   put <<< $'#!/bin/bash\n# in place of a blood-tool, not brep\nexec '"$d/real-$t"' "$@"'; found "$t, behind a script" "$ours" $arg
   put <<< $'#!/bin/bash\n'"$d/real-$t"' "$@"; exit $?'; found "$t, behind a script that waits for it" "$ours" $arg
   put <<< $'#!/bin/bash\n[ -n "$INNER" ] && exec '"$d/real-$t"$' "$@"\nINNER=1 '"$ours"' "$@"'; found "$t, a script that comes back once" "$ours" $arg
-  put < /usr/bin/printenv; run "$ours" BLOOD_TOOLS_ASKED; say "$([ $code = 1 ] && [ -z "$out" ] && echo 1)" "$t, no note for a plain original"
-  run env BLOOD_TOOLS_ASKED="$t 1 3" "$ours" BLOOD_TOOLS_ASKED; say "$([ $code = 1 ] && [ -z "$out" ] && echo 1)" "$t, an old note is taken out"
+  if [ $t = find ]; then # Calls inside each other are no circle, however deep.
+    put <<< $'#!/bin/bash\nexec '"$d/real-$t"' "$@"'; right_was=$right; right=$("$d/real-$t" /etc -maxdepth 0 -exec echo {} \;)
+    # Each call is part of the words of the one around it. Its `;` is written as E and a number until its turn.
+    words=("$ours" /etc -maxdepth 0)
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12; do words=("$ours" /etc -maxdepth 0 -exec sh -c 'for a do shift; [ "$a" = E'$((k - 1))' ] && a=";"; set -- "$@" "$a"; done; exec "$@"' _ "${words[@]}" E$k); done
+    words[-1]=";"
+    found "find, twelve inside each other behind a script" "${words[@]}"; right=$right_was
+  fi
+  put < /usr/bin/env; run env -i BLOOD_TOOLS_OFF=yes "$ours"; say "$([ $code = 0 ] && [ "$out" = BLOOD_TOOLS_OFF=yes ] && echo 1)" "$t, the original gets no other environment"
   # None is there.
   rm /usr/bin/$t; none "$t, no original" "$ours" $arg
   put < "$new/$t"; none "$t in its place" /usr/bin/$t $arg; (cd /usr/bin; none "$t by a relative path" ./$t $arg; exit $bad) || bad=1
@@ -36,6 +43,8 @@ for t in grep find; do
   put <<< "#!$d/other/$t"; none "$t, a script that it runs" "$ours" $arg
   put <<< $'#!/bin/bash\nexec '"$ours"' "$@"'; none "$t, a script that leads back" "$ours" $arg
   put <<< $'#!/bin/bash\n'"$ours"' "$@"; exit $?'; none "$t, a script that leads back as a child" "$ours" $arg
+  put <<< $'#!/bin/bash\nexec env -i BLOOD_TOOLS_OFF=1 '"$ours"' "$@"'; none "$t, a script that leads back with an empty environment" "$ours" $arg
+  put <<< $'#!/bin/bash\nexec setsid -w '"$ours"' "$@" one more'; none "$t, a script that leads back with more words" "$ours" $arg
   if command -v qemu-x86_64 > /dev/null; then
     old() { run qemu-x86_64 -cpu Nehalem "$ours" $arg; }
     put < "$new/$t"; old; say "$([ $code = 127 ] && [[ $out == *"lacks AVX2"* ]] && echo 1)" "$t, no original, on an old processor"

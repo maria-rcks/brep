@@ -1,0 +1,191 @@
+/// What find does to files: `-exec` and its like, and `-delete`.
+namespace gnufind
+
+/// The most bytes of words that one call for many files gets, each with its zero.
+priv const FULL: u64 = 131072
+
+/// `EISDIR`
+priv const IS_FOLDER: i32 = 21
+
+/// Files that wait for `{} +`, in the open folder `folder` for `-execdir`. A starting point's folder is
+/// open for this alone, so it is `owned`.
+pub struct Batch { files: Vec<std.bytes.Bytes>, size: u64, folder: i32, owned: bool }
+
+/// Files that wait for each of [[Expression.commands]], and what was typed ahead for `-ok`.
+pub struct Pending { batches: Vec<Batch>, typed: std.bytes.Bytes, at: u64, ended: bool }
+
+pub fn Pending.new() -> Pending { Pending { batches: [], typed: std.bytes.Bytes.new(), at: 0, ended: false } }
+
+/// The next line of input.
+priv fn Pending.line(mut p: Pending) -> std.bytes.Bytes needs { std.os.Libc } {
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        if p.at == p.typed.len() {
+            if p.ended { return line }
+            p.typed.clear()
+            p.typed.resize(4096, 0)
+            p.at = 0
+            let got: i64 = std.os.Libc.read(0, mut p.typed.slice_mut(0, 4096)) catch { std.os.Errno { .. } => 0 }
+            p.typed.truncate(if got > 0 { got.to_u64() } else { 0 })
+            if got <= 0 { p.ended = true; return line }
+        }
+        let b: u8 = p.typed.byte(p.at)
+        p.at += 1
+        if b == '\n' { return line }
+        line.push_byte(b)
+    }
+    line
+}
+
+/// Runs a program and waits for it. Whether it ended with 0. `many` when find's own status shows
+/// that it didn't.
+priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    o.flush()
+    let fate: textlib.Fate = textlib.Fate { status: 0, why: 0 }
+    provide { std.mem.Arena } {
+        try {
+            let argv: Vec<u64> = Vec.with_capacity(words.len() + 1)
+            for w in words { argv.push(std.ffi.CStr.from_bytes(w)?.as_ptr()) }
+            argv.push(0)
+            textlib.Sys.run(argv, folder, if c.asks { 1 } else { 0 }, mut fate)
+        } catch { std.Malformed { .. } => { fate.why = 22 } }
+    }
+    if fate.why == 0 && fate.status == 0 { return true }
+    let signal: i32 = fate.status & 127
+    if fate.why < 0 { o.message(said("Failed to change directory", 0 - fate.why), c.many) }
+    else if fate.why != 0 { o.message(trouble(words[0], fate.why, utf8), c.many) } else if signal != 0 {
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str("find: ")
+        textlib.push_quoted(mut t, words[0], utf8)
+        t.push_str(" terminated by signal ")
+        t.push_u64(signal.to_u64())
+        t.push_byte('\n')
+        o.message(t, c.many)
+    } else if c.many { o.failed = true }
+    false
+}
+
+/// `find: TEXT: what went wrong`
+priv fn said(text: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    t.push_bytes(text)
+    t.push_str(": ")
+    textlib.push_error_text(mut t, code)
+    t.push_byte('\n')
+    t
+}
+
+/// Runs what waits for command `i`.
+priv fn Expression.complete(e: Expression, i: u64, mut p: Pending, utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    if p.batches[i].files.len() == 0 { return }
+    let words: Vec<std.bytes.Bytes> = e.commands[i].words.clone()
+    for f in move std.mem.take(mut p.batches[i].files) { words.push(f) }
+    let _ = start(words, p.batches[i].folder, e.commands[i], utf8, mut o)
+    p.batches[i].size = 0
+    if p.batches[i].owned { std.os.close_quiet(std.os.from_raw(p.batches[i].folder)); p.batches[i].owned = false }
+}
+
+/// Runs everything that waits, or only what belongs to one folder.
+pub fn Expression.complete_all(e: Expression, mut p: Pending, only_folders: bool, utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    for i in 0..p.batches.len() { if e.commands[i].in_folder || !only_folders { e.complete(i, mut p, utf8, mut o) } }
+}
+
+/// `-exec` command `i` for the file in `v`.
+pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    if e.commands[i].asks && !e.is_wanted(i, mut v, mut o) { return false }
+    let name: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Where find began, held open: a program doesn't run when it can't be entered any more.
+    let folder: i32 = e.home
+    let opened: Option<i32> = .None
+    if e.commands[i].in_folder {
+        if v.path.byte(v.name_from) != '/' { name.push_str("./") }
+        name.push_bytes(v.path.view_range(v.name_from, v.path.len()))
+        if v.folder is .Some(fd) { folder = fd } else {
+            let place: std.bytes.Bytes = std.bytes.Bytes.new()
+            if v.name_from > 0 { place.push_bytes(v.path.view_range(0, v.name_from)) } else { place.push_byte('.') }
+            folder = textlib.open_path(place, 0x90000) catch {
+                std.os.Errno { code } => {
+                    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                    t.push_str("Failed to save working directory in order to run a command on ")
+                    textlib.push_quoted(mut t, v.path, utf8)
+                    o.message(said(t, code), true)
+                    v.quit = true
+                    return false
+                }
+            }
+            opened = .Some(folder)
+        }
+    } else { name.push_bytes(v.path) }
+    let done: bool = true
+    if e.commands[i].many {
+        while v.pending.batches.len() < e.commands.len() { v.pending.batches.push(Batch { files: [], size: 0, folder: -1, owned: false }) }
+        let fixed: u64 = 0
+        for w in e.commands[i].words { fixed += w.len() + 1 }
+        if fixed + v.pending.batches[i].size + name.len() + 1 > FULL || v.pending.batches[i].owned { e.complete(i, mut v.pending, utf8, mut o) }
+        v.pending.batches[i].size += name.len() + 1
+        v.pending.batches[i].folder = folder
+        v.pending.batches[i].files.push(name)
+        v.pending.batches[i].owned = opened is .Some(_)
+        opened = .None
+    } else {
+        let words: Vec<std.bytes.Bytes> = []
+        for w in e.commands[i].words { words.push(filled(w, name)) }
+        done = start(words, folder, e.commands[i], utf8, mut o)
+    }
+    if opened is .Some(fd) { std.os.close_quiet(std.os.from_raw(fd)) }
+    done
+}
+
+/// `word` with `name` for each `{}`.
+priv fn filled(word: [u8], name: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < word.len {
+        let next: u64 = std.bytes.find(word, at, word.len, b"{}")
+        if next >= word.len { break }
+        out.push_bytes(word[at..next])
+        out.push_bytes(name)
+        at = next + 2
+    }
+    if at < word.len { out.push_bytes(word[at..]) }
+    out
+}
+
+/// Asks for `-ok`.
+priv fn Expression.is_wanted(e: Expression, i: u64, mut v: Visit, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("< ")
+    t.push_bytes(e.commands[i].words[0])
+    t.push_str(" ... ")
+    t.push_bytes(v.path)
+    t.push_str(" > ? ")
+    o.message(t, false)
+    let line: std.bytes.Bytes = v.pending.line()
+    line.len() > 0 && (line.byte(0) == 'y' || line.byte(0) == 'Y')
+}
+
+/// `-delete`, always through the open folder that the file is in: its path could lead elsewhere by now.
+pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    if std.bytes.eq(v.path, b".") { return true }
+    let code: i32 = 22
+    let folder: i32 = v.folder ?? -100
+    let from: u64 = if v.folder is .Some(_) { v.name_from } else { 0 }
+    provide { std.mem.Arena } {
+        try {
+            let name: std.ffi.CStr = std.ffi.CStr.from_bytes(v.path.view_range(from, v.path.len()))?
+            code = textlib.Sys.delete(folder, name, if v.kind == textlib.DT_DIR { 1 } else { 0 })
+            // A folder took the file's place. It goes only if it is empty.
+            if code == IS_FOLDER && v.kind != textlib.DT_DIR { code = textlib.Sys.delete(folder, name, 1) }
+        } catch { std.Malformed { .. } => {} }
+    }
+    if code == 0 { return true }
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: cannot delete ")
+    textlib.push_quoted(mut t, v.path, utf8)
+    t.push_str(": ")
+    textlib.push_error_text(mut t, code)
+    t.push_byte('\n')
+    o.message(t, true)
+    false
+}

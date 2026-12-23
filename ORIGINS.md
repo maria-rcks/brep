@@ -24,7 +24,7 @@ This list was made from the work's own records: the messages and commands of bot
 
 **Blood 0.0.19 and 0.0.20** (MIT, by Anomaly), by both: the packages `bgrep` and `regex`, which grep uses as they are, and parts of the standard library. The second author also read bgrep's `search/literal.blood`, to find out why it was faster.
 
-**Another tool in Blood by the same authors** (MIT, not published yet), by the second author: the C file that starts it. The way to the original in `start.c`, which must never go in a circle, follows it.
+**bproc** (MIT, by the same authors, not public yet), by the second author: `build/start.c`. The way to the original in `start.c`, which must never go in a circle, follows it.
 
 ## Unclear
 

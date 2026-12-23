@@ -6,7 +6,7 @@ namespace gnufind
 pub struct Defer {}
 
 @derive(Copy, Eq)
-pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Type, Size, Newer, Age, Print, Print0, Printf, Prune, Quit }
+pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Type, Size, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
 
 @derive(Copy, Eq)
 pub enum Compare { Less, Equal, More }
@@ -26,13 +26,24 @@ pub struct Term {
 @derive(Copy, Eq)
 pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth }
 
+/// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
+pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
+
 pub struct Piece { field: Field, text: std.bytes.Bytes }
 
 pub struct Expression {
     terms: Vec<Term>
     texts: Vec<textlib.Glob>
     formats: Vec<Vec<Piece>>
+    commands: Vec<Command>
+    pending: Pending
+    /// The folder that find began in, open, or -1.
+    home: i32 = -1
     root: u64
+    /// What a folder holds comes before the folder.
+    depth_first: bool = false
+    /// `-depth` was given, not only implied by `-delete`.
+    asked_depth: bool = false
     min_depth: u64 = 0
     max_depth: u64 = std.u64.MAX
     /// Some action prints by itself, so matches aren't printed as well.
@@ -53,7 +64,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { terms: [], texts: [], formats: [], root: 0, warnings: std.bytes.Bytes.new(), typed, now }
+    let e: Expression = Expression { terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
     let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
     if from == args.len() {
         e.root = e.add(Term { what: .True })
@@ -62,6 +73,9 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
         if r.at < args.len() { fail Defer {} }
     }
     if !e.keeps_order(e.root) { fail Defer {} }
+    e.names_first()
+    // With `-delete` alone the original refuses `-prune`, which does nothing when folders come last.
+    if e.depth_first && !e.asked_depth { for t in e.terms { if t.what is .Prune { fail Defer {} } } }
     if !e.prints {
         let print: u64 = e.add(Term { what: .Print })
         e.root = e.add(Term { what: .And, a: e.root, b: print })
@@ -87,8 +101,18 @@ priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
     match t.what {
         .And | .Or => if wholly { e.acts(t.a, true) && e.acts(t.b, true) } else { e.acts(t.a, false) || e.acts(t.b, false) },
         .Not => e.acts(t.a, wholly),
-        .Print | .Print0 | .Printf | .Prune | .Quit => true,
+        .Print | .Print0 | .Printf | .Prune | .Quit | .Exec | .Delete => true,
         _ => false,
+    }
+}
+
+/// Swaps the sides of each `-a` that ends in a test of the name, which needs no look at the file. The
+/// original does that too, so it never says that a file is gone when its name doesn't fit anyway.
+priv fn Expression.names_first(mut e: Expression) {
+    for i in 0..e.terms.len() {
+        let t: Term = e.terms[i]
+        if !(t.what is .And) || e.acts(t.a, false) { continue }
+        if e.terms[t.b].what is .Name | .FoldName | .Path | .FoldPath { e.terms[i] = Term { what: .And, a: t.b, b: t.a } }
     }
 }
 
@@ -143,7 +167,7 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
     r.depth += 1
     if r.depth > 5000 { fail Defer {} }
     let w: Vec<u8> = r.next()?
-    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth")
+    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth") || std.bytes.eq(w, b"-depth")
     if global { if r.first is .Some(first) { e.warn_late(std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }, first) } } else {
         r.at -= 1
         r.begin()?
@@ -182,6 +206,12 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         }
         "-maxdepth" => { e.max_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
         "-mindepth" => { e.min_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
+        "-depth" => { e.depth_first = true; e.asked_depth = true; e.add(Term { what: .True }) }
+        "-delete" => { e.prints = true; e.depth_first = true; e.add(Term { what: .Delete }) }
+        "-exec" => e.command(mut r, false, false)?,
+        "-execdir" => e.command(mut r, true, false)?,
+        "-ok" => e.command(mut r, false, true)?,
+        "-okdir" => e.command(mut r, true, true)?,
         "-true" => e.add(Term { what: .True }),
         "-false" => e.add(Term { what: .False }),
         "-print" => { e.prints = true; e.add(Term { what: .Print }) }
@@ -199,6 +229,39 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-mmin" => e.age(r.next()?, 60)?,
         _ => fail Defer {},
     }
+}
+
+/// The words up to `;`, or up to `{} +`.
+priv fn Expression.command(mut e: Expression, mut r: Reader, in_folder: bool, asks: bool) -> u64 fails { Defer } {
+    let c: Command = Command { words: [], many: false, in_folder, asks }
+    while true {
+        let w: std.bytes.Bytes = std.bytes.Bytes.from_vec(r.next()?)
+        if std.bytes.eq(w, b";") { break }
+        if std.bytes.eq(w, b"+") && c.words.len() > 0 && !asks {
+            let last: u64 = c.words.len() - 1
+            if std.bytes.eq(c.words[last], b"{}") { c.many = true; c.words.truncate(last); break }
+            if std.bytes.find(c.words[last], 0, c.words[last].len(), b"{}") < c.words[last].len() { fail Defer {} }
+        }
+        c.words.push(w)
+    }
+    if c.words.len() == 0 { fail Defer {} }
+    if c.many { for w in c.words { if std.bytes.find(w, 0, w.len(), b"{}") < w.len() { fail Defer {} } } }
+    e.prints = true
+    e.commands.push(c)
+    e.add(Term { what: .Exec, a: e.commands.len() - 1 })
+}
+
+/// Whether `PATH` never means the folder at hand, where `-execdir` could run anybody's program.
+pub fn is_safe_path() -> bool needs { std.sys.Env } {
+    let v: std.bytes.Bytes = std.bytes.Bytes.new()
+    if std.os.env_bytes("PATH") is .Some(p) { v.push_bytes(p) } else { return true }
+    let at: u64 = 0
+    while at <= v.len() {
+        let end: u64 = std.bytes.find_byte(v, at, v.len(), ':')
+        if end == at || v.byte(at) != '/' { return false }
+        at = end + 1
+    }
+    true
 }
 
 /// What the original says about a global option behind other arguments.

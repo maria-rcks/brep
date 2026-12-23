@@ -12,6 +12,11 @@ pub struct TimeSpec { sec: i64, nsec: i64 }
 @repr(C)
 pub struct Limit { now: u64, most: u64 }
 
+/// How a program ended, as `wait` says it, or `why` it couldn't start.
+@derive(Copy)
+@repr(C)
+pub struct Fate { status: i32, why: i32 }
+
 pub shareable extern service Sys {
     fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn seek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";
@@ -24,6 +29,11 @@ pub shareable extern service Sys {
     /// From start.c: becomes the original, or returns when there is none.
     @target(os = "linux")
     fn hand_over(@ptr argv: [u64]) = "core_hand_over";
+    /// From run.c: runs a program in an open folder, or here if `folder` is negative.
+    @target(os = "linux")
+    fn run(@ptr argv: [u64], folder: i32, no_input: i32, mut fate: Fate) = "core_run";
+    @target(os = "linux")
+    fn delete(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 = "core_delete";
     @target(os = "linux")
     fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")

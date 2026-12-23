@@ -35,14 +35,20 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 - **grep:** `--color` and `GREP_COLORS` as GNU grep reads them (`paint.blood`). On a terminal, and with `--line-buffered`, each line is written at once.
 - **find:** on a terminal a question mark stands for each character that it can't show (`lib/printable.blood`), but not with `-print0`. When input is a terminal, it warns about options in the wrong place.
 
+## What changes files
+
+`-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` are new here. While they are, an original that is there gets these calls, and brep answers them only where there is none.
+
+They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. `run.c` starts the programs.
+
 ## The original, or none
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. A script, or a file that can't be read, is started with a note in the environment, `BLOOD_TOOLS_ASKED`, which ends the matter if it leads back here.
+A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. A script, or a file that can't be read, is started, and if it leads back here again and again, that ends after 200 times. The process's timer slack holds the count.
 
 ## What the originals still answer
 
 - **grep:** `-P`, `-w`, `-b`, `-z`, `-f`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `GREP_COLOR` with colour, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
-- **find:** `-exec`, `-delete`, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
+- **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
 - **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
 
 ## Known differences
@@ -51,3 +57,4 @@ A call that brep doesn't cover starts the original, before anything is printed o
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
 - `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.
+- find, when `-exec` or `-execdir` locks the folder that find began in or the one at hand, as `chmod 0 {}` does: GNU find gives up at varying points, with messages about its working directory.

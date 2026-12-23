@@ -14,17 +14,32 @@ pub struct Visit {
     root_len: u64
     stat: Option<std.sys.CStat>
     stat_failed: bool
+    /// The open folder that it is in, for [[Serial]]. Otherwise its path leads to it.
+    folder: Option<i32>
+    /// The depth of the file before, and what waits for `{} +`.
+    last_depth: u64
+    pending: Pending
     pruned: bool
     quit: bool
 }
 
 pub fn kind_of_mode(mode: u16) -> u8 { ((mode.to_u32() & S_IFMT) >> 12u32).to_u8() }
 
+pub fn Visit.lstat(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(fd) = v.folder else { return textlib.stat_path(v.path)? }
+    let dir: std.os.DirFd = std.os.DirFd.from_raw(fd)
+    let st: std.sys.CStat = dir.fstatat_bytes(v.path.view_range(v.name_from, v.path.len()), 0x100) catch {
+        std.os.Errno { code } => { let _ = dir.into_raw(); fail std.os.Errno { code } }
+    }
+    let _ = dir.into_raw()
+    st
+}
+
 /// The file's status, asked for once. A failure is reported once.
-priv fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+pub fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
     if v.stat is .Some(_) { return true }
     if v.stat_failed { return false }
-    let st: std.sys.CStat = textlib.stat_path(v.path) catch {
+    let st: std.sys.CStat = v.lstat() catch {
         std.os.Errno { code } => {
             v.stat_failed = true
             o.message(trouble(v.path, code, utf8), true)
@@ -102,6 +117,8 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             true
         }
         .Quit => { v.quit = true; true }
+        .Exec => e.run(t.a, mut v, utf8, mut o),
+        .Delete => v.delete(utf8, mut o),
     }
 }
 

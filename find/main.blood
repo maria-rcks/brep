@@ -30,6 +30,7 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
         i += 1
     }
     let expression: Expression = read_expression(args, i, roots, utf8)?
+    for c in expression.commands { if c.in_folder && !is_safe_path() { fail Defer {} } }
     expression.shown = textlib.Sys.is_terminal(1) != 0
     if roots.len() == 0 { roots.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
     Plan { roots, expression, utf8 }
@@ -39,11 +40,18 @@ priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.
     let quoted: str = if p.utf8 { "find: \u{2018}standard output\u{2019}: " } else { "find: 'standard output': " }
     let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "find: write error", status: 1, goes_on: true })
     let e: Expression = p.expression
+    // What changes files stays with the original where there is one, until this is proven.
+    if e.changes() {
+        textlib.try_original("find", args)
+        e.home = textlib.open_path(b".", 0x90000) catch { std.os.Errno { .. } => -1 }
+    }
     if e.shown { o.show_at_once() }
     if e.warnings.len() > 0 { o.message(e.warnings, false) }
     for i in 0..p.roots.len() {
         e = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
     }
+    let waiting: Pending = std.mem.replace(mut e.pending, Pending.new())
+    e.complete_all(mut waiting, false, p.utf8, mut o)
     finish(mut o)
     0
 }

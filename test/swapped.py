@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""swapped.py FIND WHO SECONDS: folders are swapped for links to a second tree, over and over, while find deletes. Nothing
+in the second tree may change. The attacker holds its folders open and never goes through a link itself. WHO is ours,
+gnu, nobody (the attacker alone), or paths (find | rm, which goes by path, and shows that the attack works)."""
+import os,shutil,subprocess,sys,tempfile,threading,time
+f0,who,secs=sys.argv[1],sys.argv[2],float(sys.argv[3]); b=open(f0,'rb').read(); f=tempfile.mkdtemp()+'/find'; open(f,'wb').write(b.replace(b'/bin/find\0',b'/nil/find\0')); os.chmod(f,0o755)
+exe=f if who=='ours' else '/usr/bin/find.real'; top=tempfile.mkdtemp(prefix='swap.',dir='/dev/shm'); E={'LC_ALL':'C.UTF-8','PATH':'/usr/bin:/bin'}
+def fill(d,k):
+    for i in range(6):
+        p=f'{d}/s{i}'; os.makedirs(p); [open(f'{p}/k{j}','w').close() for j in range(12)]
+        if k: fill(p,k-1)
+os.mkdir(top+'/out'); fill(top+'/out',1); state=lambda: sorted(os.path.join(d,x) for d,a,c in os.walk(top+'/out') for x in a+c); want=state(); lost=swaps=runs=0; end=time.time()+secs
+while time.time()<end:
+    t=top+'/t'; shutil.rmtree(t,ignore_errors=True); os.mkdir(t); fill(t,1); stop=False
+    R=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW; T=os.open(t,R); D=[(T,f's{i}',f'{top}/out/s{i}') for i in range(6)]+[(os.open(f'{t}/s{i}',R),f's{i}',f'{top}/out/s{i}/s{i}') for i in range(6)]
+    def swap(part):
+        global swaps
+        while not stop:
+            for d,n,o in part:
+                try: os.rename(n,n+'.w',src_dir_fd=d,dst_dir_fd=d)
+                except OSError: continue
+                try: os.symlink(o,n,dir_fd=d); swaps+=1; os.unlink(n,dir_fd=d)
+                except OSError: pass
+                try: os.rename(n+'.w',n,src_dir_fd=d,dst_dir_fd=d)
+                except OSError: pass
+    th=[threading.Thread(target=swap,args=(D[k::2],)) for k in range(2)]; [x.start() for x in th]
+    if who=='nobody': time.sleep(.01); runs+=1
+    elif who=='paths': subprocess.run(['sh','-c','find.real "$1" -type f -print0 | xargs -0 rm -f --','_',t],env=E,capture_output=True); runs+=1
+    else:
+        for a in (['-delete'],['-type','f','-delete'],['-depth','-execdir','rm','-f','--','{}',';','-delete']): subprocess.run(['find',t]+a,executable=exe,env=E,capture_output=True); runs+=1
+    stop=True; [x.join() for x in th]; [os.close(d) for d in {x[0] for x in D}]
+    now=state()
+    if now!=want: lost+=1; shutil.rmtree(top+'/out'); os.mkdir(top+'/out'); fill(top+'/out',1)
+print(who,'runs',runs,'swaps',swaps,'second tree changed',lost); shutil.rmtree(top,ignore_errors=True)

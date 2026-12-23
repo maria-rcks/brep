@@ -1,0 +1,181 @@
+/// The walk for expressions that change something, and for `-depth`: one thread, one file after the
+/// other. It holds the folders on its way open and goes from each to the next, never by a path. So
+/// it stays in its tree even when somebody puts a link in a folder's place.
+namespace gnufind
+
+/// This many folders stay open. The way back to one further up goes through `..`.
+priv const OPEN: u64 = 100
+
+/// `EMFILE`
+priv const TOO_MANY: i32 = 24
+
+/// A folder being gone through, and what is known about it for its own turn, which may come last.
+priv struct Open {
+    fd: i32
+    device: u64
+    number: u64
+    list: textlib.Listing
+    next: u64
+    /// Of its path, without and with the slash behind it.
+    self_len: u64
+    path_len: u64
+    name_from: u64
+    kind: u8
+    stat: Option<std.sys.CStat>
+    depth: u64
+}
+
+pub fn Expression.is_serial(e: Expression) -> bool {
+    if e.depth_first { return true }
+    e.changes()
+}
+
+/// Whether it may change something.
+pub fn Expression.changes(e: Expression) -> bool {
+    for t in e.terms { if t.what is .Exec | .Delete { return true } }
+    false
+}
+
+/// The turn of the file in `v`. Programs that wait for the files of one folder run when the depth
+/// changes. False when `-quit` ended everything.
+priv fn Run.turn(r: Run, mut v: Visit, mut o: textlib.Out, visits: bool) -> bool needs { std.os.Libc, textlib.Sys } {
+    if v.depth != v.last_depth {
+        r.expression.complete_all(mut v.pending, true, r.utf8, mut o)
+        v.last_depth = v.depth
+    }
+    if visits && v.depth >= r.expression.min_depth { let _ = r.expression.holds(r.expression.root, mut v, r.utf8, mut o) }
+    !v.quit
+}
+
+/// Opens the folder in `v` and lists it. False when it can't be, which is said.
+priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    let raw: i32 = -1
+    while raw < 0 {
+        let code: i32 = try { raw = open_here(v)?; 0 } catch { std.os.Errno { code } => code }
+        if code == 0 { break }
+        // Too many are open: one further up can go, as the way back finds it again.
+        if code == TOO_MANY && close_far(mut levels) { continue }
+        o.message(trouble(v.path, code, r.utf8), true)
+        return false
+    }
+    let dir: std.os.DirFd = std.os.DirFd.from_raw(raw)
+    let list: textlib.Listing = textlib.Listing.new()
+    list.fill(dir)
+    let fd: i32 = dir.into_raw()
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    let _ = std.os.Libc.fstat(fd, mut st) catch { std.os.Errno { .. } => 0 }
+    let slash: bool = v.path.byte(v.path.len() - 1) != '/'
+    levels.push(Open {
+        fd, device: std.sys.stat_dev(st), number: std.sys.stat_ino(st), list, next: 0, self_len: v.path.len(),
+        path_len: v.path.len() + (if slash { 1 } else { 0 }), name_from: v.name_from, kind: v.kind, stat: v.stat, depth: v.depth,
+    })
+    if levels.len() > OPEN { let _ = close_far(mut levels) }
+    true
+}
+
+/// Closes the folder furthest up that is still open, but not the last one, which is in use.
+priv fn close_far(mut levels: Vec<Open>) -> bool needs { std.os.Libc } {
+    for i in 0..levels.len() {
+        if i + 1 == levels.len() { return false }
+        if levels[i].fd >= 0 {
+            std.os.close_quiet(std.os.from_raw(levels[i].fd))
+            levels[i].fd = -1
+            return true
+        }
+    }
+    false
+}
+
+priv fn open_here(v: Visit) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(fd) = v.folder else {
+        let root: std.os.DirFd = textlib.open_folder(v.path, false)?
+        return root.into_raw()
+    }
+    let parent: std.os.DirFd = std.os.DirFd.from_raw(fd)
+    let dir: std.os.DirFd = parent.open_dir_at_nofollow_bytes(v.path.view_range(v.name_from, v.path.len())) catch {
+        std.os.Errno { code } => { let _ = parent.into_raw(); fail std.os.Errno { code } }
+    }
+    let _ = parent.into_raw()
+    dir.into_raw()
+}
+
+/// Leaves the last folder and puts it into `v` again. False when the one above isn't there any more.
+priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    let top: u64 = levels.len() - 1
+    v.path.truncate(levels[top].self_len)
+    if levels[top].list.error != 0 { o.message(trouble(v.path, levels[top].list.error, r.utf8), true) }
+    // Before the folder closes.
+    v.depth = levels[top].depth
+    let _ = r.turn(mut v, mut o, false)
+    v.name_from = levels[top].name_from
+    v.kind = levels[top].kind
+    v.stat = levels[top].stat
+    v.stat_failed = false
+    v.pruned = false
+    let fine: bool = true
+    if top > 0 && levels[top - 1].fd < 0 {
+        let here: std.os.DirFd = std.os.DirFd.from_raw(levels[top].fd)
+        let up: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b"..")?; d.into_raw() } catch { std.os.Errno { .. } => -1 }
+        let _ = here.into_raw()
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        if up >= 0 { let _ = std.os.Libc.fstat(up, mut st) catch { std.os.Errno { .. } => 0 } }
+        fine = up >= 0 && std.sys.stat_dev(st) == levels[top - 1].device && std.sys.stat_ino(st) == levels[top - 1].number
+        levels[top - 1].fd = up
+    }
+    std.os.close_quiet(std.os.from_raw(levels[top].fd))
+    levels.truncate(top)
+    v.folder = if top > 0 { .Some(levels[top - 1].fd) } else { .None }
+    fine
+}
+
+/// Walks the starting point in `v`.
+pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression needs { std.os.Libc, textlib.Sys } {
+    let deep: bool = r.expression.depth_first
+    v.pending = std.mem.replace(mut r.expression.pending, Pending.new())
+    let levels: Vec<Open> = []
+    let more: bool = true
+    // The first round is for the starting point itself.
+    let fresh: bool = true
+    while more {
+        if !fresh {
+            let top: u64 = levels.len() - 1
+            let at: u64 = levels[top].next
+            if at >= levels[top].list.entries.len() {
+                if !r.leave(mut v, mut levels, mut o) {
+                    o.message(b"find: a folder was moved during the walk, so the rest is left out\n", true)
+                    v.quit = true
+                } else if deep { more = r.turn(mut v, mut o, true) }
+                if levels.len() == 0 || v.quit { break }
+                continue
+            }
+            levels[top].next = at + 1
+            v.path.truncate(levels[top].self_len)
+            if levels[top].path_len > v.path.len() { v.path.push_byte('/') }
+            let e: textlib.Entry = levels[top].list.entries[at]
+            v.path.push_bytes(levels[top].list.name(e))
+            v.name_from = levels[top].path_len
+            v.depth = levels[top].depth + 1
+            v.folder = .Some(levels[top].fd)
+            v.kind = e.kind
+            v.stat = .None
+            v.stat_failed = false
+            v.pruned = false
+            if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR {
+                if v.status(r.utf8, mut o) { if v.stat is .Some(st) { v.kind = kind_of_mode(std.sys.stat_mode(st)) } } else { v.kind = textlib.DT_UNKNOWN }
+            }
+        }
+        fresh = false
+        more = r.turn(mut v, mut o, !deep)
+        if more {
+            let inside: bool = v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && (deep || !v.pruned)
+            if (!inside || !r.open(mut v, mut levels, mut o)) && deep { more = r.turn(mut v, mut o, true) }
+        }
+        if levels.len() == 0 { break }
+    }
+    // What waits for the starting point itself runs at the very end, in the order of the words.
+    if v.quit { r.expression.complete_all(mut v.pending, false, r.utf8, mut o) }
+    for l in levels { if l.fd >= 0 { std.os.close_quiet(std.os.from_raw(l.fd)) } }
+    if v.quit { finish(mut o) }
+    r.expression.pending = std.mem.replace(mut v.pending, Pending.new())
+    move r.expression
+}
