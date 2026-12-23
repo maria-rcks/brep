@@ -5,7 +5,7 @@ Every row runs the same search with each tool, output read through a pipe, and c
 equals the original's (sorted, where a tool has no steady order). Writes OUT.json and OUT.md.
 
   BIN     folder with ours as `grep` and `find`; OLD, a second one to compare with, is optional
-  OPP     folder with rg, fd, ugrep, bgrep, bfd, ggrep and gfind; the originals are in /usr/bin
+  OPP     folder with what opponents.sh fetches; the originals and git are in /usr/bin
   TREES   folder with the trees `linux` and `node2`; made-up files go to TREES/made
   SECOND  set to 1 for the second set of inputs: another tree, other sizes and 4 cores
   COMMIT  what was built, for the record
@@ -62,15 +62,23 @@ def search(opts, pattern, where, **k):
     cmds['ugrep'] = [f'{OPP}/ugrep', '--no-config', '--color=never', '--hidden'] + (['-g', inc] if inc else []) + (['-' + plain] if plain else []) + (['-E'] if e else []) + fixed + ['-e', pattern] + where
     # It undoes the binding to one core that the other tools respect.
     if 'cores' in k: cmds['ugrep'].insert(1, '-J1')
+    n, i, o = 'n' in rest, 'i' in rest, 'o' in rest; also = (['-i'] if i else []) + (['-o'] if o else [])
+    cmds['ag'] = [f'{OPP}/ag', '--nocolor', '--nogroup', '--print-long-lines', '-m', '1000000000', '-s' if not i else '-i', '--numbers' if n else '--nonumbers', '--filename' if rec else '--nofilename'] + (['-u'] if rec else []) + (['-o'] if o else []) + (['-G', re.escape(inc[1:]) + '$'] if inc else []) + ([] if e else ['-Q']) + ['--', pattern] + where
+    cmds['krep'] = [f'{OPP}/krep', '--color=never', '--no-ignore', '--hidden', '-H' if rec else '-I'] + (['-r'] if rec else []) + (['-n'] if n else []) + also + (['-g', inc] if inc else []) + ['-E' if e else '-F', '-e', pattern] + where
+    cmds['sift'] = [f'{OPP}/sift', '--no-conf', '--no-color'] + (['-n'] if n else []) + (['-i'] if i else []) + (['--only-matching'] if o else []) + ([f'--files={inc}'] if inc else []) + ([] if e else ['-Q']) + ['-e', rx(pattern)] + where
+    # These two read no pipe, and frg always prints file names and line numbers.
+    if where: cmds['git grep'] = ['/usr/bin/git', 'grep', '--no-index', '--no-color', '-H' if rec else '-h'] + (['-n'] if n else []) + also + ['-E' if e else '-F', '-e', pattern, '--'] + ([f'{w}/{inc}' for w in where] if inc else where)
+    if rec and n and not o: cmds['frg'] = [f'{OPP}/frg', 'search', '--no-index'] + (['-i'] if i else []) + (['--glob', inc] if inc else []) + ([] if e else ['-F']) + [rx(pattern)] + where
     return dict(kind='grep', cmds=cmds, **k)
 
 
 def files(args, fd, where, **k):
-    base = {'original': '/usr/bin/find', 'gfind': f'{OPP}/gfind', 'ours': f'{BIN}/find'}
+    base = {'original': '/usr/bin/find', 'gfind': f'{OPP}/gfind', 'ours': f'{BIN}/find', 'bfs': f'{OPP}/bfs', 'uutils': f'{OPP}/ufind'}
     if OLD: base['old'] = f'{OLD}/find'
     cmds = {n: [c, where] + args for n, c in base.items()}
     for n in ('fd', 'bfd'):
         if fd is not None: cmds[n] = [f'{OPP}/{n}', '-uu', '--color=never'] + fd + ([] if '-g' in fd or '-e' in fd else ['.']) + [where]
+    if fd is not None: cmds['fdf'] = [f'{OPP}/fdf', '-HI', '--nocolour', '-s'] + (fd if '-g' in fd else fd + ['']) + [where]
     return dict(kind='find', cmds=cmds, **k)
 
 
@@ -141,42 +149,63 @@ def memory(cmd, cwd, stdin):
     return int(open('/tmp/climb-mem').read().split()[-1]) / 1024
 
 
-def answer(out): return hashlib.sha256(b'\n'.join(sorted(l.removeprefix(b'./').rstrip(b'/') for l in out.split(b'\n')))).hexdigest(), out.count(b'\n')
+def answer(out):
+    here = os.getcwd().encode() + b'/'
+    return hashlib.sha256(b'\n'.join(sorted(l.removeprefix(here).removeprefix(b'./').rstrip(b'/') for l in out.split(b'\n')))).hexdigest(), out.count(b'\n')
 
 
 def main():
     out, only = sys.argv[1], sys.argv[2:]
     if SECOND: ALL.intersection_update({0, 1, 2, 3}); os.sched_setaffinity(0, ALL)
-    make(); rows = {}
+    make(); rows = {}; disk = {}
     cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')
     for name, build in ROWS.items():
         if only and not any(o in name for o in only): continue
         row = build(); row['runs'] *= TIMES; cwd = row.get('cwd', TREES); os.chdir(cwd); first = {}
         cmds = {n: c for n, c in row['cmds'].items() if TIMES == 1 or n in ('original', 'ours', 'old')}
         for n, c in cmds.items(): first[n] = once(c, cwd, row.get('stdin'), None, True)
-        right = answer(first['original'][3])
-        got = {n: dict(ms=[], mb=[memory(cmds[n], cwd, row.get('stdin')) for _ in range(3)], cpu=[], same=answer(f[3]) == right, order=f[3] == first['original'][3], lines=f[3].count(b'\n')) for n, f in first.items()}
+        right = answer(first['original'][3]); disk.setdefault(row['kind'], {}).update({n: os.path.getsize(os.path.realpath(c[0])) for n, c in cmds.items()})
+        # One far behind can't win, so two runs do for it.
+        soon = min(f[0] for f in first.values()); far = {n for n, f in first.items() if f[0] > 10 * soon and f[0] > 500 and n not in ('original', 'ours', 'old')}
+        got = {n: dict(ms=[], mb=[memory(cmds[n], cwd, row.get('stdin')) for _ in range(1 if n in far else 3)], cpu=[], same=answer(f[3]) == right, order=f[3] == first['original'][3], lines=f[3].count(b'\n')) for n, f in first.items()}
         first = None; names = list(cmds)
         for i in range(row['runs']):
             for j in range(len(names)):
                 n = names[(i + j) % len(names)]
+                if n in far and i > 1: continue
                 if row.get('cold'): os.sync(); subprocess.run(['sudo', '-n', 'sh', '-c', 'echo 3 > /proc/sys/vm/drop_caches'], check=True)
                 t = once(cmds[n], cwd, row.get('stdin'), row.get('cores'), False)
                 got[n]['ms'].append(t[0]); got[n]['cpu'].append(t[1])
         rows[name] = {n: dict(median=statistics.median(g['ms']), p90=sorted(g['ms'])[int(len(g['ms']) * .9)], best=min(g['ms']), slowest=max(g['ms']), mb=max(g['mb']), cpu=statistics.median(g['cpu']), runs=len(g['ms']), same=g['same'], order=g['order'], lines=g['lines']) for n, g in got.items()}
         print(name, {n: (round(v['median'], 2), round(v['mb']), '' if v['same'] else f"other answer, {v['lines']} lines") for n, v in rows[name].items()}, flush=True)
-        json.dump(dict(date=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), commit=os.environ.get('COMMIT', '?'), cpu=cpu, cores=len(ALL), kernel=platform.release(), second=SECOND, rows=rows), open(out + '.json', 'w'), indent=1)
-    table(out, rows)
+        json.dump(dict(date=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), commit=os.environ.get('COMMIT', '?'), cpu=cpu, cores=len(ALL), kernel=platform.release(), second=SECOND, disk=disk, rows=rows), open(out + '.json', 'w'), indent=1)
+    table(out, rows, disk)
 
 
-def table(out, rows):
-    """Median ms and peak MB. The best alternative gives the same answer as the original."""
-    L = ['| Row | original | best alternative | ours | memory: original, best, ours | |', '|---|---|---|---|---|---|']
-    for name, r in rows.items():
-        alt = {n: v for n, v in r.items() if n not in ('ours', 'old') and v['same']}
-        b = min(alt, key=lambda n: alt[n]['median']); o, u = r['original'], r['ours']; f = lambda x: f'{x:.2f}' if x < 100 else f'{x:.0f}'
-        verdict = 'won' if u['median'] < alt[b]['median'] else 'LOST'
-        L.append(f"| {name} | {f(o['median'])} | {f(alt[b]['median'])} {b} | {f(u['median'])} | {o['mb']:.0f}, {alt[b]['mb']:.0f}, {u['mb']:.0f} | {verdict}{'' if u['order'] else ', WRONG ANSWER'} |")
+NAMES = {'original': 'GNU, Debian', 'ggrep': 'GNU, newest', 'gfind': 'GNU, newest', 'rg': 'ripgrep'}
+
+
+def verdict(r):
+    """Ours against the fastest other with the same answer: its name, its time over ours, and in words."""
+    alt = {n: v['median'] for n, v in r.items() if n not in ('ours', 'old') and v['same']}
+    b = min(alt, key=alt.get); k = alt[b] / r['ours']['median']
+    return b, k, 'WRONG ANSWER' if not r['ours']['order'] else 'level' if 1 / 1.03 <= k <= 1.03 else f'{k:.1f}x faster' if k >= 1.05 else f'{k:.2f}x faster' if k > 1 else f'{1 / k:.1f}x slower' if k <= 1 / 1.05 else f'{1 / k:.2f}x slower'
+
+
+def table(out, rows, disk):
+    """Median ms and peak MB of every tool. In brackets where its answer differs from the original's."""
+    f = lambda x: f'{x:.2f}' if x < 100 else f'{x:.0f}'; m = lambda x: f'{x:.1f}' if x < 10 else f'{x:.0f}'; L = []; count = collections.Counter()
+    for kind, sizes in disk.items():
+        mine = {n: r for n, r in rows.items() if n.startswith('find') == (kind == 'find')}
+        tools = ['ours'] + [n for n in sizes if n not in ('ours', 'old')]
+        L += [f'### {kind}', '', '| ms | ' + ' | '.join(NAMES.get(t, 'brep' if t == 'ours' else t) for t in tools) + ' | against the best other |', '|---' * (len(tools) + 2) + '|']
+        for name, r in mine.items():
+            b, k, words = verdict(r); count['faster' if 'faster' in words else words if words in ('level', 'WRONG ANSWER') else 'slower'] += 1
+            L.append(f'| {name} | ' + ' | '.join('' if t not in r else f(r[t]['median']) if r[t]['same'] else f"({f(r[t]['median'])})" for t in tools) + f' | {words} ({NAMES.get(b, b)}) |')
+        L += ['', '| peak MB | ' + ' | '.join(NAMES.get(t, 'brep' if t == 'ours' else t) for t in tools) + ' |', '|---' * (len(tools) + 1) + '|']
+        for name, r in mine.items(): L.append(f'| {name} | ' + ' | '.join('' if t not in r else m(r[t]['mb']) for t in tools) + ' |')
+        L += ['| program on disk | ' + ' | '.join(m(sizes[t] / 1e6) for t in tools) + ' |', '']
+    L.append(f"Fastest of all in {count['faster']} of {sum(count.values())} rows, level in {count['level']}, behind in {count['slower']}." + (f" WRONG in {count['WRONG ANSWER']}." if count['WRONG ANSWER'] else ''))
     open(out + '.md', 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 
 
