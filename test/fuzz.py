@@ -132,7 +132,7 @@ def worker(a):
     while time.time()<end:
         subprocess.run(['chmod','-R','u+rwx',d],stderr=subprocess.DEVNULL); files=ffix(r,d) if TOOL=='find' else fixture(r,d)
         for _ in range(60):
-            args,inp=fcase(r) if TOOL=='find' else case(r,files); lc=r.choice(['C.UTF-8']*5+['C'])
+            args,inp=fcase(r) if TOOL=='find' else case(r,files); lc=r.choice(['C.UTF-8']*4+['en_US.UTF-8']*2+['C'])
             env={'LC_ALL':lc,'PATH':'/usr/bin'}
             try: args=[x.encode('utf8') for x in args]
             except Exception: continue

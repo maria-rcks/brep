@@ -32,9 +32,9 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 ## What the originals still answer
 
-- **grep:** `-P`, `-w`, `-b`, `-z`, `-f`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `--line-buffered`, `--color` other than `never`, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
+- **grep:** `-P`, `-w`, `-b`, `-z`, `-f`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `--line-buffered`, `--color=always`, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
 - **find:** `-exec`, `-delete`, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
-- **both:** other locales than C and C.UTF-8, output to a terminal, `--help`, `--version`, and any error in the command line.
+- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; output to a terminal, `--help`, `--version`, and any error in the command line.
 
 ## Known differences
 

@@ -3,10 +3,11 @@
 
 fuzz.py tests whole calls. This one looks for the places where GNU grep and glibc read a pattern in
 their own way: anchors and classes in groups that repeat, broken UTF-8, characters past U+10FFFF.
-BT_LOG and the program from wrap.c count calls handed to the original, as in fuzz.py.
+LC_ALL is the locale, C.UTF-8 if unset. BT_LOG and the program from wrap.c count calls handed to the original, as in fuzz.py.
 """
 import collections, multiprocessing, os, random, subprocess, sys, time
 
+LOCALE = os.environ.get('LC_ALL') or 'C.UTF-8'
 PLAIN = ['a.b ab foobar $HOME \u0301', 'a.b ab', 'a.b', 'ab  cd', 'a b c d', 'ab', '  ab  ', 'abc-def ghi', 'a\u0301b', 'é b',
          'x', '', 'a..b..c', 'foo.bar(baz)', 'AB Ab', 'aaa', 'abab', 'a\tb', '\r', 'Iı sſ', '日本 a', 'a_1', '12 a1', 'aéb', '\u2003a']
 ODD = [b'a\xf4\x90\x80\x80b', b'\xf4\x90\x80\x80', b'x\xed\xa0\x80', b'\xed\xa0\x80a', b'a\xffb', b'\xff', b'\xc3a', b'ab\xe2\x82',
@@ -28,7 +29,7 @@ def pattern(r, depth):
 
 
 def run(exe, args, data, log=None):
-    env = {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin'}
+    env = {'LC_ALL': LOCALE, 'PATH': '/usr/bin'}
     if log: env['BT_LOG'] = log
     try: p = subprocess.run(['grep'] + args, executable=exe, input=data, capture_output=True, env=env, timeout=3)
     except subprocess.TimeoutExpired: return None

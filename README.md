@@ -30,12 +30,12 @@ Put them in a folder that comes first on `PATH`. The originals have to stay in `
 
 ## What it answers itself
 
-- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e`, `--include`, `--exclude` and `--exclude-dir`, in the C and C.UTF-8 locales.
+- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
 - **find:** `-name -iname -path -ipath -type -size -mtime -mmin -maxdepth -mindepth -prune -print -print0 -printf -quit` with `!`, `-o`, `-a` and parentheses.
 
 Everything else, such as `grep -P`, `grep -w` and `find -exec`, goes to the original before anything is read or written. [The full list, and the known differences](docs/how-it-works.md#what-the-originals-still-answer).
 
-GNU's own tests give the same results as with the originals. With `test/suites.sh` that is 67 passed and 59 skipped for grep, most of them for lack of locales, and 507 passed and 2 skipped for findutils. Random calls and patterns, over half a million on this version, gave no difference.
+GNU's own tests give the same results as with the originals. With `test/suites.sh` that is 92 passed and 33 skipped for grep, most of them for lack of other locales, and 507 passed and 2 skipped for findutils. Random calls and patterns, over half a million on this version, gave no difference.
 
 ## License
 

@@ -57,31 +57,6 @@ pub fn become_original(name: str, path: std.ffi.CStr, args: Vec<std.bytes.Bytes>
     127
 }
 
-/// Whether text is UTF-8. `.None` for any other locale than C and UTF-8, which belong to the originals.
-pub fn reads_utf8() -> Option<bool> needs { std.sys.Env } {
-    // Messages must be in English too.
-    if is_set("LANGUAGE") { return .None }
-    let answer: Option<bool> = .None
-    for kind in ["LC_MESSAGES", "LC_CTYPE"] {
-        answer = .Some(false)
-        for name in ["LC_ALL", kind.clone(), "LANG"] {
-            if std.os.env_bytes(name) is .Some(v) {
-                if v.len() == 0 { continue }
-                answer = known_locale(v)
-                break
-            }
-        }
-        if answer is .None { return .None }
-    }
-    answer
-}
-
-priv fn known_locale(v: [u8]) -> Option<bool> {
-    if std.bytes.eq(v, b"C") || std.bytes.eq(v, b"POSIX") { return .Some(false) }
-    if std.bytes.eq(v, b"C.UTF-8") || std.bytes.eq(v, b"C.utf8") { return .Some(true) }
-    .None
-}
-
 /// Gives this thread a table of open files of its own. Opening and closing files otherwise takes a
 /// lock that all threads share. Files opened from here on can't be used by the others.
 pub fn own_files() needs { Sys } {

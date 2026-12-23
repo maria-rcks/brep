@@ -19,10 +19,11 @@ priv struct Given {
 }
 
 pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
-    for name in ["POSIXLY_CORRECT", "GREP_OPTIONS", "GREP_COLOR", "GREP_COLORS"] {
+    for name in ["POSIXLY_CORRECT", "GREP_OPTIONS"] {
         if textlib.is_set(name) { fail Defer {} }
     }
-    let .Some(utf8) = textlib.reads_utf8() else { fail Defer {} }
+    let .Some(locale) = textlib.read_locale() else { fail Defer {} }
+    let utf8: bool = locale.utf8
     let g: Given = Given { patterns: [], operands: [] }
     let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), utf8 }
     let rules: Rules = Rules { files: NameRules.new(), folders: NameRules.new(), files_named: NameRules.new(), folders_named: NameRules.new() }
@@ -42,6 +43,18 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
             break
         }
         if a[1] == '-' { read_long(mut g, mut c, mut rules, args, a, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
+    }
+    if locale.sorts {
+        // Ranges in `--include` count too. So does a file name that looks like one, which is rare.
+        let fixed: bool = g.syntax is .Some(.Fixed)
+        for a in args {
+            if !textlib.has_order(a) { continue }
+            let plain: bool = false
+            for p in g.patterns { plain = plain || (fixed && std.bytes.eq(a, std.bytes.of_str(p))) }
+            // Without `-e` the pattern is still among the operands.
+            if !g.have_pattern && fixed && g.operands.len() > 0 && std.bytes.eq(a, g.operands[0]) { plain = true }
+            if !plain { fail Defer {} }
+        }
     }
     settle(move g, move c, move rules)?
 }
@@ -158,8 +171,10 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         return
     }
     if name == "color" || name == "colour" {
-        if !has_value || !std.bytes.eq(a[eq + 1..], b"never") { fail Defer {} }
-        return
+        // `auto` colours only a terminal, and that goes to the original anyway.
+        let when: [u8] = if has_value { a[eq + 1..] } else { b"auto" }
+        for w in ["auto", "tty", "if-tty", "never", "no", "none"] { if std.bytes.eq(when, std.bytes.of_str(w)) { return } }
+        fail Defer {}
     }
     let v: std.bytes.Bytes = std.bytes.Bytes.new()
     if has_value { v.push_bytes(a[eq + 1..]) } else {

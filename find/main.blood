@@ -18,7 +18,9 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     if textlib.is_set("POSIXLY_CORRECT") || textlib.is_set("FIND_BLOCK_SIZE") { fail Defer {} }
     // On a terminal the original quotes names and warns about more.
     if textlib.Sys.is_terminal(1) != 0 || textlib.Sys.is_terminal(0) != 0 { fail Defer {} }
-    let .Some(utf8) = textlib.reads_utf8() else { fail Defer {} }
+    let .Some(locale) = textlib.read_locale() else { fail Defer {} }
+    let utf8: bool = locale.utf8
+    if locale.sorts { for a in args { if textlib.has_order(a) { fail Defer {} } } }
     let i: u64 = 0
     if i < args.len() && std.bytes.eq(args[i], b"-P") { i += 1 }
     let roots: Vec<std.bytes.Bytes> = []
