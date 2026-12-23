@@ -158,6 +158,13 @@ pub fn Out.replay(mut o: Out, held: Out, group: [u8]) needs { std.os.Libc, Sys }
     let at: u64 = 0
     let next: u64 = 0
     let sep: u64 = if o.used { held.separator_at } else { std.u64.MAX }
+    if o.direct && o.in_blocks == 0 && held.data.len() >= FLUSH_AT && held.marks.len() == 0 && sep == std.u64.MAX {
+        // Much to write and nothing to put in between.
+        o.flush()
+        write_out(o.failure, held.data)
+        o.written = true
+        at = held.data.len()
+    }
     while true {
         let stop: u64 = if next < held.marks.len() { held.marks[next].at } else { held.data.len() }
         if sep >= at && sep <= stop && sep != std.u64.MAX {

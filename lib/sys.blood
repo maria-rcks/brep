@@ -81,16 +81,22 @@ pub const ALONE_NS: u64 = 4000000
 
 priv const MAX_THREADS: u64 = 8
 
-/// How many more threads to have for a walk: idle cores, but no more than half of all, or three.
-/// Beyond that they gain little and cost much. On a busy machine one parked thread holds up the
-/// whole answer, so then this is 0.
-pub fn helpers() -> u64 needs { std.os.Libc, std.tasks.Tasks } {
+/// How many more threads to have for a walk that already has `have`: idle cores, but at first no more
+/// than [[FIRST_HELPERS]]. Threads that only read folders gain little beyond half of all cores, or
+/// three, and cost much. On a busy machine one parked thread holds up the whole answer, so then this
+/// is 0.
+pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, std.tasks.Tasks } {
     let cores: u64 = std.tasks.Tasks.width()
     let busy: u64 = running_now() ?? cores / 2
     let idle: u64 = if cores > busy { cores - busy } else { 0 }
-    let most: u64 = if cores / 2 > 3 { cores / 2 } else { 3 }
-    if idle < most { idle } else { most }
+    let most: u64 = if !only_folders { cores } else if cores / 2 > 3 { cores / 2 } else { 3 }
+    let more: u64 = if idle < most { idle } else { most }
+    // Itself is no helper, and the ones it has are not idle.
+    if have <= 1 { if more < FIRST_HELPERS { more } else { FIRST_HELPERS } } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
 }
+
+/// Starting a thread and giving it memory costs as much as reading a few files.
+pub const FIRST_HELPERS: u64 = 3
 
 /// How many more threads would find an idle core just now. On a busy machine one parked thread
 /// holds up the whole answer, so then this is 0.

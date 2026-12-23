@@ -2,7 +2,11 @@
 /// [[textlib.Walker]].
 namespace gnugrep
 
-priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: textlib.ALONE_NS, least: 4 }
+/// Waking threads takes about a tenth of this.
+priv const ALONE_NS: u64 = 800000
+priv const FEW_NS: u64 = 2000000
+
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: false, least: 4 }
 
 pub struct Rules { files: NameRules, folders: NameRules, files_named: NameRules, folders_named: NameRules }
 
@@ -34,7 +38,7 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
     }
     m.build()
     let h: Hunt = Hunt { c, m, rules, hide }
-    let threads: u64 = textlib.helpers() + 1
+    let threads: u64 = textlib.helpers(1, false) + 1
     let crew: textlib.Crew = textlib.Crew.new(threads, c.group, .None)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
@@ -43,7 +47,7 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
 }
 
 /// Thread `i`. The first one goes on with the walk in `mine`.
-priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys } {
+priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let first: Option<textlib.Walker> = if i == 0 { mine.with { mut m => std.mem.replace(mut m, .None) } } else { .None }
     let start: bool = first is .Some(_)
     let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(MANNER, textlib.Out.held()) }
@@ -53,7 +57,18 @@ priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>,
     }
     let s: Search = Search.new()
     while true {
-        while h.step(mut s, mut w) { crew.look(mut w) }
+        while h.step(mut s, mut w) {
+            crew.look(mut w)
+            if start {
+                let more: u64 = crew.grow(w)
+                if more > 0 {
+                    let rest: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
+                    let _all: Vec<bool> = std.tasks.run_workers<bool>(more + 1, |k: u64| -> bool { h.work(k, rest, crew, last); true })
+                    let _ = std.sync.Mutex.into_inner(move rest)
+                    return
+                }
+            }
+        }
         if crew.finish(mut w) {
             if last || w.out.quit { finish(mut w.out) }
             crew.leave(mut w)

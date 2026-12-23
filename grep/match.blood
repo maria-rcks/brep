@@ -23,6 +23,9 @@ priv const SMALL: u64 = 393216
 /// Blocks smaller than this are quicker without the engine even once it is there.
 priv const TINY: u64 = 32768
 
+/// The same for a pattern without any text to look for, where every byte goes through a matcher.
+priv const TINY_BARE: u64 = 2048
+
 /// The same for finding every match within lines.
 priv const SMALL_SPANS: u64 = 2048
 
@@ -120,7 +123,7 @@ priv fn MatchWork.ready(mut w: MatchWork, m: Matching, choice: Choice, spans: bo
         // Every place in a line may have to be tried, so the engine pays off sooner.
         w.spent_on_spans += size
         if w.spent_on_spans < SMALL_SPANS { return w.use_exact(m) }
-    } else if size < TINY && (w.has_lazy(m) || m.needles.len() > 0) {
+    } else if size < (if m.needles.len() > 0 { TINY } else { TINY_BARE }) && (m.needles.len() > 0 || w.has_lazy(m)) {
         let _ = w.use_exact(m)
         return .Exact
     } else if m.engine is .None && w.engine is .None && !w.engine_refused {
