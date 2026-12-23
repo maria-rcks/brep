@@ -54,6 +54,10 @@ A call that brep doesn't cover starts the original, before anything is printed o
 - **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
 - **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
 
+## Many patterns
+
+With more than 56 words (40 with `-i`) or 8 other patterns for single files, or 64 for folders, grep goes to the original, which is quicker there. Without an original brep answers, only slowly: 500 regular expressions over 6 MB take seconds.
+
 ## Known differences
 
 - grep, a file whose first NUL byte comes after 96 KiB: which lines are printed before `binary file matches` can differ. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.

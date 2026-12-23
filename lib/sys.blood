@@ -12,12 +12,14 @@ pub struct TimeSpec { sec: i64, nsec: i64 }
 @repr(C)
 pub struct Limit { now: u64, most: u64 }
 
+/// A line from `from` to `to`, for lines.c.
+@derive(Copy)
+@repr(C)
+pub struct Span { from: u64, to: u64 }
+
 /// How a program ended, as `wait` says it, or `why` it couldn't start.
 @derive(Copy)
 @repr(C)
-/// A line from `from` to `to`, for lines.c.
-pub struct Span { from: u64, to: u64 }
-
 pub struct Fate { status: i32, why: i32 }
 
 pub shareable extern service Sys {

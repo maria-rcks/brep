@@ -65,7 +65,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
             if !plain { fail Defer {} }
         }
     }
-    settle(move g, move c, move rules)?
+    settle(move g, move c, move rules, args)?
 }
 
 priv fn number(v: [u8]) -> u64 fails { Defer } {
@@ -301,8 +301,14 @@ priv fn Given.leave_input(g: Given) needs { textlib.Sys } {
 /// From this many whole lines on, a table is quicker than looking for each.
 priv const TABLE_FROM: u64 = 2
 
+/// More plain texts, or other patterns, than this take our matcher longer than the original.
+priv const MANY_TEXTS: u64 = 56
+priv const MANY_FOLDED: u64 = 40
+priv const MANY_PATTERNS: u64 = 8
+priv const MANY_IN_FOLDERS: u64 = 64
+
 /// How the options act on each other, as in GNU grep's `main`.
-priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let from: u64 = 0
     if !g.have_pattern {
         if g.operands.len() == 0 { fail Defer {} }
@@ -365,6 +371,10 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, g.fold)?
+    // The original is much quicker with many. In folders it has only one thread, so there it takes more.
+    // Without it we answer all the same.
+    let many: u64 = if c.recursive { MANY_IN_FOLDERS } else if tree.all_literal { if g.fold { MANY_FOLDED } else { MANY_TEXTS } } else { MANY_PATTERNS }
+    if tree.patterns > many { textlib.try_original("grep", args) }
     // glibc carries over what it learned from other lines, and then finds other text.
     if (spans || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?

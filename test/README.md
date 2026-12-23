@@ -24,6 +24,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `failing.sh` | one call to the kernel fails while find deletes |
 | `swapped.py` | `-delete` while somebody swaps folders for links |
 | `few-files.sh` | few open files allowed, in a container where all threads share them |
+| `many-patterns.sh` | 2 to 500 patterns, in a file and in a folder: same answers, and not much slower |
 | `slow.sh` | endless lines, growing files, late zero bytes and little memory: same answers, and not much slower |
 | `archive.py` | a damaged archive of locales |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
