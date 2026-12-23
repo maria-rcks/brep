@@ -1,6 +1,6 @@
 # Testing grep and find
 
-Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.19 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
+Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.20 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
 
 | File | What it does |
 |---|---|
@@ -9,6 +9,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
+| `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |
 | `climb.py`, `opponents.sh` | times every kind of call beside GNU, ripgrep, ugrep, fd and Blood's bgrep and bfd, which the second one fetches |

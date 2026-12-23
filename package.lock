@@ -4,9 +4,9 @@ Lock {
       name: "bgrep"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:099698acec8b28abacb41841b2d225f1d1153263a64d66e8f2f6f5986c97b124"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
+      hash: "blake3:2abe06fe64d3cc0fdcab90ff8aa0ba26dc10a33686a166c586f14a84a5b267ee"
       path: "apps/bgrep"
       deps: ["regex", "walk"]
       caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
@@ -16,8 +16,8 @@ Lock {
       name: "regex"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
       hash: "blake3:414ca27c1349d9c1661d3c61d97cf043714687144f7b5edb557e6b83f70ed44d"
       path: "pkg/regex"
     }
@@ -25,7 +25,7 @@ Lock {
       name: "walk"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
       hash: "blake3:93dabafa80fafaf00dbc83bd6d2d36e446a9a8f9e37697cdaa3f169ce7d051b0"
       path: "pkg/walk"
       caps: [.Env, .Fs]

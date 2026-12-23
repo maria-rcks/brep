@@ -9,7 +9,7 @@ It is checked against GNU grep 3.11 and findutils 4.10 on Debian 13. Early work,
 
 ## Build
 
-You need Blood 0.0.19, clang 16 or newer, lld and musl-dev.
+You need Blood 0.0.20, clang 16 or newer, lld and musl-dev.
 
 ```sh
 ./build        # makes dist/linux-x86_64/grep and find
