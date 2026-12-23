@@ -83,15 +83,17 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             }
         }
         .Print | .Print0 => {
-            o.data.push_bytes(v.path)
+            if e.shown && t.what is .Print { textlib.push_shown(mut o.data, v.path, utf8) } else { o.data.push_bytes(v.path) }
             o.data.push_byte(if t.what is .Print { '\n' } else { 0u8 })
+            if e.shown { o.room() }
             true
         }
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 if e.formats[t.a][i].field is .Size { if !v.status(utf8, mut o) { return false } }
             }
-            for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o) }
+            for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o, e.shown, utf8) }
+            if e.shown { o.room() }
             true
         }
         .Prune => {
@@ -113,26 +115,32 @@ priv fn Visit.size(v: Visit) -> u64 {
     match v.stat { .Some(st) => std.sys.stat_size(st).to_u64(), .None => 0 }
 }
 
-priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out) {
+/// Prints a name, `shown` on a terminal.
+priv fn put(mut o: textlib.Out, name: [u8], shown: bool, utf8: bool) {
+    if shown { textlib.push_shown(mut o.data, name, utf8) } else { o.data.push_bytes(name) }
+}
+
+/// `shown` on a terminal.
+priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: bool) {
     match p.field {
         .Text => o.data.push_bytes(p.text),
-        .Path => o.data.push_bytes(v.path),
+        .Path => put(mut o, v.path, shown, utf8),
         // A starting point keeps one trailing slash.
         .Name => {
             let end: u64 = v.name_from + v.name().len
-            if end < v.path.len() { end += 1 }
-            o.data.push_bytes(v.path.view_range(v.name_from, end))
+            if end < v.path.len() && v.path.byte(v.name_from) != '/' { end += 1 }
+            put(mut o, v.path.view_range(v.name_from, end), shown, utf8)
         }
         .Folder => {
-            // Up to the last slash, or `.` without one.
-            if v.name_from == 0 { o.data.push_byte('.') }
-            else if v.name_from == 1 { o.data.push_byte('/') }
-            else { o.data.push_bytes(v.path.view_range(0, v.name_from - 1)) }
+            // What comes before the name, or `.`. A starting point of one letter, as in `d/`, is
+            // its own folder in GNU find, and `/` has none.
+            let slash: Option<u64> = if v.name_from > 0 { .Some(v.name_from - 1) } else if v.name().len == 1 { std.bytes.rfind_byte(v.path, '/') } else { .None }
+            match slash { .Some(at) => put(mut o, v.path.view_range(0, at), shown, utf8), .None => o.data.push_byte('.') }
         }
         .Below => {
             let from: u64 = v.root_len
             if from < v.path.len() && v.path.byte(from) == '/' { from += 1 }
-            o.data.push_bytes(v.path.view_range(if from < v.path.len() { from } else { v.path.len() }, v.path.len()))
+            put(mut o, v.path.view_range(if from < v.path.len() { from } else { v.path.len() }, v.path.len()), shown, utf8)
         }
         .Size => o.data.push_u64(v.size()),
         .Kind => o.data.push_byte(match v.kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' }),

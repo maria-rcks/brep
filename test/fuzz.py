@@ -104,13 +104,13 @@ def fexp(r,d):
         return r.choice([lambda:['-name',r.choice(['*.ts','*','a*','.*','*.t[sx]t','[!a]*','?','??*','src','*é*','.git','node_modules','*.TXT','-n','[a-c]*','*\u65e5*'])],
           lambda:['-iname',r.choice(['*.txt','K*','i*','*S','[A-C]*','make*'])],lambda:['-path',r.choice(['*/src/*','./a*','*node_modules*','*/.git','d*','*/*/*'])],lambda:['-ipath','*SRC*'],
           lambda:['-type',r.choice('ffddlp')],lambda:['-size',r.choice(['0','+0','1','-2','+1k','512c','-1M','+1M','2b','1k'])],lambda:['-mtime',r.choice(['0','1','+1','-1','-3','+0'])],lambda:['-mmin',r.choice(['-2','+5','-60','50'])],
-          lambda:['-true'],lambda:['-prune'],lambda:['-print'],lambda:['-print0'],lambda:['-printf',r.choice(['%p\\n','%f %s\\n','%h|%P|%d|%y\\n','%%x\\t%p\\0'])],lambda:['-false']]+([lambda:['-quit']] if r.random()<.15 else []))()
+          lambda:[r.choice(['-path','-ipath']),r.choice(['*/','src/','./','A/'])],lambda:['-true'],lambda:['-prune'],lambda:['-print'],lambda:['-print0'],lambda:['-printf',r.choice(['%p\\n','%f %s\\n','%h|%P|%d|%y\\n','%%x\\t%p\\0'])],lambda:['-false']]+([lambda:['-quit']] if r.random()<.15 else []))()
     if k<.72: return fexp(r,d-1)+['-o']+fexp(r,d-1)
     if k<.82: return [r.choice(['!','-not'])]+fexp(r,d-1)
     if k<.9: return ['(']+fexp(r,d-1)+[')']
     return fexp(r,d-1)+r.choice([[],['-a']])+fexp(r,d-1)
 def fcase(r):
-    a=r.choice([[],['.'],['.'],['.'],['a'],['src','.'],['nope','.'],['./'],['src/'],['src//'],['..//x','b.txt'],['.','.git']])
+    a=r.choice([[],['.'],['.'],['.'],['a'],['src','.'],['nope','.'],['./'],['src/'],['src//'],['a/'],['a//','./a/'],['./src/','../t'],['/dev/null','src/a/'],['..//x','b.txt'],['.','.git']])
     e=[]
     if r.random()<.3: e+=['-maxdepth',str(r.choice([0,1,1,2,3]))]
     if r.random()<.1: e+=['-mindepth',str(r.choice([1,1,2]))]

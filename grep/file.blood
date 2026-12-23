@@ -37,6 +37,9 @@ pub struct Settings {
     null_names: bool = false
     utf8: bool = true
     group: std.bytes.Bytes
+    paint: Paint
+    /// Show each line at once: on a terminal, and with `--line-buffered`.
+    live: bool = false
     recursive: bool = false
     /// No file was named, so this searches `.`.
     implied_root: bool = false
@@ -93,23 +96,11 @@ priv fn is_text(d: [u8]) -> bool {
     while at < d.len {
         at = std.bytes.find_non_ascii(d, at, d.len)
         if at == d.len { break }
-        let width: u64 = std.bytes.utf8_step(d, at) catch { std.Malformed { .. } => long_form(d, at) }
+        let width: u64 = std.bytes.utf8_step(d, at) catch { std.Malformed { .. } => textlib.long_form(d, at) }
         if width == 0 { return false }
         at += width
     }
     true
-}
-
-/// The width of an old long form at `at`, or 0.
-pub fn long_form(d: [u8], at: u64) -> u64 {
-    let b: u8 = d[at]
-    if b < 0xF4u8 || b > 0xFDu8 || at + 1 >= d.len { return 0 }
-    let n: u64 = if b < 0xF8u8 { 4 } else if b < 0xFCu8 { 5 } else { 6 }
-    if at + n > d.len { return 0 }
-    for i in 1..n { if (d[at + i] & 0xC0u8) != 0x80u8 { return 0 } }
-    let next: u8 = d[at + 1]
-    if (b == 0xF4u8 && next < 0x90u8) || (b == 0xF8u8 && next < 0x88u8) || (b == 0xFCu8 && next < 0x84u8) { return 0 }
-    n
 }
 
 /// What comes before a line. False when the line isn't text, and then nothing is printed.
@@ -119,18 +110,17 @@ priv fn Search.head(mut s: Search, c: Settings, mut o: textlib.Out, from: u64, t
         s.bad_text = true
         return false
     }
-    if s.show_name {
-        o.data.push_bytes(s.name)
-        o.data.push_byte(if c.null_names { 0u8 } else { sep })
-    }
+    if s.show_name { c.put_name(mut o.data, s.name, sep) }
     if c.line_number {
         if s.counted_to < line_end {
             s.count_to(from)
             s.lines += 1
             s.counted_to = line_end
         }
+        c.paint.start(mut o.data, c.paint.number)
         o.number(s.lines)
-        o.data.push_byte(sep)
+        c.paint.end(mut o.data, c.paint.number)
+        c.put_sep(mut o.data, sep)
     }
     true
 }
@@ -143,7 +133,7 @@ priv fn Search.line(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
         if selected != c.invert && !s.parts(c, m, mut o, from, to, if c.invert { '-' } else { ':' }) { return }
     } else {
         if !s.head(c, mut o, from, to - 1, to, sep) { return }
-        o.data.push_bytes(s.buf.view_range(from, to))
+        if c.paint.on { s.painted(c, m, mut o, from, to, selected) } else { o.data.push_bytes(s.buf.view_range(from, to)) }
     }
     o.room()
     s.last_out = .Some(to)
@@ -162,7 +152,7 @@ priv fn Search.parts(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out
             continue
         }
         if !s.head(c, mut o, from + h.from, from + h.to, to, sep) { return false }
-        o.data.push_bytes(s.buf.view_range(from + h.from, from + h.to))
+        c.paint.put(mut o.data, if c.invert { c.paint.context_match } else { c.paint.selected_match }, s.buf.view_range(from + h.from, from + h.to))
         o.data.push_byte('\n')
         o.room()
         at = h.to
@@ -236,7 +226,7 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
     let most: Option<u64> = if c.invert { .None } else if s.first_only { .Some(1) } else if s.left == std.u64.MAX { .None } else { .Some(s.left) }
     let hits: Vec<Hit> = std.mem.take(mut s.hits)
     m.lines_into(mut s.work, s.buf.view_range(from, to), most, mut hits)
-    if !c.invert && !c.only_matching && !s.quiet && c.before < 0 && c.after < 0 && s.left == std.u64.MAX && hits.len() > 0 {
+    if !c.invert && !c.only_matching && !c.paint.on && !s.quiet && c.before < 0 && c.after < 0 && s.left == std.u64.MAX && hits.len() > 0 {
         s.print_all(c, mut o, hits, from, to)
         let n: u64 = hits.len()
         s.hits = hits
@@ -574,10 +564,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     let r: Outcome = s.run(c, m, mut o, fd, size, false, start)
     if o.quit { return .Searched }
     if c.count {
-        if s.show_name {
-            o.data.push_bytes(s.name)
-            o.data.push_byte(if c.null_names { 0u8 } else { ':' })
-        }
+        if s.show_name { c.put_name(mut o.data, s.name, ':') }
         o.data.push_u64(r.selected)
         o.data.push_byte('\n')
         o.room()
@@ -586,8 +573,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     if c.listing is .None {
         if fd == 0 { s.leave_input(c, mut o, r, seekable) }
     } else if (r.selected > 0) == (c.listing is .Matching) {
-        o.data.push_bytes(s.name)
-        o.data.push_byte(if c.null_names { 0u8 } else { '\n' })
+        c.put_name(mut o.data, s.name, '\n')
         o.room()
     }
     .Searched

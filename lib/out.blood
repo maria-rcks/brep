@@ -70,6 +70,8 @@ pub struct Out {
     quit: bool
     /// Something couldn't be looked up, and what the original says then depends on its inner order.
     odd: bool
+    /// Bytes to write at once. Fewer wait for more.
+    full_at: u64
     /// Why the last write that failed did, or 0.
     broken: i32
     /// Some output since the last message couldn't be written.
@@ -106,7 +108,7 @@ pub fn Out.forget(mut o: Out) {
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, broken: 0, lost: false,
     }
 }
 
@@ -114,7 +116,7 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 pub fn Out.empty() -> Out {
     Out {
         failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct: false, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, broken: 0, lost: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, full_at: FLUSH_AT, broken: 0, lost: false,
     }
 }
 
@@ -196,9 +198,12 @@ priv fn Out.write(mut o: Out, n: u64) -> i32 needs { std.os.Libc, Sys } {
     if at < n { write_out(o.data.view_range(at, n)) } else { 0 }
 }
 
+/// From now on, write every line when it is complete.
+pub fn Out.show_at_once(mut o: Out) { o.full_at = 1 }
+
 /// Before waiting for more input: passes on the whole blocks, as the C library would have by now.
 pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
-    let n: u64 = o.data.len() / BLOCK * BLOCK
+    let n: u64 = if o.full_at < BLOCK { o.data.len() } else { o.data.len() / BLOCK * BLOCK }
     if !o.direct || n == 0 { return }
     o.written = true
     let code: i32 = o.write(n)
@@ -208,7 +213,7 @@ pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
 
 @inline
 pub fn Out.room(mut o: Out) needs { std.os.Libc, Sys } {
-    if o.data.len() >= FLUSH_AT { if o.direct { o.flush() } else if o.data.len() >= HELD_BLOCK { o.next_block() } }
+    if o.data.len() >= o.full_at { if o.direct { o.flush() } else if o.data.len() >= HELD_BLOCK { o.next_block() } }
 }
 
 /// Held output goes on in another block after this many bytes.
@@ -439,7 +444,7 @@ pub fn push_quoted(mut out: std.bytes.Bytes, name: [u8], utf8: bool) {
         let width: u64 = 1
         if b >= 128u8 && utf8 {
             width = std.bytes.utf8_step(name, i) catch { std.Malformed { .. } => 0 }
-            if width > 0 {
+            if width > 0 && is_printable(decode(name, i, width)) {
                 if width == 3 && name[i] == 0xE2u8 && name[i + 1] == 0x80u8 && name[i + 2] == 0x99u8 { out.push_byte('\\') }
                 out.push_bytes(name[i..i + width])
                 i += width

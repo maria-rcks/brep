@@ -30,11 +30,20 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 `heap.c` replaces musl's `malloc`, which has one lock for all threads.
 
+## Terminals
+
+- **grep:** `--color` and `GREP_COLORS` as GNU grep reads them (`paint.blood`). On a terminal, and with `--line-buffered`, each line is written at once.
+- **find:** on a terminal a question mark stands for each character that it can't show (`lib/printable.blood`), but not with `-print0`. When input is a terminal, it warns about options in the wrong place.
+
+## The original, or none
+
+A call that brep doesn't cover starts the original, before anything is printed or read. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark, or one that can't be read, is passed over.
+
 ## What the originals still answer
 
-- **grep:** `-P`, `-w`, `-b`, `-z`, `-f`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `--line-buffered`, `--color=always`, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
+- **grep:** `-P`, `-w`, `-b`, `-z`, `-f`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `GREP_COLOR` with colour, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
 - **find:** `-exec`, `-delete`, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
-- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; output to a terminal, `--help`, `--version`, and any error in the command line.
+- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
 
 ## Known differences
 

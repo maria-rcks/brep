@@ -1,6 +1,9 @@
-/// GNU grep's command line. Options that are rare, or that print help, warnings or colour, fail
+/// GNU grep's command line. Options that are rare, or that print help or warnings, fail
 /// with [[Defer]].
 namespace gnugrep
+
+@derive(Copy, Eq)
+priv enum Colour { Never, Always, Terminal }
 
 /// Options as they were given, before they are settled against each other.
 priv struct Given {
@@ -15,6 +18,7 @@ priv struct Given {
     count: bool = false
     quiet: bool = false
     context: i64 = -1
+    colour: Colour = .Never
     operands: Vec<std.bytes.Bytes>
 }
 
@@ -25,7 +29,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
     let g: Given = Given { patterns: [], operands: [] }
-    let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), utf8 }
+    let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8 }
     let rules: Rules = Rules { files: NameRules.new(), folders: NameRules.new(), files_named: NameRules.new(), folders_named: NameRules.new() }
     let i: u64 = 0
     while i < args.len() {
@@ -171,10 +175,25 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         return
     }
     if name == "color" || name == "colour" {
-        // `auto` colours only a terminal, and that goes to the original anyway.
-        let when: [u8] = if has_value { a[eq + 1..] } else { b"auto" }
-        for w in ["auto", "tty", "if-tty", "never", "no", "none"] { if std.bytes.eq(when, std.bytes.of_str(w)) { return } }
-        fail Defer {}
+        let when: str = if has_value { std.bytes.to_str(a[eq + 1..]) catch { std.Malformed { .. } => fail Defer {} } } else { "auto" }
+        g.colour = match when {
+            "always" => .Always,
+            "yes" => .Always,
+            "force" => .Always,
+            "never" => .Never,
+            "no" => .Never,
+            "none" => .Never,
+            "auto" => .Terminal,
+            "tty" => .Terminal,
+            "if-tty" => .Terminal,
+            _ => fail Defer {},
+        }
+        return
+    }
+    if name == "line-buffered" {
+        if has_value { fail Defer {} }
+        c.live = true
+        return
     }
     let v: std.bytes.Bytes = std.bytes.Bytes.new()
     if has_value { v.push_bytes(a[eq + 1..]) } else {
@@ -207,7 +226,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
 }
 
 /// How the options act on each other, as in GNU grep's `main`.
-priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs { std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let from: u64 = 0
     if !g.have_pattern {
         if g.operands.len() == 0 { fail Defer {} }
@@ -228,11 +247,24 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         if !ok { fail Defer {} }
         let kind: u32 = std.sys.stat_mode(st).to_u32() & 0xF000u32
         if kind == 0x8000u32 { c.out_file = .Some((std.sys.stat_dev(st), std.sys.stat_ino(st))) }
-        if kind == 0x2000u32 {
-            // Only `/dev/null` is a character device worth handling here. A terminal may want colour.
-            if std.sys.stat_rdev(st) == 0x103 { to_null = true } else { fail Defer {} }
-        }
+        if kind == 0x2000u32 && std.sys.stat_rdev(st) == 0x103 { to_null = true }
     }
+    let terminal: bool = !to_null && textlib.Sys.is_terminal(1) != 0
+    if terminal { c.live = true }
+    c.paint.on = match g.colour {
+        .Always => true,
+        .Never => false,
+        .Terminal => terminal && (match std.os.env_bytes("TERM") { .Some(t) => !std.bytes.eq(t, b"dumb"), .None => false }),
+    }
+    if c.paint.on {
+        // It draws a warning.
+        if textlib.is_set("GREP_COLOR") { fail Defer {} }
+        if std.os.env_bytes("GREP_COLORS") is .Some(v) { c.paint.read(v) }
+        c.group.clear()
+        c.paint.put(mut c.group, c.paint.sep, b"--")
+        c.group.push_byte('\n')
+    }
+    let spans: bool = c.only_matching || c.paint.on
     let settled: bool = g.quiet || to_null
     c.listing = if settled { .None } else { g.listing }
     c.count = g.count && !settled && c.listing is .None
@@ -242,12 +274,14 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     if c.before < 0 { c.before = g.context }
     c.with_name = if g.names != 0 { .Some(g.names > 0) } else if files.len() > 1 { .Some(true) } else if c.recursive { .None } else { .Some(false) }
     // The original still prints matches from the lines after the last one.
-    if c.only_matching && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
+    if spans && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
     // Then nothing can be selected, and the original doesn't even open the files.
-    if c.invert && !g.whole_line && g.patterns.len() == 1 && g.patterns[0].len() == 0 { fail Defer {} }
+    let all: bool = c.invert && !g.whole_line && !(c.listing is .Others)
+    for p in g.patterns { all = all && p.len() == 0 }
+    if all { textlib.Sys.exit_now(1) }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, g.fold)?
     // glibc carries over what it learned from other lines, and then finds other text.
-    if (c.only_matching || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
+    if (spans || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
     Plan { settings: c, matching, rules, files }
 }

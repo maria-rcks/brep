@@ -10,6 +10,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
 | `locales.py` | every mix of locale variables a login may set, installed or not |
+| `terminal.py` | colour, and input and output on a terminal, with names that it can't show |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |

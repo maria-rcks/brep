@@ -37,16 +37,24 @@ pub struct Expression {
     max_depth: u64 = std.u64.MAX
     /// Some action prints by itself, so matches aren't printed as well.
     prints: bool = false
+    /// Output is a terminal, so names lose what it can't show.
+    shown: bool = false
+    /// To say before the walk begins.
+    warnings: std.bytes.Bytes
+    /// Input is a terminal. Only then does the original give most of its warnings.
+    typed: bool
     now: textlib.TimeSpec
 }
 
-priv struct Reader { args: Vec<std.bytes.Bytes>, at: u64, depth: u64 }
+/// `first` is the first argument that isn't a global option.
+priv struct Reader { args: Vec<std.bytes.Bytes>, at: u64, depth: u64, roots: Vec<std.bytes.Bytes>, utf8: bool, first: Option<str> }
 
-pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64) -> Expression needs { std.os.Libc, textlib.Sys } fails { Defer } {
+pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.bytes.Bytes>, utf8: bool) -> Expression needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { terms: [], texts: [], formats: [], root: 0, now }
-    let r: Reader = Reader { args: args.clone(), at: from, depth: 0 }
+    let e: Expression = Expression { terms: [], texts: [], formats: [], root: 0, warnings: std.bytes.Bytes.new(), typed, now }
+    let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
     if from == args.len() {
         e.root = e.add(Term { what: .True })
     } else {
@@ -100,6 +108,7 @@ priv fn is_both(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-
 priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
     let left: u64 = e.both(mut r)?
     while is_either(r.word()) {
+        r.begin()?
         r.at += 1
         let right: u64 = e.both(mut r)?
         left = e.add(Term { what: .Or, a: left, b: right })
@@ -110,7 +119,7 @@ priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer
 priv fn Expression.both(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
     let left: u64 = e.one(mut r)?
     while r.at < r.args.len() && !is_either(r.word()) && !std.bytes.eq(r.word(), b")") {
-        if is_both(r.word()) { r.at += 1 }
+        if is_both(r.word()) { r.begin()?; r.at += 1 }
         let right: u64 = e.one(mut r)?
         left = e.add(Term { what: .And, a: left, b: right })
     }
@@ -125,10 +134,21 @@ priv fn Reader.next(mut r: Reader) -> Vec<u8> fails { Defer } {
     v
 }
 
+/// The word at hand isn't a global option.
+priv fn Reader.begin(mut r: Reader) fails { Defer } {
+    if r.first is .None { r.first = .Some(std.bytes.to_str(r.word()) catch { std.Malformed { .. } => fail Defer {} }) }
+}
+
 priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
     r.depth += 1
     if r.depth > 5000 { fail Defer {} }
     let w: Vec<u8> = r.next()?
+    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth")
+    if global { if r.first is .Some(first) { e.warn_late(std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }, first) } } else {
+        r.at -= 1
+        r.begin()?
+        r.at += 1
+    }
     if std.bytes.eq(w, b"!") || std.bytes.eq(w, b"-not") {
         let a: u64 = e.one(mut r)?
         return e.add(Term { what: .Not, a })
@@ -140,11 +160,11 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
     }
     let name: str = std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }
     match name {
-        "-name" => e.pattern(.Name, r.next()?)?,
-        "-iname" => e.pattern(.FoldName, r.next()?)?,
-        "-path" => e.pattern(.Path, r.next()?)?,
-        "-wholename" => e.pattern(.Path, r.next()?)?,
-        "-ipath" => e.pattern(.FoldPath, r.next()?)?,
+        "-name" => e.pattern(.Name, name, r.next()?, r.roots, r.utf8)?,
+        "-iname" => e.pattern(.FoldName, name, r.next()?, r.roots, r.utf8)?,
+        "-path" => e.pattern(.Path, name, r.next()?, r.roots, r.utf8)?,
+        "-wholename" => e.pattern(.Path, name, r.next()?, r.roots, r.utf8)?,
+        "-ipath" => e.pattern(.FoldPath, name, r.next()?, r.roots, r.utf8)?,
         "-type" => {
             let t: Vec<u8> = r.next()?
             if t.len() != 1 { fail Defer {} }
@@ -181,11 +201,25 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
     }
 }
 
-priv fn Expression.pattern(mut e: Expression, kind: Test, text: Vec<u8>) -> u64 fails { Defer } {
+/// What the original says about a global option behind other arguments.
+priv fn Expression.warn_late(mut e: Expression, option: str, first: str) {
+    if !e.typed { return }
+    e.warnings.push_str("find: warning: you have specified the global option ${option} after the argument ${first}, but global options are not positional, i.e., ${option} affects tests specified before it as well as those specified after it.  Please specify global options before other arguments.\n")
+}
+
+priv fn Expression.pattern(mut e: Expression, kind: Test, option: str, text: Vec<u8>, roots: Vec<std.bytes.Bytes>, utf8: bool) -> u64 fails { Defer } {
     for b in text { if b == '\\' { fail Defer {} } }
     let fold: bool = kind is .FoldName | .FoldPath
-    // The original warns about a slash in a name, which never matches.
-    if kind is .Name | .FoldName { if std.bytes.find_byte(text, 0, text.len(), '/') < text.len() { fail Defer {} } }
+    if kind is .Name | .FoldName {
+        if e.typed && text.len() > 1 && std.bytes.find_byte(text, 0, text.len(), '/') < text.len() {
+            let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
+            e.warnings.push_str("find: warning: ${l}${option}${q} matches against basenames only, but the given pattern contains a directory separator (${l}/${q}), thus the expression will evaluate to false all the time.  Did you mean ${l}${if fold { "-iwholename" } else { "-wholename" }}${q}?\n")
+        }
+    } else if text.len() > 0 && text[text.len() - 1] == '/' && !is_root(text, roots, fold, utf8) {
+        e.warnings.push_str("find: warning: ${option} ")
+        e.warnings.push_bytes(text)
+        e.warnings.push_str(" will not match anything because it ends with /.\n")
+    }
     let set: bool = std.bytes.find_byte(text, 0, text.len(), '[') < text.len()
     if (set || fold) && !std.bytes.is_ascii(text) { fail Defer {} }
     if set {
@@ -195,6 +229,12 @@ priv fn Expression.pattern(mut e: Expression, kind: Test, text: Vec<u8>) -> u64 
     }
     e.texts.push(textlib.Glob.new(text))
     e.add(Term { what: kind, a: e.texts.len() - 1 })
+}
+
+/// Whether the pattern matches a starting point, which keeps its slash at the end.
+priv fn is_root(text: Vec<u8>, roots: Vec<std.bytes.Bytes>, fold: bool, utf8: bool) -> bool {
+    for x in roots { if textlib.matches_glob(text, x, fold, utf8) { return true } }
+    false
 }
 
 priv fn whole(v: Vec<u8>) -> u64 fails { Defer } {

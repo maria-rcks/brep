@@ -21,6 +21,7 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
     let s: Search = Search.new()
     let o: textlib.Out = textlib.Out.direct(write_failure())
     let c: Settings = p.settings
+    if c.live { o.show_at_once() }
     let here: bool = p.files.len() == 0
     c.implied_root = here && c.recursive
     if here { p.files.push(std.bytes.Bytes.from_vec(std.bytes.of_str(if c.recursive { "." } else { "-" }))) }

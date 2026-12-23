@@ -1,0 +1,110 @@
+/// Colours, as `--color` and `GREP_COLORS` ask for them.
+namespace gnugrep
+
+/// The numbers between `ESC [` and `m` for each kind of text. Empty leaves it plain.
+pub struct Paint {
+    on: bool = false
+    /// Clear to the end of the line after each change, unless `ne` is set.
+    erase: bool = true
+    /// `rv`: under `-v`, the colours of selected and of context lines change places.
+    swap: bool = false
+    selected_match: std.bytes.Bytes
+    context_match: std.bytes.Bytes
+    selected_line: std.bytes.Bytes
+    context_line: std.bytes.Bytes
+    name: std.bytes.Bytes
+    number: std.bytes.Bytes
+    sep: std.bytes.Bytes
+}
+
+priv fn text(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(s)) }
+
+pub fn Paint.new() -> Paint {
+    Paint { selected_match: text("01;31"), context_match: text("01;31"), selected_line: text(""), context_line: text(""), name: text("35"), number: text("32"), sep: text("36") }
+}
+
+/// Reads `GREP_COLORS`, up to the first part that isn't understood.
+pub fn Paint.read(mut p: Paint, v: [u8]) {
+    let at: u64 = 0
+    while at < v.len {
+        let end: u64 = std.bytes.find_byte(v, at, v.len, ':')
+        let eq: u64 = std.bytes.find_byte(v, at, end, '=')
+        let name: [u8] = v[at..eq]
+        // Nothing at all is skipped, but a value needs a name.
+        if eq == at && eq < end { return }
+        if eq < end { for b in v[eq + 1..end] { if (b < '0' || b > '9') && b != ';' { return } } }
+        if std.bytes.eq(name, b"rv") { p.swap = true } else if std.bytes.eq(name, b"ne") { p.erase = false } else if eq < end {
+            let value: std.bytes.Bytes = std.bytes.Bytes.new()
+            value.push_bytes(v[eq + 1..end])
+            if std.bytes.eq(name, b"mt") {
+                p.selected_match = value.clone()
+                p.context_match = value
+            } else if std.bytes.eq(name, b"ms") { p.selected_match = value }
+            else if std.bytes.eq(name, b"mc") { p.context_match = value }
+            else if std.bytes.eq(name, b"sl") { p.selected_line = value }
+            else if std.bytes.eq(name, b"cx") { p.context_line = value }
+            else if std.bytes.eq(name, b"fn") { p.name = value }
+            else if std.bytes.eq(name, b"ln") { p.number = value }
+            else if std.bytes.eq(name, b"se") { p.sep = value }
+        }
+        at = end + 1
+    }
+}
+
+pub fn Paint.start(p: Paint, mut to: std.bytes.Bytes, colour: [u8]) {
+    if !p.on || colour.len == 0 { return }
+    to.push_str("\u{1b}[")
+    to.push_bytes(colour)
+    to.push_str(if p.erase { "m\u{1b}[K" } else { "m" })
+}
+
+pub fn Paint.end(p: Paint, mut to: std.bytes.Bytes, colour: [u8]) {
+    if !p.on || colour.len == 0 { return }
+    to.push_str(if p.erase { "\u{1b}[m\u{1b}[K" } else { "\u{1b}[m" })
+}
+
+pub fn Paint.put(p: Paint, mut to: std.bytes.Bytes, colour: [u8], what: [u8]) {
+    p.start(mut to, colour)
+    to.push_bytes(what)
+    p.end(mut to, colour)
+}
+
+/// The name of a file and what comes after it.
+pub fn Settings.put_name(c: Settings, mut to: std.bytes.Bytes, name: [u8], sep: u8) {
+    c.paint.put(mut to, c.paint.name, name)
+    if c.null_names { to.push_byte(0u8) } else if sep == '\n' { to.push_byte(sep) } else { c.put_sep(mut to, sep) }
+}
+
+pub fn Settings.put_sep(c: Settings, mut to: std.bytes.Bytes, sep: u8) {
+    c.paint.start(mut to, c.paint.sep)
+    to.push_byte(sep)
+    c.paint.end(mut to, c.paint.sep)
+}
+
+/// Prints a line with its matches in colour. `from..to` includes the newline.
+pub fn Search.painted(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64, selected: bool) {
+    let line: [u8] = if selected != (c.invert && c.paint.swap) { c.paint.selected_line } else { c.paint.context_line }
+    let match_: [u8] = if selected { c.paint.selected_match } else { c.paint.context_match }
+    let end: u64 = to - 1
+    let done: u64 = from
+    if selected != c.invert && match_.len > 0 {
+        let choice: Choice = m.span_choice(mut s.work, s.buf.view_range(from, end))
+        let at: u64 = 0
+        while at < end - from {
+            let .Some(h) = m.find_span(choice, mut s.work, s.buf.view_range(from, end), at) else { break }
+            if h.to == h.from { at = h.from + 1; continue }
+            c.paint.start(mut o.data, line)
+            o.data.push_bytes(s.buf.view_range(done, from + h.from))
+            c.paint.put(mut o.data, match_, s.buf.view_range(from + h.from, from + h.to))
+            done = from + h.to
+            at = h.to
+        }
+    }
+    // The end of the line stays out of it, with the return of a Windows line.
+    let rest: u64 = if end > done && s.buf.byte(end - 1) == '\r' { end - 1 } else { end }
+    if rest > done && line.len > 0 {
+        c.paint.put(mut o.data, line, s.buf.view_range(done, rest))
+        done = rest
+    }
+    o.data.push_bytes(s.buf.view_range(done, to))
+}

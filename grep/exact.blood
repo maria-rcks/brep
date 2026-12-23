@@ -203,7 +203,7 @@ priv fn char_at(line: [u8], at: u64, utf8: bool, surrogates: bool) -> (Option<u3
     if b < 128u8 || !utf8 { return (.Some(b.to_u32()), 1) }
     let d: std.text.Decoded = std.bytes.decode_utf8_at(line, at) catch {
         std.Malformed { .. } => {
-            let n: u64 = long_form(line, at)
+            let n: u64 = textlib.long_form(line, at)
             if n > 0 { return (.Some(PAST_UNICODE), n) }
             if surrogates && b == 0xEDu8 && at + 2 < line.len && (line[at + 1] & 0xC0u8) == 0x80u8 && (line[at + 2] & 0xC0u8) == 0x80u8 {
                 return (.Some(PAST_UNICODE), 3)

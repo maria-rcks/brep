@@ -148,10 +148,7 @@ pub fn Search.end_part(mut s: Search, c: Settings, mut o: textlib.Out, p: PartRu
     let tail: Option<textlib.Tail> = .None
     if last {
         let count: std.bytes.Bytes = std.bytes.Bytes.new()
-        if c.count && s.show_name {
-            count.push_bytes(s.name)
-            count.push_byte(if c.null_names { 0u8 } else { ':' })
-        }
+        if c.count && s.show_name { c.put_name(mut count, s.name, ':') }
         let binary: std.bytes.Bytes = std.bytes.Bytes.new()
         if !c.text && !c.skip_binary && !c.quiet {
             binary.push_str("grep: ")
