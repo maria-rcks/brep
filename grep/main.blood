@@ -52,11 +52,11 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
 
 /// Writes what is left and ends the process at once, without tidying memory or waiting for threads.
 pub fn finish(mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
-    o.flush()
+    o.end()
     // `-q` ends at the first match with 0, whatever went wrong before it.
     textlib.Sys.exit_now(if o.quit { 0 } else if o.failed { 2 } else if o.matched { 0 } else { 1 })
 }
 
 pub fn write_failure() -> textlib.WriteFailure {
-    textlib.WriteFailure { before: "grep: write error: ", after: "", status: 2 }
+    textlib.WriteFailure { before: "grep: write error: ", at_end: "grep: write error", status: 2 }
 }

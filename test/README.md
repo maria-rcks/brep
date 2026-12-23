@@ -8,12 +8,13 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
+| `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |
 | `suites.sh` | fetches GNU's own test suites and runs them on the originals and on ours |
 | `climb.py`, `opponents.sh` | times every kind of call beside GNU, ripgrep, ugrep, fd and Blood's bgrep and bfd, which the second one fetches |
 | `heap.c` | the allocator and the copying in `heap.c` and `copy.c`, on many threads |
 | `time.sh`, `time.c` | times ours beside the originals, in turn, reading their output through a pipe |
 
-Two builds need fuzzing, because small inputs never reach the engine or the threads in the normal one. For the second, set `SMALL`, `TINY` in `grep/match.blood` and `ALONE_NS` in `lib/sys.blood` to 0, and `FEW` in `grep/tree.blood` to 3.
+Two builds need fuzzing, because small inputs never reach the engine or the threads in the normal one. For the second, set `SMALL`, `TINY` and `TINY_BARE` in `grep/match.blood` and `ALONE_NS` in `find/walk.blood` and `grep/tree.blood` to 0, in `grep/parts.blood` `SPLIT_FROM` to 65536 and `LEAST` and `READ` to 98304, and `FILE_PIECE` in `lib/tree.blood` to 98304.
 
 Never time grep with its output going to `/dev/null`: GNU grep notices and stops at the first match.

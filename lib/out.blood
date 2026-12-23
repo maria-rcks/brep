@@ -30,8 +30,9 @@ pub struct Tail { counts: bool, count: std.bytes.Bytes, binary: std.bytes.Bytes,
 @derive(Copy)
 pub struct Tally { lines: u64 = 0, selected: u64 = 0, hidden: u64 = 0, bad: bool = false, nul: bool = false }
 
-/// What a program says and how it ends when standard output can't be written.
-pub struct WriteFailure { before: str = "", after: str = "", status: i32 = 1 }
+/// What a program says and how it ends when standard output can't be written: `before` with the
+/// reason after it, and `at_end`. With `goes_on` it says so only after it did all the rest.
+pub struct WriteFailure { before: str = "", at_end: str = "", status: i32 = 1, goes_on: bool = false }
 
 pub struct Out {
     failure: WriteFailure
@@ -69,6 +70,10 @@ pub struct Out {
     quit: bool
     /// Something couldn't be looked up, and what the original says then depends on its inner order.
     odd: bool
+    /// Why the last write that failed did, or 0.
+    broken: i32
+    /// Some output since the last message couldn't be written.
+    lost: bool
 }
 
 /// Output that goes straight to standard output.
@@ -101,7 +106,7 @@ pub fn Out.forget(mut o: Out) {
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
     Out {
         failure, in_blocks: 65536,        data: std.bytes.Bytes.with_capacity(if direct { 8192 } else { 512 }), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, broken: 0, lost: false,
     }
 }
 
@@ -109,53 +114,86 @@ priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
 pub fn Out.empty() -> Out {
     Out {
         failure: WriteFailure {}, in_blocks: 0, data: std.bytes.Bytes.new(), full: [], pool: [], before: 0, messages: std.bytes.Bytes.new(), marks: [], nums: [], parts: [], part_from: .None, loose: false, tally: Tally {}, direct: false, written: false,
-        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false,
+        used: false, separator_at: std.u64.MAX, failed: false, matched: false, quit: false, odd: false, broken: 0, lost: false,
     }
 }
 
-/// Reports the write error the way the original does and ends the process.
-priv fn WriteFailure.report(f: WriteFailure, code: i32) needs { std.os.Libc, Sys } {
-    // A closed pipe normally ends the process by signal before this.
-    let text: std.bytes.Bytes = std.bytes.Bytes.new()
-    text.push_str(f.before)
-    push_error_text(mut text, code)
-    text.push_byte('\n')
-    text.push_str(f.after)
-    std.os.write_stderr(text)
-    Sys.exit_now(f.status)
+/// Writes `text` and the reason `code` on standard error.
+priv fn say(text: str, code: i32) needs { std.os.Libc, Sys } {
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    line.push_str(text)
+    push_error_text(mut line, code)
+    line.push_byte('\n')
+    std.os.write_stderr(line)
 }
 
-priv fn write_out(f: WriteFailure, data: [u8]) needs { std.os.Libc, Sys } {
+/// Deals with a write that failed. A closed pipe normally ends the process by signal before this.
+priv fn Out.broke(mut o: Out, code: i32) needs { std.os.Libc, Sys } {
+    if !o.failure.goes_on {
+        say(o.failure.before, code)
+        Sys.exit_now(o.failure.status)
+    }
+    o.broken = code
+    o.lost = true
+}
+
+/// 0, or why it failed.
+priv fn write_out(data: [u8]) -> i32 needs { std.os.Libc } {
     let done: u64 = 0
     while done < data.len {
         let put: i64 = try { std.os.Libc.write(1, data[done..])? } catch {
             std.os.Errno { code } => {
-                if code != std.os.EINTR { f.report(code) }
+                if code != std.os.EINTR { return code }
                 0
             }
         }
         done += put.to_u64()
     }
+    0
 }
 
 pub fn Out.flush(mut o: Out) needs { std.os.Libc, Sys } {
     if o.data.len() > 0 {
         o.written = true
-        o.write(o.data.len())
+        let code: i32 = o.write(o.data.len())
         o.data.clear()
+        if code != 0 { o.broke(code) }
     }
 }
 
-/// Writes the first `n` bytes held.
-priv fn Out.write(mut o: Out, n: u64) needs { std.os.Libc, Sys } {
+/// Before a message. The C library's own flush there keeps quiet about failing, but not the writing
+/// of a full block before it.
+priv fn Out.flush_quietly(mut o: Out) needs { std.os.Libc, Sys } {
+    if o.data.len() > BLOCK { o.flush() } else if o.data.len() > 0 {
+        let code: i32 = o.write(o.data.len())
+        o.data.clear()
+        if code != 0 { o.broken = code }
+    }
+    o.lost = false
+}
+
+/// Writes what is left. If anything couldn't be written, says so and ends the process.
+pub fn Out.end(mut o: Out) needs { std.os.Libc, Sys } {
+    o.flush()
+    if o.broken == 0 { return }
+    if o.lost { say(o.failure.before, o.broken) }
+    // Closing may fail too, except when a folder that is still open took the place of the output.
+    let code: i32 = if o.quit { 0 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
+    if code != 0 { say("${o.failure.at_end}: ", code) } else { std.os.write_stderr("${o.failure.at_end}\n") }
+    Sys.exit_now(o.failure.status)
+}
+
+/// Writes the first `n` bytes held. 0, or why it failed.
+priv fn Out.write(mut o: Out, n: u64) -> i32 needs { std.os.Libc, Sys } {
     let at: u64 = 0
     while at < n && o.in_blocks > 0 {
         let to: u64 = if n - at > BLOCK { at + BLOCK } else { n }
-        write_out(o.failure, o.data.view_range(at, to))
+        let code: i32 = write_out(o.data.view_range(at, to))
+        if code != 0 { return code }
         o.in_blocks = if o.in_blocks > BLOCK { o.in_blocks - BLOCK } else { 0 }
         at = to
     }
-    if at < n { write_out(o.failure, o.data.view_range(at, n)) }
+    if at < n { write_out(o.data.view_range(at, n)) } else { 0 }
 }
 
 /// Before waiting for more input: passes on the whole blocks, as the C library would have by now.
@@ -163,8 +201,9 @@ pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
     let n: u64 = o.data.len() / BLOCK * BLOCK
     if !o.direct || n == 0 { return }
     o.written = true
-    o.write(n)
+    let code: i32 = o.write(n)
     o.data.consume(n)
+    if code != 0 { o.broke(code) }
 }
 
 @inline
@@ -191,7 +230,7 @@ pub fn Out.size(o: Out) -> u64 { o.before + o.data.len() }
 pub fn Out.message(mut o: Out, text: [u8], fails: bool) needs { std.os.Libc, Sys } {
     if fails { o.failed = true }
     if o.direct {
-        o.flush()
+        o.flush_quietly()
         o.written = true
         std.os.write_stderr(text)
         return
@@ -219,7 +258,8 @@ priv fn Out.take(mut o: Out, held: Out, from: u64, to: u64) needs { std.os.Libc,
                 // Large enough to write from where it is.
                 o.flush()
                 o.written = true
-                write_out(o.failure, block[a..b])
+                let code: i32 = write_out(block[a..b])
+                if code != 0 { o.broke(code) }
             } else {
                 o.data.push_bytes(block[a..b])
                 o.room()

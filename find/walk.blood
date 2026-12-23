@@ -146,6 +146,6 @@ priv fn Run.work(r: Run, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, c
 
 /// Writes what is left and ends the process at once, without tidying memory or waiting for threads.
 pub fn finish(mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
-    o.flush()
+    o.end()
     textlib.Sys.exit_now(if o.failed { 1 } else { 0 })
 }

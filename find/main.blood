@@ -36,7 +36,7 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
 
 priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let quoted: str = if p.utf8 { "find: \u{2018}standard output\u{2019}: " } else { "find: 'standard output': " }
-    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, after: "find: write error\n", status: 1 })
+    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "find: write error", status: 1, goes_on: true })
     let e: Expression = p.expression
     for i in 0..p.roots.len() {
         e = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
