@@ -77,7 +77,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
         if r.at < args.len() { fail Defer {} }
     }
     if !e.keeps_order(e.root) { fail Defer {} }
-    e.names_first()
+    e.root = e.sorted(e.root, false)?
     // With `-delete` alone the original refuses `-prune`, which does nothing when folders come last.
     if e.depth_first && !e.asked_depth { for t in e.terms { if t.what is .Prune { fail Defer {} } } }
     if !e.prints {
@@ -113,13 +113,13 @@ priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
 /// Puts tests that need no look at the file before the others, among tests joined by the same operator and
 /// with no action between them. The original does that too, so it never says that a file is gone when its
 /// name settles the matter.
-priv fn Expression.names_first(mut e: Expression) { e.root = e.sorted(e.root) }
-
-/// The expression at `at` in the order in which it is tested.
-priv fn Expression.sorted(mut e: Expression, at: u64) -> u64 {
+///
+/// Gives the expression at `at` in the order in which it is tested. In parentheses, `inside`, the original loses
+/// sight of an action when a test behind it moves, and then puts even more before it. That is left to it.
+priv fn Expression.sorted(mut e: Expression, at: u64, inside: bool) -> u64 fails { Defer } {
     let t: Term = e.terms[at]
     if t.what is .Not {
-        let a: u64 = e.sorted(t.a)
+        let a: u64 = e.sorted(t.a, true)?
         e.terms[at] = Term { what: .Not, a }
         return at
     }
@@ -137,13 +137,18 @@ priv fn Expression.sorted(mut e: Expression, at: u64) -> u64 {
     parts.reverse()
     let order: Vec<u64> = []
     let later: Vec<u64> = []
+    let acted: bool = false
     for p in parts {
-        let q: u64 = e.sorted(p)
+        let q: u64 = e.sorted(p, true)?
         if e.acts(q, false) {
             for x in later { order.push(x) }
             later.clear()
             order.push(q)
-        } else if e.is_free(q) { order.push(q) } else { later.push(q) }
+            acted = true
+        } else if e.is_free(q) {
+            if inside && acted && later.len() > 0 { fail Defer {} }
+            order.push(q)
+        } else { later.push(q) }
     }
     for x in later { order.push(x) }
     let left: u64 = order[0]
