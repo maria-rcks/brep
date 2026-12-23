@@ -110,13 +110,57 @@ priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
     }
 }
 
-/// Swaps the sides of each `-a` that ends in a test of the name, which needs no look at the file. The
-/// original does that too, so it never says that a file is gone when its name doesn't fit anyway.
-priv fn Expression.names_first(mut e: Expression) {
-    for i in 0..e.terms.len() {
-        let t: Term = e.terms[i]
-        if !(t.what is .And) || e.acts(t.a, false) { continue }
-        if e.terms[t.b].what is .Name | .FoldName | .Path | .FoldPath { e.terms[i] = Term { what: .And, a: t.b, b: t.a } }
+/// Puts tests that need no look at the file before the others, among tests joined by the same operator and
+/// with no action between them. The original does that too, so it never says that a file is gone when its
+/// name settles the matter.
+priv fn Expression.names_first(mut e: Expression) { e.root = e.sorted(e.root) }
+
+/// The expression at `at` in the order in which it is tested.
+priv fn Expression.sorted(mut e: Expression, at: u64) -> u64 {
+    let t: Term = e.terms[at]
+    if t.what is .Not {
+        let a: u64 = e.sorted(t.a)
+        e.terms[at] = Term { what: .Not, a }
+        return at
+    }
+    if !(t.what is .And | .Or) { return at }
+    // The chain hangs together on the left.
+    let parts: Vec<u64> = []
+    let joints: Vec<u64> = []
+    let next: u64 = at
+    while e.terms[next].what == t.what {
+        joints.push(next)
+        parts.push(e.terms[next].b)
+        next = e.terms[next].a
+    }
+    parts.push(next)
+    parts.reverse()
+    let order: Vec<u64> = []
+    let later: Vec<u64> = []
+    for p in parts {
+        let q: u64 = e.sorted(p)
+        if e.acts(q, false) {
+            for x in later { order.push(x) }
+            later.clear()
+            order.push(q)
+        } else if e.is_free(q) { order.push(q) } else { later.push(q) }
+    }
+    for x in later { order.push(x) }
+    let left: u64 = order[0]
+    for i in 1..order.len() {
+        let joint: u64 = joints[joints.len() - i]
+        e.terms[joint] = Term { what: t.what, a: left, b: order[i] }
+        left = joint
+    }
+    left
+}
+
+/// Whether the test at `at` needs no look at the file. With `!` in front the original leaves it in place.
+priv fn Expression.is_free(e: Expression, at: u64) -> bool {
+    let t: Term = e.terms[at]
+    match t.what {
+        .Name | .FoldName | .Path | .FoldPath | .True | .False => true,
+        _ => false,
     }
 }
 

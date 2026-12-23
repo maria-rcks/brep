@@ -10,6 +10,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `pattern-files.py` | `-f` with files, standard input and pipes, also for calls that go to the original after ours read them |
 | `wrong.py` | broken patterns, options and expressions, without an original: messages, codes, and no file lost |
 | `sets.py` | random `[...]` for grep and for find -name |
+| `locked.py` | find in folders that may be read but not entered: which tests look at a file |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |
 | `failed-output.sh` | what both say, and in which order, when standard output is full, closed or a pipe nobody reads |
