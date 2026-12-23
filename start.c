@@ -31,13 +31,14 @@ static long head_of(const char *path, char *into, long size) {
   return n;
 }
 
-static int has_mark(const char *h, long n) {
-  for (long i = 0; i + (long)sizeof "blood-tool" <= n; i++) if (same(h + i, start_mark.who, sizeof "blood-tool")) return 1;
+static int holds(const char *h, long n, const char *text, long size) {
+  for (long i = 0; i + size <= n; i++) if (same(h + i, text, size)) return 1;
   return 0;
 }
+static int has_mark(const char *h, long n) { return holds(h, n, start_mark.who, sizeof "blood-tool"); }
 
 /* What the file at `path` is: an original, one of ours, which could hand the call back for ever, or a
-   script or a file that can't be read, which may be either. */
+   script, a packed program or a file that can't be read, which may be either. */
 enum { ORIGINAL, OURS, UNKNOWN, ABSENT };
 static int kind_of(const char *path) {
   char h[1024], runs[256];
@@ -46,7 +47,7 @@ static int kind_of(const char *path) {
   if (has_mark(h, n)) return OURS;
   /* A copy of this very build that lost its notes still starts at the same address. */
   if (n >= 64 && same(h, "\177ELF", 4) && *(ul *)(h + 24) == (ul)core_start) return OURS;
-  if (n < 3 || h[0] != '#' || h[1] != '!') return ORIGINAL;
+  if (n < 3 || h[0] != '#' || h[1] != '!') return holds(h, n, "UPX!", 4) ? UNKNOWN : ORIGINAL;
   while (at < n && (h[at] == ' ' || h[at] == '\t')) at++;
   while (at < n && k < 255 && h[at] != ' ' && h[at] != '\t' && h[at] != '\n') runs[k++] = h[at++];
   runs[k] = 0;
@@ -75,13 +76,19 @@ static int may_go_on(void) {
   return 1;
 }
 
-/* Becomes the original, or returns when there is none. */
+/* Becomes the original, or returns when there is none. One that is certain is started as it is, without a
+   count: the timer slack is the caller's, and may be any number. */
 static void hand_over(char **argv, char **envp) {
   static const char *const places[] = {"/usr/bin/" TOOL, "/bin/" TOOL};
-  if (!may_go_on()) return;
+  int counted = 0;
   for (int i = 0; i < 2; i++) {
     int kind = kind_of(places[i]);
-    if (kind == ORIGINAL || kind == UNKNOWN) call3(59, places[i], argv, envp);
+    if (kind == OURS || kind == ABSENT) continue;
+    if (kind == UNKNOWN && !counted) {
+      if (!may_go_on()) return;
+      counted = 1;
+    }
+    call3(59, places[i], argv, envp);
   }
 }
 void core_hand_over(char **argv) { hand_over(argv, environ); }

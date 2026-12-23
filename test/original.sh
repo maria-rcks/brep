@@ -7,7 +7,7 @@ d=$(mktemp -d); mkdir "$d/up" "$d/work" "$d/other"; mount -t tmpfs none "$d/up";
 mount -t overlay overlay -o "lowerdir=/usr/bin,upperdir=$d/up/u,workdir=$d/up/w" /usr/bin || exit 1
 cd /; bad=0; chmod 755 "$d" "$d/other"; nobody="setpriv --reuid 65534 --regid 65534 --clear-groups"
 say() { if [ "$1" = 1 ]; then echo "ok   $2"; else echo "BAD  $2: exit $code: ${out:0:200}"; bad=1; fi; }
-run() { out=$(BLOOD_TOOLS_OFF=1 timeout 9 "$@" 2>&1 < /dev/null); code=$?; }
+run() { out=$(BLOOD_TOOLS_OFF=1 timeout 15 "$@" 2>&1 < /dev/null); code=$?; }
 none() { local w=$1; shift; run "$@"; say "$([ $code = 127 ] && [ "$(echo "$out" | wc -l)" = 1 ] && [[ $out == *"no original at /usr/bin/"* ]] && echo 1)" "$w"; }
 found() { local w=$1; shift; run "$@"; say "$([ $code = 0 ] && [ "$out" = "$right" ] && echo 1)" "$w"; }
 put() { rm -f "/usr/bin/$t"; cat > "/usr/bin/$t"; chmod "${1:-755}" "/usr/bin/$t"; }
@@ -29,6 +29,9 @@ for t in grep find; do
     found "find, twelve inside each other behind a script" "${words[@]}"; right=$right_was
   fi
   put < /usr/bin/env; run env -i BLOOD_TOOLS_OFF=yes "$ours"; say "$([ $code = 0 ] && [ "$out" = BLOOD_TOOLS_OFF=yes ] && echo 1)" "$t, the original gets no other environment"
+  put < /usr/bin/cat; cat > "$d/slack.py" <<< $'import ctypes,subprocess,sys,time\nc=ctypes.CDLL(None)\nS=[1,16,1000,3216,4000,4095,13300,50000,53216,53300,54095,1003500]\nwrong=set()\nfor r in range(5):\n for k in range(9):\n  for s in S:\n   o=subprocess.run([sys.argv[1],"/proc/self/timerslack_ns"],capture_output=True,preexec_fn=lambda:c.prctl(29,ctypes.c_ulong(s),0,0,0)).stdout\n   if o!=b"%d\\n"%s: wrong.add((s,o))\n time.sleep(.9)\nprint(sorted(wrong) or "right")'
+  run python3 "$d/slack.py" "$ours"
+  say "$([ "$out" = right ] && echo 1)" "$t, a plain original keeps the caller's timer slack, whatever it is"
   # None is there.
   rm /usr/bin/$t; none "$t, no original" "$ours" $arg
   put < "$new/$t"; none "$t in its place" /usr/bin/$t $arg; (cd /usr/bin; none "$t by a relative path" ./$t $arg; exit $bad) || bad=1
@@ -39,6 +42,7 @@ for t in grep find; do
   objcopy -R .note.blood-tool /usr/bin/$t; head -c 1024 /usr/bin/$t | grep -q blood-tool 2> /dev/null; none "$t, a copy without its mark" "$ours" $arg
   put 711 < "$new/$t"; chmod 711 "$ours"; none "$t, a copy that can't be read" $nobody "$ours" $arg; chmod 755 "$ours"
   rm /usr/bin/$t; ln -s "$ours" /usr/bin/$t; none "$t, a link to it" "$ours" $arg
+  if command -v upx > /dev/null; then upx -qq -o "$d/packed-$t" "$new/$t" > /dev/null; put < "$d/packed-$t"; none "$t, a packed copy" "$ours" $arg; else echo "skip $t, a packed copy: no upx"; fi
   put < "$new/$o"; none "$t, another tool of ours" "$ours" $arg
   put <<< "#!$d/other/$t"; none "$t, a script that it runs" "$ours" $arg
   put <<< $'#!/bin/bash\nexec '"$ours"' "$@"'; none "$t, a script that leads back" "$ours" $arg
