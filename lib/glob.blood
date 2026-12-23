@@ -1,6 +1,38 @@
 /// Shell patterns, as glibc's `fnmatch` reads them in the C and UTF-8 locales.
 namespace textlib
 
+/// A pattern, with a short way for the common kinds.
+pub struct Glob { text: Vec<u8>, kind: GlobKind }
+
+@derive(Copy, Eq)
+pub enum GlobKind { Any, Exact, Suffix, Prefix, Other }
+
+pub fn Glob.new(text: [u8]) -> Glob {
+    let n: u64 = text.len
+    let kind: GlobKind = if n == 1 && text[0] == '*' { .Any } else if plain(text) { .Exact }
+        else if text[0] == '*' && plain(text[1..]) { .Suffix } else if text[n - 1] == '*' && plain(text[..n - 1]) { .Prefix } else { .Other }
+    Glob { text: text.to_vec(), kind }
+}
+
+/// Whether `d` has nothing in it that a pattern reads in its own way.
+priv fn plain(d: [u8]) -> bool {
+    for b in d { if b == '*' || b == '?' || b == '[' { return false } }
+    true
+}
+
+/// Whether `name` matches. In the short ways the pattern is plain text, where bytes say the same as
+/// characters.
+pub fn Glob.matches(g: Glob, name: [u8], fold: bool, utf8: bool) -> bool {
+    if fold { return matches_glob(g.text, name, true, utf8) }
+    match g.kind {
+        .Any => true,
+        .Exact => std.bytes.eq(g.text, name),
+        .Suffix => std.bytes.ends_with(name, g.text[1..]),
+        .Prefix => std.bytes.starts_with(name, g.text[..g.text.len() - 1]),
+        .Other => matches_glob(g.text, name, false, utf8),
+    }
+}
+
 /// `fnmatch` for ASCII patterns without escapes or named classes. `*` crosses `/`, and `fold`
 /// ignores the case of ASCII letters. `utf8` is the locale's.
 pub fn matches_glob(pattern: [u8], name: [u8], fold: bool, utf8: bool) -> bool {

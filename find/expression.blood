@@ -30,7 +30,7 @@ pub struct Piece { field: Field, text: std.bytes.Bytes }
 
 pub struct Expression {
     terms: Vec<Term>
-    texts: Vec<Vec<u8>>
+    texts: Vec<textlib.Glob>
     formats: Vec<Vec<Piece>>
     root: u64
     min_depth: u64 = 0
@@ -193,7 +193,7 @@ priv fn Expression.pattern(mut e: Expression, kind: Test, text: Vec<u8>) -> u64 
             if std.bytes.find(text, 0, text.len(), part) < text.len() { fail Defer {} }
         }
     }
-    e.texts.push(text.clone())
+    e.texts.push(textlib.Glob.new(text))
     e.add(Term { what: kind, a: e.texts.len() - 1 })
 }
 

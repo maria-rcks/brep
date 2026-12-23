@@ -56,10 +56,10 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .And => e.holds(t.a, mut v, utf8, mut o) && e.holds(t.b, mut v, utf8, mut o),
         .Or => e.holds(t.a, mut v, utf8, mut o) || e.holds(t.b, mut v, utf8, mut o),
         .Not => !e.holds(t.a, mut v, utf8, mut o),
-        .Name => textlib.matches_glob(e.texts[t.a], v.name(), false, utf8),
-        .FoldName => textlib.matches_glob(e.texts[t.a], v.name(), true, utf8),
-        .Path => textlib.matches_glob(e.texts[t.a], v.path, false, utf8),
-        .FoldPath => textlib.matches_glob(e.texts[t.a], v.path, true, utf8),
+        .Name => e.texts[t.a].matches(v.name(), false, utf8),
+        .FoldName => e.texts[t.a].matches(v.name(), true, utf8),
+        .Path => e.texts[t.a].matches(v.path, false, utf8),
+        .FoldPath => e.texts[t.a].matches(v.path, true, utf8),
         .Type => v.kind.to_u64() == t.number,
         .Size => {
             if !v.status(utf8, mut o) { return false }

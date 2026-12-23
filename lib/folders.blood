@@ -11,42 +11,65 @@ pub const DT_LNK: u8 = 10u8
 
 /// One name in a folder, `from..to` in [[Listing.names]], with the kernel's `DT_*` type.
 @derive(Copy)
-pub struct Entry { from: u64, to: u64, kind: u8, ino: u64 }
+pub struct Entry { from: u32, to: u32, kind: u8 }
 
-/// A folder's entries. `error` is what stopped the listing, or 0.
-pub struct Listing { names: std.bytes.Bytes, entries: Vec<Entry>, error: i32 }
+/// A folder's entries. `names` holds the kernel's own records in its first `have` bytes. `error` is
+/// what stopped the listing, or 0.
+pub struct Listing { names: std.bytes.Bytes, have: u64, entries: Vec<Entry>, error: i32 }
 
-pub fn Listing.new() -> Listing { Listing { names: std.bytes.Bytes.new(), entries: [], error: 0 } }
+pub fn Listing.new() -> Listing { Listing { names: std.bytes.Bytes.new(), have: 0, entries: [], error: 0 } }
 
-/// Lists an open folder. `raw` is scratch space of at least 32 KiB.
-pub fn list_folder(dir: std.os.DirFd, mut raw: std.bytes.Bytes) -> Listing needs { std.os.Libc } {
-    let l: Listing = Listing.new()
-    l.fill(dir, mut raw)
-    l
-}
+/// The most the kernel is asked for at once.
+priv const RECORDS: u64 = 32768
+
+/// In a record: its number, its size, the type, and the name with a zero behind it.
+priv const SIZE_AT: u64 = 16
+priv const TYPE_AT: u64 = 18
+priv const NAME_AT: u64 = 19
 
 /// Lists an open folder in place of what `l` held, keeping its memory.
-pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd, mut raw: std.bytes.Bytes) needs { std.os.Libc } {
-    l.names.clear()
+pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd) needs { std.os.Libc } {
     l.entries.clear()
+    l.have = 0
     l.error = 0
-    let cur: std.os.DirCursor = std.os.DirCursor.new()
+    let raw: i32 = dir.raw_fd()
     let from: u64 = 0
     while true {
-        let e: Option<std.os.RawDirent> = cur.next(dir, mut raw, raw.len()) catch {
-            std.os.Errno { code } => { l.error = code; .None }
+        if l.names.len() < l.have + RECORDS { l.names.resize(l.have + 2 * RECORDS, 0) }
+        let got: i64 = provide { std.os.FdAtSys } {
+            try { std.os.getdents64(raw, mut l.names.slice_mut(l.have, l.have + RECORDS))? } catch {
+                std.os.Errno { code } => { l.error = code; 0 }
+            }
         }
-        let .Some(d) = e else { break }
-        let at: u64 = l.names.len()
-        l.names.push_bytes(raw.view_range(d.name_off, d.name_off + d.name_len))
-        l.entries.push(Entry { from: at, to: l.names.len(), kind: d.dtype, ino: d.ino })
-        if l.entries.len() - from == LISTED_AT_ONCE {
-            sort_by_inode(mut l, from, dir)
+        if got <= 0 { break }
+        l.read(got.to_u64())
+        if l.entries.len() - from >= LISTED_AT_ONCE {
+            l.sort_by_inode(from, dir)
             from = l.entries.len()
         }
     }
-    sort_by_inode(mut l, from, dir)
+    l.sort_by_inode(from, dir)
 }
+
+/// Finds the names in the next `size` bytes of records.
+priv fn Listing.read(mut l: Listing, size: u64) {
+    let at: u64 = l.have
+    let end: u64 = at + size
+    l.have = end
+    while at + NAME_AT < end {
+        let step: u64 = std.bytes.load_u16_le(l.names, at + SIZE_AT).to_u64()
+        if step <= NAME_AT || at + step > end { return }
+        let from: u64 = at + NAME_AT
+        // The zero is among the last eight bytes, which fill up the record.
+        let to: u64 = std.bytes.find_byte(l.names, if step > 32 { at + step - 8 } else { from }, at + step, 0)
+        let dot: bool = l.names.byte(from) == '.' && (to == from + 1 || (to == from + 2 && l.names.byte(from + 1) == '.'))
+        if !dot { l.entries.push(Entry { from: from.to_u32(), to: to.to_u32(), kind: l.names.byte(at + TYPE_AT) }) }
+        at += step
+    }
+}
+
+@inline
+pub fn Listing.name(l: Listing, e: Entry) -> [u8] { l.names.view_range(e.from.to_u64(), e.to.to_u64()) }
 
 /// Takes the entries from the one at `from` on, and the error at the end.
 pub fn Listing.cut(mut l: Listing, from: u64) -> Listing {
@@ -55,27 +78,30 @@ pub fn Listing.cut(mut l: Listing, from: u64) -> Listing {
     l.error = 0
     let end: u64 = l.entries.len()
     if from >= end { return rest }
-    // The names follow each other, except where a large folder was sorted.
     for i in from..end {
         let e: Entry = l.entries[i]
         let at: u64 = rest.names.len()
-        rest.names.push_bytes(l.names.view_range(e.from, e.to))
-        rest.entries.push(Entry { from: at, to: rest.names.len(), kind: e.kind, ino: e.ino })
+        rest.names.push_bytes(l.name(e))
+        rest.entries.push(Entry { from: at.to_u32(), to: rest.names.len().to_u32(), kind: e.kind })
     }
     l.entries.truncate(from)
     rest
 }
 
 /// fts reads large directories in inode order, except where that can't help.
-priv fn sort_by_inode(mut level: Listing, from: u64, dir: std.os.DirFd) needs { std.os.Libc } {
-    if level.entries.len() - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
+priv fn Listing.sort_by_inode(mut l: Listing, from: u64, dir: std.os.DirFd) needs { std.os.Libc } {
+    if l.entries.len() - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
     let magic: u64 = dir.linux_fs_magic() catch { std.os.Errno { .. } => return }
     // NFS and tmpfs.
     if magic == 0x6969 || magic == 0x01021994 { return }
-    let tail: Vec<Entry> = level.entries.slice(from, level.entries.len())
-    tail.sort_by { (a: Entry, b: Entry) -> Ordering => a.ino.cmp(b.ino) }
-    level.entries.truncate(from)
-    for e in tail { level.entries.push(e) }
+    let tail: Vec<(u64, Entry)> = []
+    for i in from..l.entries.len() {
+        let e: Entry = l.entries[i]
+        tail.push((std.bytes.load_u64_le(l.names, e.from.to_u64() - NAME_AT), e))
+    }
+    tail.sort_by { (a: (u64, Entry), b: (u64, Entry)) -> Ordering => a.0.cmp(b.0) }
+    l.entries.truncate(from)
+    for t in tail { l.entries.push(t.1) }
 }
 
 /// The kernel takes shorter paths than this in one call.

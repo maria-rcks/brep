@@ -1,270 +1,90 @@
-/// `-r`: walks a directory in the order GNU grep does, searches files on several threads, and
-/// prints results in walk order.
+/// `-r`: searches everything under a folder, on several threads if it is large, with
+/// [[textlib.Walker]].
 namespace gnugrep
 
-
-/// Starting threads takes about as long as searching this many small files.
-priv const FEW: u64 = 64
-
-priv const BATCH: u64 = 24
-
-/// Batches read ahead of the one being printed.
-priv const AHEAD: u64 = 128
-
-/// A thread holding more output than this waits for its turn and then prints directly.
-priv const HOLD: u64 = 4194304
-
-
-/// One open level of the walk.
-priv struct Level { list: textlib.Listing, next: u64, path_len: u64 }
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: textlib.ALONE_NS, least: 4 }
 
 pub struct Rules { files: NameRules, folders: NameRules, files_named: NameRules, folders_named: NameRules }
 
-/// A file to search, or a directory that couldn't be read (`code`).
-@derive(Copy)
-priv struct Item { from: u64, to: u64, code: i32 }
-
-priv struct Batch { order: u64, names: std.bytes.Bytes, items: Vec<Item> }
-
-priv struct Walk {
-    path: std.bytes.Bytes
-    levels: Vec<Level>
-    /// Leading bytes to leave out of printed names, for a walk of `.` nobody named.
-    hide: u64
-    raw: std.bytes.Bytes
-}
-
-priv struct Done { order: u64, out: textlib.Out }
+/// What all threads read. `hide` is how many leading bytes to leave out of printed names, for a walk
+/// of `.` nobody named.
+priv struct Hunt { c: view Settings, m: view Matching, rules: view Rules, hide: u64 }
 
 /// Searches everything under `root`.
 /// `last` when nothing is searched after it, so the process can end from inside.
 pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, rules: Rules, root: [u8], hide_dot: bool, last: bool)
     needs { std.os.Libc, textlib.Sys, std.tasks.Tasks }
 {
-    let w: Walk = Walk { path: std.bytes.Bytes.new(), levels: [], hide: if hide_dot { 2 } else { 0 }, raw: std.bytes.Bytes.zeroed(65536) }
+    let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
     let end: u64 = root.len
     while end > 2 && root[end - 1] == '/' && root[end - 2] == '/' { end -= 1 }
     w.path.push_bytes(root[..end])
-    let first: Batch = Batch { order: 0, names: std.bytes.Bytes.new(), items: [] }
-    w.enter(rules, mut first)
-    let more: bool = true
-    let began: u64 = std.perf.now_ns()
-    let threads: u64 = 0
-    let done: u64 = 0
-    while true {
-        while more && first.items.len() < FEW { more = w.step(rules, mut first) }
-        if more && std.perf.now_ns() - began > textlib.ALONE_NS {
-            // Others only help if at least as much is left as was done so far.
-            while more && first.items.len() < done { more = w.step(rules, mut first) }
-            if more { threads = textlib.idle_threads() }
-            if threads > 0 { break }
-            // Nearly finished, or too busy now. Look again after as long.
-            began = std.perf.now_ns()
-        }
-        done += first.items.len()
-        s.batch(c, m, mut o, rules, first)
-        if !more || o.quit { return }
-        first.names.clear()
-        first.items.clear()
+    w.enter(1, true)
+    let hide: u64 = if hide_dot { 2 } else { 0 }
+    let done: bool = {
+        let h: Hunt = Hunt { c, m, rules, hide }
+        let began: u64 = std.perf.now_ns()
+        let all: bool = true
+        while h.step(mut s, mut w) { if w.wants_help(mut began) { all = false; break } }
+        all
     }
-    m.build()
-    let jobs: std.sync.Channel<Batch> = std.sync.Channel.unbounded<Batch>()
-    let results: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
-    let turn: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    let used: std.sync.Atomic<bool> = std.sync.Atomic.new(o.used)
-    let stop: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-    let lead: std.sync.Mutex<Lead> = std.sync.Mutex.new(Lead { last, taken: 0, walk: w, first: .Some(first), out: std.mem.replace(mut o, textlib.Out.held()) })
-    let _done: Vec<bool> = std.tasks.run_workers<bool>(threads + 1, |i: u64| -> bool {
-        if i == 0 {
-            run_lead(lead, c, rules, jobs, results, turn, used, stop)
-        } else {
-            work(c, m, rules, jobs, results, turn, used, stop)
-        }
-        true
-    })
-    std.sync.Channel.release(move jobs)
-    std.sync.Channel.release(move results)
-    let l: Lead = std.sync.Mutex.into_inner(move lead)
-    o = l.out
-}
-
-/// The walking and printing side.
-priv struct Lead { last: bool, taken: u64, walk: Walk, first: Option<Batch>, out: textlib.Out }
-
-priv fn run_lead(
-    lead: std.sync.Mutex<Lead>, c: Settings, rules: Rules, jobs: std.sync.Channel<Batch>, results: std.sync.Channel<Done>,
-    turn: std.sync.Atomic<u64>, used: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>,
-) needs { std.os.Libc, textlib.Sys } {
-    lead.with { mut l => l.run(c, rules, jobs, results, turn, used, stop) }
-}
-
-priv fn Lead.run(
-    mut l: Lead, c: Settings, rules: Rules, jobs: std.sync.Channel<Batch>, results: std.sync.Channel<Done>,
-    turn: std.sync.Atomic<u64>, used: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>,
-) needs { std.os.Libc, textlib.Sys } {
-    let waiting: Map<u64, textlib.Out> = Map.new()
-    let sent: u64 = 0
-    let printed: u64 = 0
-    let batch: Batch = std.mem.take(mut l.first) ?? Batch { order: 0, names: std.bytes.Bytes.new(), items: [] }
-    let more: bool = true
-    // Part of the first batch is still to be handed out.
-    let ahead: bool = false
-    while more || ahead || printed < sent {
-        if (more || ahead) && sent - printed < AHEAD {
-            while more && batch.items.len() < BATCH { more = l.walk.step(rules, mut batch) }
-            let full: Batch = Batch { order: 0, names: std.bytes.Bytes.new(), items: [] }
-            if batch.items.len() > BATCH {
-                // The first one holds everything found while looking ahead. Share it out.
-                batch.split(mut full, l.taken, BATCH)
-                l.taken += BATCH
-                if l.taken < batch.items.len() {
-                    ahead = true
-                } else {
-                    ahead = false
-                    l.taken = 0
-                    batch.names.clear()
-                    batch.items.clear()
-                }
-            } else {
-                full = std.mem.replace(mut batch, Batch { order: 0, names: std.bytes.Bytes.new(), items: [] })
-            }
-            full.order = sent
-            sent += 1
-            let _ = jobs.send(move full)
-            if !more && !ahead { std.sync.Channel.close(jobs) }
-            while results.try_recv() is .Ok(d) { waiting.insert(d.order, d.out) }
-        } else {
-            let d: Done = results.recv() catch { std.sync.ChannelClosed { .. } => break }
-            waiting.insert(d.order, d.out)
-        }
-        while waiting.remove(printed) is .Some(held) {
-            if used.load(.Acquire) { l.out.used = true }
-            l.out.replay(held, c.group)
-            if l.out.used { used.store(true, .Release) }
-            printed += 1
-            if l.out.quit {
-                stop.store(true, .Release)
-                if more || ahead { std.sync.Channel.close(jobs) }
-                turn.store(std.u64.MAX, .Release)
-                if l.last { finish(mut l.out) }
-                return
-            }
-            // Whoever holds the next batch may print it directly from here on.
-            l.out.flush()
-            turn.store(printed, .Release)
-        }
-    }
-    if l.last { finish(mut l.out) }
-}
-
-/// The searching side.
-priv fn work(
-    c: Settings, m: Matching, rules: Rules, jobs: std.sync.Channel<Batch>, results: std.sync.Channel<Done>,
-    turn: std.sync.Atomic<u64>, used: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>,
-) needs { std.os.Libc, textlib.Sys } {
-    textlib.own_files()
-    let s: Search = Search.new()
-    while true {
-        let b: Batch = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
-        if stop.load(.Acquire) { break }
-        let held: textlib.Out = textlib.Out.held()
-        for i in 0..b.items.len() {
-            s.item(c, m, mut held, rules, b, i)
-            if held.quit { break }
-            if held.data.len() > HOLD && !held.direct {
-                while turn.load(.Acquire) < b.order { textlib.Sys.pause(200u32) }
-                if stop.load(.Acquire) { return }
-                let now: textlib.Out = textlib.Out.direct(write_failure())
-                now.used = used.load(.Acquire)
-                now.replay(held, c.group)
-                now.flush()
-                if now.used { used.store(true, .Release) }
-                held = now
-            }
-        }
-        if held.direct {
-            held.flush()
-            if held.used { used.store(true, .Release) }
-            held.direct = false
-            held.separator_at = std.u64.MAX
-        }
-        let _ = results.send(move Done { order: b.order, out: held })
-    }
-}
-
-priv fn Search.batch(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, rules: Rules, b: Batch) needs { std.os.Libc, textlib.Sys } {
-    for i in 0..b.items.len() {
-        s.item(c, m, mut o, rules, b, i)
-        if o.quit { return }
-    }
-}
-
-priv fn Search.item(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, rules: Rules, b: Batch, i: u64) needs { std.os.Libc, textlib.Sys } {
-    let it: Item = b.items[i]
-    let shown: [u8] = b.names.view_range(it.from, it.to)
-    if it.code != 0 {
-        if c.silent { o.failed = true } else { o.message(error_line(shown, it.code), true) }
+    if done {
+        o = std.mem.replace(mut w.out, textlib.Out.empty())
         return
     }
-    s.name.clear()
-    s.name.push_bytes(shown)
-    s.show_name = c.with_name ?? true
-    let _ = s.path_file(c, m, mut o, rules, shown, false)
+    m.build()
+    let h: Hunt = Hunt { c, m, rules, hide }
+    let threads: u64 = textlib.helpers() + 1
+    let crew: textlib.Crew = textlib.Crew.new(threads, c.group, .None)
+    let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
+    let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
+    let _ = std.sync.Mutex.into_inner(move mine)
+    o = textlib.Crew.close(move crew)
 }
 
-/// Lists the directory at `path` as a new level, or reports why it can't.
-priv fn Walk.enter(mut w: Walk, _rules: Rules, mut b: Batch) needs { std.os.Libc } {
-    let dir: std.os.DirFd = textlib.open_folder(w.path, w.levels.len() == 0) catch {
-        std.os.Errno { code } => { b.push(w.shown(), code); return }
+/// Thread `i`. The first one goes on with the walk in `mine`.
+priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys } {
+    let first: Option<textlib.Walker> = if i == 0 { mine.with { mut m => std.mem.replace(mut m, .None) } } else { .None }
+    let start: bool = first is .Some(_)
+    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(MANNER, textlib.Out.held()) }
+    if !start {
+        textlib.own_files()
+        if !crew.next(mut w) { return }
     }
-    let list: textlib.Listing = textlib.list_folder(dir, mut w.raw)
-    if list.error != 0 { b.push(w.shown(), list.error) }
-    std.os.DirFd.close_quiet(move dir)
-    w.levels.push(Level { list, next: 0, path_len: w.path.len() })
-}
-
-/// The name to print for the current path.
-priv fn Walk.shown(w: Walk) -> [u8] {
-    if w.hide > 0 && w.path.len() > w.hide { w.path.view_range(w.hide, w.path.len()) } else { w.path.view_of() }
-}
-
-priv fn Batch.push(mut b: Batch, name: [u8], code: i32) {
-    let from: u64 = b.names.len()
-    b.names.push_bytes(name)
-    b.items.push(Item { from, to: b.names.len(), code })
-}
-
-/// Copies up to `n` items from the one at `from` into `into`.
-priv fn Batch.split(b: Batch, mut into: Batch, from: u64, n: u64) {
-    let to: u64 = if from + n < b.items.len() { from + n } else { b.items.len() }
-    for i in from..to {
-        let it: Item = b.items[i]
-        into.push(b.names.view_range(it.from, it.to), it.code)
+    let s: Search = Search.new()
+    while true {
+        while h.step(mut s, mut w) { crew.look(mut w) }
+        if crew.finish(mut w) {
+            if last || w.out.quit { finish(mut w.out) }
+            crew.leave(mut w)
+        }
+        if !crew.next(mut w) { return }
     }
 }
 
-/// Handles the next entry. False when the walk is over.
-priv fn Walk.step(mut w: Walk, rules: Rules, mut b: Batch) -> bool needs { std.os.Libc, textlib.Sys } {
-    let depth: u64 = w.levels.len()
-    if depth == 0 { return false }
-    let top: u64 = depth - 1
-    if w.levels[top].next >= w.levels[top].list.entries.len() {
-        w.levels.truncate(top)
-        return top > 0
+/// Deals with the next file of the walk in `w`. False when there is none, or a match settled it all.
+priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
+    match w.next() {
+        .File(known) => {
+            let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.path) } else { known }
+            let name: [u8] = w.path.view_range(w.name_from, w.path.len())
+            if kind == textlib.DT_DIR {
+                if !h.rules.folders.skips(name, false) { w.enter(w.depth + 1, false) }
+            } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
+                let shown: [u8] = shown_name(w.path, h.hide)
+                s.name.clear()
+                s.name.push_bytes(shown)
+                s.show_name = h.c.with_name ?? true
+                let _ = s.path_file(h.c, h.m, mut w.out, h.rules, shown, false)
+            }
+        }
+        .Unread(code) => if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), code), true) },
+        .Done => return false,
     }
-    let e: textlib.Entry = w.levels[top].list.entries[w.levels[top].next]
-    w.levels[top].next += 1
-    w.path.truncate(w.levels[top].path_len)
-    if w.path.byte(w.path.len() - 1) != '/' { w.path.push_byte('/') }
-    w.path.push_bytes(w.levels[top].list.names.view_range(e.from, e.to))
-    let kind: u8 = e.kind
-    if kind == textlib.DT_UNKNOWN { kind = textlib.kind_of(w.path) }
-    let name: [u8] = w.levels[top].list.names.view_range(e.from, e.to)
-    if kind == textlib.DT_DIR {
-        if !rules.folders.skips(name, false) { w.enter(rules, mut b) }
-        return true
-    }
-    if kind != textlib.DT_REG { return true }
-    if !rules.files.skips(name, false) { b.push(w.shown(), 0) }
-    true
+    !w.out.quit
+}
+
+/// The name to print for `path`.
+priv fn shown_name(path: std.bytes.Bytes, hide: u64) -> [u8] {
+    if hide > 0 && path.len() > hide { path.view_range(hide, path.len()) } else { path.view_of() }
 }

@@ -7,7 +7,10 @@ pub struct Run { expression: Expression, utf8: bool, root_len: u64 }
 /// What `note` says about a folder: whether its files can be looked up at all, or why not.
 priv const SEARCHABLE: i32 = -1
 
-priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, least: 1024 }
+/// Reading folders is so short that waking others pays off early.
+priv const ALONE_NS: u64 = 1000000
+
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, least: 1024 }
 
 priv fn Visit.new(root_len: u64) -> Visit {
     Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, pruned: false, quit: false }
@@ -98,7 +101,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         if o.quit { finish(mut o) }
         return move r.expression
     }
-    let threads: u64 = textlib.idle_threads() + 1
+    let threads: u64 = textlib.helpers() + 1
     let crew: textlib.Crew = textlib.Crew.new(threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { r.work(i, mine, crew, last); true })

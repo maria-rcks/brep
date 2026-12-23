@@ -22,6 +22,8 @@ pub enum Event {
 pub struct Manner {
     /// Whether a folder read in part is reported before its files, or after them.
     reports_first: bool
+    /// How long one thread works alone before others are worth waking.
+    alone_ns: u64
     /// The fewest files without a folder among them that are worth another thread.
     least: u64
 }
@@ -59,7 +61,6 @@ pub struct Walker {
     depth: u64
     /// Belongs to the folder it is in, for the program to use. 0 at first.
     note: i32
-    raw: std.bytes.Bytes
     /// A folder that couldn't be read to its end, to report now.
     trouble: i32
     /// The piece this thread writes, and the one behind it.
@@ -72,7 +73,7 @@ pub struct Walker {
 
 pub fn Walker.new(m: Manner, move out: Out) -> Walker {
     Walker {
-        manner: m, levels: [], used: 0, path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0, raw: std.bytes.Bytes.zeroed(32768),
+        manner: m, levels: [], used: 0, path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
         trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0,
     }
 }
@@ -84,7 +85,7 @@ pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool) needs { std.os.Libc
     }
     let i: u64 = w.used
     if i == w.levels.len() { w.levels.push(Level { list: Listing.new(), next: 0, path_len: 0, slash: false, depth: 0, note: 0 }) }
-    w.levels[i].list.fill(dir, mut w.raw)
+    w.levels[i].list.fill(dir)
     std.os.DirFd.close_quiet(move dir)
     if w.manner.reports_first {
         w.trouble = w.levels[i].list.error
@@ -115,7 +116,7 @@ pub fn Walker.next(mut w: Walker) -> Event {
             // After entering, the path still lacks its slash.
             if w.path.len() < len { w.path.push_byte('/') } else { w.path.truncate(len) }
             let e: Entry = w.levels[top].list.entries[at]
-            w.path.push_bytes(w.levels[top].list.names.view_range(e.from, e.to))
+            w.path.push_bytes(w.levels[top].list.name(e))
             w.name_from = len
             w.depth = w.levels[top].depth
             w.note = w.levels[top].note
@@ -138,10 +139,10 @@ pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.L
     w.steps += 1
     if w.steps % 16 != 0 { return false }
     let now: u64 = std.perf.now_ns()
-    if now - began < ALONE_NS { return false }
+    if now - began < w.manner.alone_ns { return false }
     // Too busy now? Look again after as long.
     began = now
-    idle_threads() > 0
+    helpers() > 0
 }
 
 /// What the threads share.

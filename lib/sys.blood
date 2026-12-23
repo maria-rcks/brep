@@ -81,6 +81,17 @@ pub const ALONE_NS: u64 = 4000000
 
 priv const MAX_THREADS: u64 = 8
 
+/// How many more threads to have for a walk: idle cores, but no more than half of all, or three.
+/// Beyond that they gain little and cost much. On a busy machine one parked thread holds up the
+/// whole answer, so then this is 0.
+pub fn helpers() -> u64 needs { std.os.Libc, std.tasks.Tasks } {
+    let cores: u64 = std.tasks.Tasks.width()
+    let busy: u64 = running_now() ?? cores / 2
+    let idle: u64 = if cores > busy { cores - busy } else { 0 }
+    let most: u64 = if cores / 2 > 3 { cores / 2 } else { 3 }
+    if idle < most { idle } else { most }
+}
+
 /// How many more threads would find an idle core just now. On a busy machine one parked thread
 /// holds up the whole answer, so then this is 0.
 pub fn idle_threads() -> u64 needs { std.os.Libc, std.tasks.Tasks } {
