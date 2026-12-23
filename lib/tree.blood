@@ -1,10 +1,12 @@
 /// Walks a tree on several threads and writes what one thread would, in the same order.
 ///
-/// Each thread goes through its part like a single one, into one output. When another has nothing to
-/// do, it gives away the second half of what it has left, from the highest folder on. So all output
-/// is a chain of pieces, and a new piece comes right after the one it was cut from. Whoever has the
-/// first unfinished piece writes it directly, and then the finished ones behind it. Nothing in front
-/// ever waits for another thread to print it.
+/// What nobody has begun yet lies in one place, [[Crew.rest]]. Each thread takes the next piece from
+/// its front and goes through it like a single one, into one output. When nothing lies there, a
+/// thread puts down what it has beyond its next few files. So all threads work close behind the
+/// printing, and little output has to wait.
+///
+/// The pieces form a chain in the order of their output. Whoever has the first unfinished one writes
+/// it directly, and then the finished ones behind it.
 namespace textlib
 
 /// What a walk comes to next. The file's path and place are in the [[Walker]].
@@ -28,8 +30,9 @@ pub struct Manner {
     few_ns: u64
     /// Threads only read folders.
     only_folders: bool
-    /// The fewest files without a folder among them that are worth another thread.
+    /// The work in a piece: a file counts as 1, and a folder as `folder`.
     least: u64
+    folder: u64
 }
 
 /// The program to run instead when something `odd` turns up before anything is written: the one with
@@ -51,6 +54,16 @@ pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: 
 /// A part of a large file, `from..to`. `size` is that of the file, and the last part has no end.
 @derive(Copy)
 pub struct FilePart { from: u64, to: u64, size: u64 }
+
+/// Pieces of a large file are at least this long, and a multiple of [[PIECE]] of grep.
+priv const FILE_PIECE: u64 = 1081344
+
+/// How much of a file to search at a time on `threads` threads.
+pub fn FilePart.part_size(f: FilePart, threads: u64) -> u64 {
+    let end: u64 = if f.to < f.size { f.to } else { f.size }
+    let share: u64 = (end - f.from) / (8 * threads) / FILE_PIECE * FILE_PIECE
+    if share > FILE_PIECE { share } else { FILE_PIECE }
+}
 
 /// Part of the walk, for another thread. Its folders all lie on `path`. With `file`, the file at `path`
 /// comes first.
@@ -146,7 +159,7 @@ pub fn Walker.next(mut w: Walker) -> Event {
 pub fn Walker.keep_note(mut w: Walker, note: i32) { w.levels[w.used - 1].note = note }
 
 /// Whether it is time to have more threads: one worked alone for a while, and others are idle.
-pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, std.tasks.Tasks } {
+pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, Sys, std.tasks.Tasks } {
     w.steps += 1
     if w.steps % 16 != 0 { return false }
     let now: u64 = std.perf.now_ns()
@@ -161,8 +174,13 @@ pub struct Crew {
     size: std.sync.Atomic<u64>
     /// When the first few began.
     began: u64
+    manner: Manner
+    /// What nobody has begun, and whether there is something. Mostly one job, but two threads may
+    /// put theirs down at the same time.
+    rest: std.sync.Mutex<Vec<Job>>
+    stocked: std.sync.Atomic<bool>
+    /// For threads that found nothing there, and how many wait, less the jobs on their way to them.
     jobs: std.sync.Channel<Job>
-    /// Threads with nothing to do, less the jobs on their way to them.
     hungry: std.sync.Atomic<u64>
     ids: std.sync.Atomic<u64>
     /// The first unfinished piece. Whoever writes it has the real output, or finds it in `desk`.
@@ -180,11 +198,11 @@ priv struct Piece { out: Out, after: u64 }
 /// `spare` is printed output, for its memory: fresh memory costs more than filling it.
 pub struct Desk { out: Option<Out>, done: Map<u64, Piece>, spare: Vec<Out> }
 
-pub fn Crew.new(size: u64, group: [u8], move original: Option<Original>) -> Crew {
+pub fn Crew.new(m: Manner, size: u64, group: [u8], move original: Option<Original>) -> Crew {
     let g: std.bytes.Bytes = std.bytes.Bytes.new()
     g.push_bytes(group)
     Crew {
-        size: std.sync.Atomic.new(size), began: std.perf.now_ns(), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
+        size: std.sync.Atomic.new(size), began: std.perf.now_ns(), manner: m, rest: std.sync.Mutex.new(Vec.new<Job>()), stocked: std.sync.Atomic.new(false), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
         turn: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64),
         desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new(), spare: [] }), group: g, original,
     }
@@ -195,8 +213,9 @@ pub fn Crew.leave(c: Crew, mut w: Walker) { c.desk.with { mut d => d.out = .Some
 
 /// The real output, once all threads are done.
 pub fn Crew.close(move c: Crew) -> Out {
-    let Crew { jobs, desk, .. } = move c
+    let Crew { jobs, desk, rest, .. } = move c
     std.sync.Channel.release(move jobs)
+    let _ = std.sync.Mutex.into_inner(move rest)
     let d: Desk = std.sync.Mutex.into_inner(move desk)
     match move d.out { .Some(o) => o, .None => Out.empty() }
 }
@@ -209,26 +228,14 @@ pub fn Crew.look(c: Crew, mut w: Walker) needs { std.os.Libc, Sys } {
     w.steps += 1
     if w.steps % 8 != 0 { return }
     c.take_turn(mut w)
-    if c.hungry.load(.Relaxed) > 0 { let _ = c.share(mut w) }
+    if !c.stocked.load(.Relaxed) { c.stock(mut w, .None) }
 }
 
-/// Whether another thread waits after this one gave away what it could of the tree. Between two pieces
-/// of a large file, which can be shared as well.
+/// Between two pieces of a large file. Whether nothing is left for others to begin, so that it is
+/// time to [[Crew.stock]] the end of this file.
 pub fn Crew.look_inside(c: Crew, mut w: Walker) -> bool needs { std.os.Libc, Sys } {
     c.take_turn(mut w)
-    c.hungry.load(.Relaxed) > 0 && !c.share(mut w)
-}
-
-/// Gives a part of the file at `path` to a waiting thread, and all that is left of the tree with it,
-/// because that comes later.
-pub fn Crew.give_part(c: Crew, mut w: Walker, f: FilePart) {
-    let id: u64 = c.ids.fetch_add(1, .Relaxed)
-    let path: std.bytes.Bytes = std.bytes.Bytes.new()
-    path.push_bytes(w.path)
-    let levels: Vec<Level> = []
-    for i in 0..w.used { w.cut_level(i, w.levels[i].next, mut levels) }
-    let _ = c.jobs.send(move Job { id, after: w.after, path, levels, file: .Some(f) })
-    w.after = id
+    !c.stocked.load(.Relaxed)
 }
 
 /// Writes directly if it is this piece's turn, and waits for it if too much is held.
@@ -240,18 +247,37 @@ priv fn Crew.take_turn(c: Crew, mut w: Walker) needs { std.os.Libc, Sys } {
                 if move real is .Some(o) { c.take_over(mut w, move o) }
                 break
             }
-            // Its turn comes in any case, because the piece before it never waits here.
             if w.out.size() + c.held.load(.Relaxed) < MOST_HELD { break }
+            // The first piece never waits here, so this one's turn comes, but only if somebody has
+            // begun the first. If not, this thread leaves the rest of its own, and is soon free for it.
+            if c.is_first_unbegun() {
+                c.lay(mut w, .None, 0)
+                break
+            }
             Sys.pause(100u32)
         }
     }
+}
+
+/// Whether the piece that everything waits for still lies in `rest`.
+priv fn Crew.is_first_unbegun(c: Crew) -> bool {
+    if !c.stocked.load(.Acquire) { return false }
+    c.rest.with { mut all => c.place_of_first(all) < all.len() }
+}
+
+/// Where in `all` the first unfinished piece is, or its length.
+priv fn Crew.place_of_first(c: Crew, all: Vec<Job>) -> u64 {
+    let turn: u64 = c.turn.load(.Acquire)
+    let i: u64 = 0
+    while i < all.len() && all[i].id != turn { i += 1 }
+    i
 }
 
 /// Whether the first few threads have been at it for a while, so that it is time to [[Crew.grow]].
 pub fn Crew.is_long(c: Crew, w: Walker) -> bool { c.size.load(.Relaxed) <= FIRST_HELPERS + 1 && std.perf.now_ns() - c.began > w.manner.few_ns }
 
 /// How many threads to add, if it is time. For the thread that began.
-pub fn Crew.grow(c: Crew, w: Walker) -> u64 needs { std.os.Libc, std.tasks.Tasks } {
+pub fn Crew.grow(c: Crew, w: Walker) -> u64 needs { std.os.Libc, Sys, std.tasks.Tasks } {
     if (w.steps % 16 != 0 && w.file is .None) || !c.is_long(w) { return 0 }
     let more: u64 = helpers(c.size.load(.Relaxed), w.manner.only_folders)
     // They count from now on, so that nobody takes the work for done before they come.
@@ -273,31 +299,125 @@ priv fn Crew.take_over(c: Crew, mut w: Walker, move o: Out) needs { std.os.Libc,
     w.spare = o
 }
 
-/// Gives half of what is left to a thread that waits, if that is worth it. Whether it did.
-priv fn Crew.share(c: Crew, mut w: Walker) -> bool {
-    let i: u64 = 0
-    // Files passed over on the way are in higher folders. They come later, so they go along.
-    let along: u64 = 0
-    while i < w.used {
-        let end: u64 = w.levels[i].list.entries.len()
-        let left: u64 = end - w.levels[i].next
-        if left > 1 || (left == 1 && i + 1 < w.used) {
-            let from: u64 = w.levels[i].next + left / 2
-            let worth: bool = along + end - from >= w.manner.least
-            for k in from..end { if w.levels[i].list.entries[k].kind == DT_DIR { worth = true; break } }
-            if worth {
-                if c.claim() { c.give(mut w, i, from) }
-                return true
+/// Puts down what this thread has beyond its next few files, for others to begin. With `file`, that
+/// comes first: the end of the large file at hand.
+pub fn Crew.stock(c: Crew, mut w: Walker, file: Option<FilePart>) needs { std.os.Libc, Sys } {
+    // A file that is being cut comes before all the others.
+    if file is .Some(_) { return c.lay(mut w, file, 0) }
+    if w.used == 0 { return }
+    let top: u64 = w.used - 1
+    let keep: u64 = w.levels[top].front(c.budget(w.levels[top].left()), c.manner.folder)
+    let worth: u64 = w.levels[top].left() - keep
+    for i in 0..top { worth += w.levels[i].left() * (if w.levels[i].left() > 0 { c.manner.least } else { 1 }) }
+    if worth >= c.manner.least { c.lay(mut w, .None, keep) }
+}
+
+/// Puts down `file` and everything this thread has beyond its next `keep` files.
+priv fn Crew.lay(c: Crew, mut w: Walker, file: Option<FilePart>, keep: u64) needs { std.os.Libc, Sys } {
+    if w.used == 0 && file is .None { return }
+    let top: u64 = if w.used > 0 { w.used - 1 } else { 0 }
+    let r: Job = Job { id: c.ids.fetch_add(1, .Relaxed), after: w.after, path: std.bytes.Bytes.new(), levels: [], file }
+    if file is .Some(_) { r.path.push_bytes(w.path) } else {
+        // After entering, the path still lacks its slash.
+        let len: u64 = w.levels[top].path_len
+        r.path.push_bytes(w.path.view_range(0, if w.path.len() < len { w.path.len() } else { len }))
+        if r.path.len() < len { r.path.push_byte('/') }
+    }
+    for i in 0..w.used {
+        let list: Listing = w.levels[i].list.cut(w.levels[i].next + (if i == top { keep } else { 0 }))
+        if list.entries.len() == 0 && list.error == 0 { continue }
+        r.levels.push(Level { list, next: 0, path_len: w.levels[i].path_len, slash: w.levels[i].slash, depth: w.levels[i].depth, note: w.levels[i].note })
+    }
+    if r.levels.len() == 0 && r.file is .None { return }
+    w.after = r.id
+    let laid: Option<Job> = .Some(r)
+    c.rest.with { mut all =>
+        if std.mem.replace(mut laid, .None) is .Some(j) { all.push(j) }
+        c.stocked.store(true, .Release)
+    }
+    // Those who wait get theirs at once.
+    while c.claim() {
+        match c.begin() {
+            .Some(j) => { let _ = c.jobs.send(move j) }
+            .None => {
+                let _ = c.hungry.fetch_add(1, .AcqRel)
+                return
             }
         }
-        along += left
-        i += 1
     }
-    false
+}
+
+/// The next piece of what nobody has begun.
+priv fn Crew.begin(c: Crew) -> Option<Job> {
+    if !c.stocked.load(.Acquire) { return .None }
+    c.rest.with { mut all =>
+        let j: Option<Job> = c.first_of(mut all)
+        if all.len() == 0 { c.stocked.store(false, .Release) }
+        j
+    }
+}
+
+/// How much work a piece should hold when `left` files are left in a folder: little, but not so little
+/// that threads come back for more all the time.
+priv fn Crew.budget(c: Crew, left: u64) -> u64 {
+    let share: u64 = left / (4 * c.size.load(.Relaxed))
+    if share > c.manner.least { share } else { c.manner.least }
+}
+
+priv fn Level.left(l: Level) -> u64 { l.list.entries.len() - l.next }
+
+/// How many of the next files make up `budget`.
+priv fn Level.front(l: Level, budget: u64, folder: u64) -> u64 {
+    let n: u64 = 0
+    let work: u64 = 0
+    while l.next + n < l.list.entries.len() && work < budget {
+        work += if l.list.entries[l.next + n].kind == DT_DIR { folder } else { 1 }
+        n += 1
+    }
+    n
+}
+
+/// Takes a piece from the front of a job in `all`: the one that everything waits for, or the last.
+priv fn Crew.first_of(c: Crew, mut all: Vec<Job>) -> Option<Job> {
+    if all.len() == 0 { return .None }
+    let place: u64 = c.place_of_first(all)
+    let r: Job = all.swap_remove(if place < all.len() { place } else { all.len() - 1 }) catch { NotFound => return .None }
+    let piece: Job = Job { id: r.id, after: r.after, path: std.bytes.Bytes.new(), levels: [], file: .None }
+    piece.path.push_bytes(r.path)
+    if r.file is .Some(f) {
+        let end: u64 = if f.to < f.size { f.to } else { f.size }
+        let size: u64 = f.part_size(c.size.load(.Relaxed))
+        if end - f.from >= 2 * size {
+            piece.file = .Some(FilePart { from: f.from, to: f.from + size, size: f.size })
+            r.file = .Some(FilePart { from: f.from + size, to: f.to, size: f.size })
+        } else {
+            piece.file = .Some(f)
+            r.file = .None
+        }
+    } else {
+        let low: u64 = r.levels.len() - 1
+        let n: u64 = r.levels[low].front(c.budget(r.levels[low].left()), c.manner.folder)
+        let l: Level = Level { list: Listing.new(), next: 0, path_len: r.levels[low].path_len, slash: r.levels[low].slash, depth: r.levels[low].depth, note: r.levels[low].note }
+        r.levels[low].list.copy_front(r.levels[low].next, n, mut l.list)
+        r.levels[low].next += n
+        if r.levels[low].left() == 0 {
+            // What stopped the listing is said after the last file.
+            l.list.error = r.levels[low].list.error
+            r.levels.truncate(low)
+        }
+        piece.path.truncate(l.path_len)
+        piece.levels.push(l)
+    }
+    if r.file is .Some(_) || r.levels.len() > 0 {
+        r.id = c.ids.fetch_add(1, .Relaxed)
+        piece.after = r.id
+        all.push(r)
+    }
+    .Some(piece)
 }
 
 /// Reserves a waiting thread.
-pub fn Crew.claim(c: Crew) -> bool {
+priv fn Crew.claim(c: Crew) -> bool {
     let n: u64 = c.hungry.load(.Relaxed)
     while n > 0 {
         let (seen, ok) = c.hungry.compare_exchange(n, n - 1, .AcqRel, .Relaxed)
@@ -307,33 +427,16 @@ pub fn Crew.claim(c: Crew) -> bool {
     false
 }
 
-/// Sends the entries of level `at` from `from` on, and all that is left in the levels above it.
-priv fn Crew.give(c: Crew, mut w: Walker, at: u64, from: u64) {
-    let id: u64 = c.ids.fetch_add(1, .Relaxed)
-    let path: std.bytes.Bytes = std.bytes.Bytes.new()
-    // After entering, the path still lacks its slash.
-    let len: u64 = w.levels[at].path_len
-    path.push_bytes(w.path.view_range(0, if w.path.len() < len { w.path.len() } else { len }))
-    if path.len() < len { path.push_byte('/') }
-    let levels: Vec<Level> = []
-    for i in 0..at + 1 {
-        w.cut_level(i, if i == at { from } else { w.levels[i].next }, mut levels)
-    }
-    let _ = c.jobs.send(move Job { id, after: w.after, path, levels, file: .None })
-    w.after = id
-}
-
-/// Moves the entries of level `i` from `from` on to `levels`, if there are any.
-priv fn Walker.cut_level(mut w: Walker, i: u64, from: u64, mut levels: Vec<Level>) {
-    let list: Listing = w.levels[i].list.cut(from)
-    if list.entries.len() == 0 && list.error == 0 { return }
-    levels.push(Level { list, next: 0, path_len: w.levels[i].path_len, slash: w.levels[i].slash, depth: w.levels[i].depth, note: w.levels[i].note })
-}
-
-/// Waits for a part of the tree. False when nobody has anything left.
+/// Gets this thread the next piece. False when nobody has anything left.
 pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
-    if c.hungry.fetch_add(1, .AcqRel) + 1 == c.size.load(.Acquire) { std.sync.Channel.close(c.jobs) }
-    let j: Job = c.jobs.recv() catch { std.sync.ChannelClosed { .. } => return false }
+    let found: Option<Job> = c.begin()
+    let j: Job = match move found {
+        .Some(j) => j,
+        .None => {
+            if c.hungry.fetch_add(1, .AcqRel) + 1 == c.size.load(.Acquire) { std.sync.Channel.close(c.jobs) }
+            c.jobs.recv() catch { std.sync.ChannelClosed { .. } => return false }
+        }
+    }
     w.id = j.id
     w.after = j.after
     w.path = j.path

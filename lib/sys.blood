@@ -8,6 +8,10 @@ pub const OFF: str = "BLOOD_TOOLS_OFF"
 @repr(C)
 pub struct TimeSpec { sec: i64, nsec: i64 }
 
+@derive(Copy)
+@repr(C)
+pub struct Limit { now: u64, most: u64 }
+
 pub shareable extern service Sys {
     fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn seek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";
@@ -17,6 +21,8 @@ pub shareable extern service Sys {
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
     fn unshare(flags: i32) -> i32 = "unshare";
+    @target(os = "linux")
+    fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")
     fn error_text_linux(code: i32, mut buf: [u8]) -> i32 = "__xpg_strerror_r";
     @target(os = "macos")
@@ -76,16 +82,12 @@ pub fn own_files() needs { Sys } {
     if std.os.target() is .Linux { let _ = Sys.unshare(0x400) }
 }
 
-/// How long one thread works alone before others are worth waking.
-pub const ALONE_NS: u64 = 4000000
-
-priv const MAX_THREADS: u64 = 8
-
 /// How many more threads to have for a walk that already has `have`: idle cores, but at first no more
 /// than [[FIRST_HELPERS]]. Threads that only read folders gain little beyond half of all cores, or
 /// three, and cost much. On a busy machine one parked thread holds up the whole answer, so then this
 /// is 0.
-pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, std.tasks.Tasks } {
+pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    if have <= 1 && is_cramped() { return 0 }
     let cores: u64 = std.tasks.Tasks.width()
     let busy: u64 = running_now() ?? cores / 2
     let idle: u64 = if cores > busy { cores - busy } else { 0 }
@@ -98,13 +100,15 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, std.ta
 /// Starting a thread and giving it memory costs as much as reading a few files.
 pub const FIRST_HELPERS: u64 = 3
 
-/// How many more threads would find an idle core just now. On a busy machine one parked thread
-/// holds up the whole answer, so then this is 0.
-pub fn idle_threads() -> u64 needs { std.os.Libc, std.tasks.Tasks } {
-    let cores: u64 = std.tasks.Tasks.width()
-    let busy: u64 = running_now() ?? cores / 2
-    let idle: u64 = if cores > busy { (cores - busy) / 2 } else { 0 }
-    if idle < 2 { 0 } else if idle > MAX_THREADS { MAX_THREADS } else { idle }
+/// With less address space than this, one thread does it all.
+priv const ROOM: u64 = 2147483648
+
+/// Whether `ulimit -v` or the like leaves too little for the memory of several threads and the
+/// output they hold.
+priv fn is_cramped() -> bool needs { Sys } {
+    if !(std.os.target() is .Linux) { return false }
+    let l: Limit = Limit { now: 0, most: 0 }
+    Sys.getrlimit(9, mut l) == 0 && l.now < ROOM
 }
 
 /// Threads running or ready to, from the fourth field of `/proc/loadavg`, `RUNNING/ALL`.

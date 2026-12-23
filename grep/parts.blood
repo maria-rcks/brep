@@ -163,13 +163,12 @@ pub fn Search.end_part(mut s: Search, c: Settings, mut o: textlib.Out, p: PartRu
     o.close_part(textlib.Part { lines: s.lines, selected: p.selected, hidden: p.hidden, bad: s.bad_text, nul: p.nul, tail })
 }
 
-/// Where to cut what is left of the part for another thread, if that is worth it.
+/// Ends this part soon and returns what comes after, if there is enough.
 pub fn PartRun.cut(mut p: PartRun) -> Option<textlib.FilePart> {
     let end: u64 = if p.to < p.size { p.to } else { p.size }
     if p.at >= end || end - p.at < 2 * LEAST { return .None }
-    let half: u64 = p.at + ((end - p.at) / 2 + PIECE - 1) / PIECE * PIECE
-    let rest: textlib.FilePart = textlib.FilePart { from: half, to: p.to, size: p.size }
-    p.to = half
+    let rest: textlib.FilePart = textlib.FilePart { from: p.at + LEAST, to: p.to, size: p.size }
+    p.to = rest.from
     .Some(rest)
 }
 

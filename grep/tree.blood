@@ -6,7 +6,7 @@ namespace gnugrep
 priv const ALONE_NS: u64 = 800000
 priv const FEW_NS: u64 = 2000000
 
-priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: false, least: 4 }
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: false, least: 16, folder: 8 }
 
 pub struct Rules { files: NameRules, folders: NameRules, files_named: NameRules, folders_named: NameRules }
 
@@ -63,7 +63,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
     m.build()
     let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
-    let crew: textlib.Crew = textlib.Crew.new(threads, c.group, .None)
+    let crew: textlib.Crew = textlib.Crew.new(MANNER, threads, c.group, .None)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)
@@ -142,17 +142,14 @@ priv fn Hunt.open(h: Hunt, mut s: Search, mut w: textlib.Walker) -> i32 needs { 
     }
 }
 
-/// Searches part `f` of the file at hand, and gives away half of what is left while others wait. The
-/// thread that began stops when it is time for more of them, and leaves the rest in `w`.
+/// Searches part `f` of the file at hand, and leaves the end to others when they have nothing else.
+/// The thread that began stops when it is time for more of them, and leaves the rest in `w`.
 priv fn Hunt.parts(h: Hunt, mut s: Search, mut w: textlib.Walker, f: textlib.FilePart, crew: textlib.Crew, start: bool) needs { std.os.Libc, textlib.Sys } {
     let fd: i32 = h.open(mut s, mut w)
     if fd < 0 { return }
     let p: PartRun = s.begin_part(h.c, mut w.out, fd, f)
     while s.part_step(h.c, h.m, mut w.out, mut p) {
-        while crew.look_inside(mut w) {
-            let .Some(rest) = p.cut() else { break }
-            if crew.claim() { crew.give_part(mut w, rest) } else { p.to = rest.to; break }
-        }
+        if crew.look_inside(mut w) { if p.cut() is .Some(rest) { crew.stock(mut w, .Some(rest)) } }
         if start && w.file is .None && crew.is_long(w) { w.file = p.rest() }
     }
     s.end_part(h.c, mut w.out, p, p.to == std.u64.MAX)

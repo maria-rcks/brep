@@ -7,3 +7,7 @@ chk "order 2>&1" 'g t 2>&1; g t many -name "*9" 2>&1'; chk "12000" 'g many; g ma
 chk "full" 'g many > /dev/full; echo $?'; chk "pipe" 'g . | head -1; echo ${PIPESTATUS[@]}'; chk "null" 'g . nope >/dev/null; echo $?'
 chk "roots" 'g /tmp/h/t/a -maxdepth 1; g / -maxdepth 0; g // -maxdepth 0; g /usr -maxdepth 1 -name "l*"; g t/a t/a/ -name a; g -L t -maxdepth 1; g /usr/bin/../lib -maxdepth 0 -name lib; g .. -maxdepth 0; g t/a/.. -maxdepth 0 -name ..; g / -maxdepth 1 -name / '
 chk "errors" 'g -nope; g . -name; g . foo -name x bar; g -type z; g "("; g . -maxdepth x; g . -o; g . !; g --version | head -1; g . -name a/b; g -name x -maxdepth 1; g ""; g . -size 1x; g . -regex ".*f7$"; g t -name f3 -exec echo {} \;; g . -maxdepth 1 -newer big -print | sort'
+# A thread that met -quit behind the place where the output ends must not end the piece it takes next.
+# In a tmpfs, because there the chain, made last, comes first.
+late=$(mktemp -d -p /dev/shm); (cd $late; for i in $(seq 40); do mkdir -p s$i/a s$i/b; touch s$i/a/f.ts s$i/b/f.ts s$i/x$i; done; p=.; for i in $(seq 0 49); do p=$p/deep; mkdir $p; [ $((i % 40)) = 0 ] && touch $p/f.ts; done)
+for i in $(seq 30); do chk "late quit $i" 'cd $late; g . -name "*.ts" -print -quit; g . nofile -name "*.ts" -print -quit; g ./s1 . -mindepth 2 -name "*.ts" -print -quit; cd /tmp/h'; done; rm -r $late

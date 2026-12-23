@@ -11,7 +11,7 @@ priv const SEARCHABLE: i32 = -1
 priv const ALONE_NS: u64 = 1000000
 priv const FEW_NS: u64 = 2000000
 
-priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: true, least: 1024 }
+priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: true, least: 1024, folder: 128 }
 
 priv fn Visit.new(root_len: u64) -> Visit {
     Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, pruned: false, quit: false }
@@ -42,6 +42,8 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     v.stat = .None
     v.stat_failed = false
     v.pruned = false
+    // The same thread may have met `-quit` in an earlier piece that wasn't printed.
+    v.quit = false
     // Without search permission in a folder the original can't tell what it holds and says so.
     if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && w.note == 0) {
         let st: Option<std.sys.CStat> = try { .Some(textlib.stat_path(v.path)?) } catch {
@@ -103,7 +105,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         return move r.expression
     }
     let threads: u64 = textlib.helpers(1, true) + 1
-    let crew: textlib.Crew = textlib.Crew.new(threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
+    let crew: textlib.Crew = textlib.Crew.new(MANNER, threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { r.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)

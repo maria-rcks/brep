@@ -88,6 +88,16 @@ pub fn Listing.cut(mut l: Listing, from: u64) -> Listing {
     rest
 }
 
+/// Copies `n` entries from the one at `from` on into the empty `to`.
+pub fn Listing.copy_front(l: Listing, from: u64, n: u64, mut to: Listing) {
+    for i in from..from + n {
+        let e: Entry = l.entries[i]
+        let at: u64 = to.names.len()
+        to.names.push_bytes(l.name(e))
+        to.entries.push(Entry { from: at.to_u32(), to: to.names.len().to_u32(), kind: e.kind })
+    }
+}
+
 /// fts reads large directories in inode order, except where that can't help.
 priv fn Listing.sort_by_inode(mut l: Listing, from: u64, dir: std.os.DirFd) needs { std.os.Libc } {
     if l.entries.len() - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }

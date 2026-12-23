@@ -1,5 +1,5 @@
 /// What the text tools share: ordered output, opening and listing folders, and becoming the original.
 Package {
     name: "textlib"
-    ffi: Ffi { symbols: ["execv", "strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "unshare", "syscall"] }
+    ffi: Ffi { symbols: ["execv", "strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "unshare", "getrlimit"] }
 }
