@@ -65,7 +65,7 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     // Past its end only the last line is still read, but in whole pieces, for the zero bytes.
     let most: u64 = if c.tight { PIECE } else { READ }
     let want: u64 = if p.at < p.to { if p.to - p.at < most { p.to - p.at } else { most } } else if s.have > READ { most } else { PIECE }
-    if c.tight { s.make_room(s.have + want + 1, if p.size > p.at { p.size - p.at } else { PIECE }) }
+    if c.tight { s.make_room(s.have + want + 1, .Some(if p.size > p.at { p.size - p.at } else { PIECE })) }
     if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
     let fresh: u64 = s.have
     p.fresh = fresh

@@ -90,9 +90,10 @@ pub fn Search.new() -> Search {
 }
 
 /// Room for `need` bytes where memory is short: twice as much for a long line, but no more than the
-/// `left` bytes of the file can fill.
-pub fn Search.make_room(mut s: Search, need: u64, left: u64) {
+/// `left` bytes of the file can fill. When nobody knows how much comes, a quarter more.
+pub fn Search.make_room(mut s: Search, need: u64, known: Option<u64>) {
     if s.buf.len() >= need { return }
+    let left: u64 = known ?? s.have / 4
     let to: u64 = if 2 * s.have > need { 2 * s.have } else { need }
     if to > s.have + left + 2 { to = if need > s.have + left + 2 { need } else { s.have + left + 2 } }
     let more: std.bytes.Bytes = std.bytes.Bytes.with_capacity(to)
@@ -347,7 +348,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             }
             .None => if waiting_for_size { FIRST_READ } else { PIECE - filled },
         }
-        if c.tight { if size is .Some(z) { s.make_room(s.have + want + 1, if z > s.offset { z - s.offset } else { PIECE }) } }
+        if c.tight { s.make_room(s.have + want + 1, match size { .Some(z) => .Some(if z > s.offset { z - s.offset } else { PIECE }), .None => .None }) }
         if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
         if size is .None && !waiting_for_size { o.before_wait() }
         let got: i64 = read_some(fd, mut s.buf.slice_mut(s.have, s.have + want))

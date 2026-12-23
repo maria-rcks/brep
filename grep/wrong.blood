@@ -384,6 +384,7 @@ priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool) -> Set {
             while end + 1 < p.len && !(p[end] == kind && p[end + 1] == ']') { end += 1 }
             if end + 1 >= p.len { return .Bad(OPEN_SET) }
             let name: [u8] = p[i + 2..end]
+            if kind == ':' && last is .Some(_) { return .Bad("Invalid range end") }
             if kind == ':' {
                 let known: bool = false
                 for x in ["alpha", "digit", "alnum", "upper", "lower", "space", "blank", "punct", "print", "graph", "xdigit", "cntrl"] { known = known || std.bytes.eq(name, std.bytes.of_str(x)) }
