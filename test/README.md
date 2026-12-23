@@ -6,6 +6,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 |---|---|
 | `fuzz.py` | random calls to both programs, comparing output, errors and exit code |
 | `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
+| `put-back.sh` | `-f` with large lists, slow, shared and repeated pipes, and no room to keep what was read |
 | `pattern-files.py` | `-f` with files, standard input and pipes, also for calls that go to the original after ours read them |
 | `patterns.py` | random patterns on many short lines at once, for what GNU grep and glibc read in their own way |
 | `grep-hard.sh`, `find-hard.sh` | huge folders, paths over 4096 bytes, holes, closed pipes, full disks, signals, shared input |

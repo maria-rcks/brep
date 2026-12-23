@@ -38,7 +38,7 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn memory() -> i32 = "core_memory";
     @target(os = "linux")
-    fn put_back(memory: i32, onto: i32, @ptr data: [u8], size: i64) -> i32 = "core_put_back";
+    fn put_back(memory: i32, onto: i32, @ptr data: [u8], size: i64, at_end: i32) -> i32 = "core_put_back";
     @target(os = "linux")
     fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")

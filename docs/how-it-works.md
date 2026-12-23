@@ -44,7 +44,7 @@ They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread
 
 ## The original, or none
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Only patterns from a pipe, as in `-f -` or `-f <(...)`, are read before that is known, and then put back in their place. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
+A call that brep doesn't cover starts the original, before anything is printed or read. Only patterns from a pipe, as in `-f -` or `-f <(...)`, are read before that is known. A file in memory with the same content then takes the pipe's number, so the original finds them. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
 
 ## What the originals still answer
 
