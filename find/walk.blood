@@ -7,6 +7,9 @@ pub struct Run { expression: Expression, utf8: bool, root_len: u64, most_open: u
 /// What `note` says about a folder: whether its files can be looked up at all, or why not.
 priv const SEARCHABLE: i32 = -1
 
+/// `EACCES`
+priv const REFUSED: i32 = 13
+
 /// Reading folders is so short that waking others pays off early.
 priv const ALONE_NS: u64 = 1000000
 priv const FEW_NS: u64 = 2000000
@@ -53,8 +56,11 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
             v.stat = .Some(s)
             v.kind = kind_of_mode(std.sys.stat_mode(s))
         }
-        if w.note == 0 { w.note = if failed > 0 { failed } else { SEARCHABLE } }
-        w.keep_note(w.note)
+        // Only a refusal tells something about the other files here. This one may just be gone.
+        if w.note == 0 && (failed == 0 || failed == REFUSED) {
+            w.note = if failed > 0 { failed } else { SEARCHABLE }
+            w.keep_note(w.note)
+        }
     }
     if kind == textlib.DT_DIR && failed > 0 {
         w.out.odd = true

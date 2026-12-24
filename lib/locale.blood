@@ -4,7 +4,7 @@ namespace textlib
 pub struct Locale {
     /// Text is UTF-8, and not single bytes.
     utf8: bool
-    /// Ranges such as `[a-z]` follow a language's order of letters, which only glibc knows.
+    /// Ranges such as `[a-z]` and `[0-9]` follow a language's order of letters, which only glibc knows.
     sorts: bool
     /// Messages are those of en_US, where `1` and `+` mean yes too.
     english: bool
@@ -169,8 +169,9 @@ priv fn word(b: std.bytes.Bytes, at: u64) -> u64 {
     b.byte(at).to_u64() | (b.byte(at + 1).to_u64() << 8) | (b.byte(at + 2).to_u64() << 16) | (b.byte(at + 3).to_u64() << 24)
 }
 
-/// Whether a pattern has a range that depends on the order of letters, or a class of equal ones.
-/// Says yes too often rather than too rarely. Among digits all languages agree.
+/// Whether a pattern has a range or a class of equal characters, which depend on a language's order. That
+/// goes for digits too: in en_US `[0-9]` also holds `²`, `½`, `１` and the digits of other scripts.
+/// Says yes too often rather than too rarely.
 pub fn has_order(p: [u8]) -> bool {
     let i: u64 = 0
     while i < p.len {
@@ -189,9 +190,7 @@ pub fn has_order(p: [u8]) -> bool {
                     if end < p.len { i = end + 2; continue }
                 }
             }
-            if b == '-' && i > first && i + 1 < p.len && p[i + 1] != ']' {
-                if p[i - 1] < '0' || p[i - 1] > '9' || p[i + 1] < '0' || p[i + 1] > '9' { return true }
-            }
+            if b == '-' && i > first && i + 1 < p.len && p[i + 1] != ']' { return true }
             i += 1
         }
         i += 1

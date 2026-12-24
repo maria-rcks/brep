@@ -68,7 +68,7 @@ priv fn matches_by(pattern: [u8], name: [u8], fold: bool, wide: bool) -> bool {
                 let (closed, hit, after) = glob_set(pattern, p, char_at(name, n, width, fold), fold)
                 if closed {
                     if hit { p = after; n += width; continue }
-                } else if name[n] == '[' { p += 1; n += 1; continue }
+                } else if after == NOWHERE { return false } else if name[n] == '[' { p += 1; n += 1; continue }
             } else if c == name[n] || (fold && lower(c).to_u32() == char_at(name, n, width, true)) {
                 p += 1
                 n += if c == name[n] { 1 } else { width }
@@ -102,6 +102,9 @@ priv fn char_width(name: [u8], at: u64) -> u64 {
     d.len
 }
 
+/// In place of what follows a set: it breaks off within a range, and then glibc matches nothing.
+priv const NOWHERE: u64 = 0xFFFFFFFFFFFFFFFF
+
 /// Reads the set at `[`: whether it is closed, whether it holds `c`, and what follows it. With `fold`
 /// both ends of a range count as small letters, as `c` does.
 priv fn glob_set(pattern: [u8], open: u64, c: u32, fold: bool) -> (bool, bool, u64) {
@@ -109,6 +112,7 @@ priv fn glob_set(pattern: [u8], open: u64, c: u32, fold: bool) -> (bool, bool, u
     let neg: bool = false
     if i < pattern.len && (pattern[i] == '!' || pattern[i] == '^') { neg = true; i += 1 }
     let hit: bool = false
+    let first: u64 = i
     while i < pattern.len && pattern[i] != ']' {
         let lo: u8 = pattern[i]
         let hi: u8 = lo
@@ -120,6 +124,6 @@ priv fn glob_set(pattern: [u8], open: u64, c: u32, fold: bool) -> (bool, bool, u
         if c >= lo.to_u32() && c <= hi.to_u32() { hit = true }
         i += 1
     }
-    if i >= pattern.len { return (false, false, open) }
+    if i >= pattern.len { return (false, false, if pattern[pattern.len - 1] == '-' && pattern.len > first + 1 { NOWHERE } else { open }) }
     (true, hit != neg, i + 1)
 }
