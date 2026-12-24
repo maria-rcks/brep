@@ -54,6 +54,7 @@ Without gain, and undone:
 
 Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 
+- on a slow or busy machine threads start for searches too small for them: 40 files, and find two levels deep.
 - level with bfd: find by name on one core in both sets, and by name and all files on 4 cores. On one core nine tenths of the time are the kernel's, and both programs make nearly the same calls.
 - level with bgrep: a rare name on one core with 16 cores around, and header files on 4 cores. Here too the kernel takes most of the time, for opening and reading.
 
