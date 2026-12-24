@@ -16,7 +16,7 @@ for a in "-delete" "-exec rm {} ;"; do fill x 300; set -f; "$ours" t -type f $a 
 fill k 30; "$ours" t -type f -print -exec sh -c 'sleep .02; rm "$1"' _ {} \; | head -n 1 > /dev/null; [ $(left) -ge 27 ] && echo "ok   ends before the next program: $(left) of 30 left" || { echo "BAD  ends before the next program: $(left) of 30 left"; bad=1; }
 # A signal: what is gone must be in the record, but for the last block.
 for a in "-print -delete" "-print -exec true ;"; do for f in "$real" "$ours"; do
-  fill k 60000; "$f" t -type f $a > log 2> /dev/null & p=$!; for _ in $(seq 400); do [ -s log ] && break; sleep .005; done; kill -TERM $p 2> /dev/null; wait $p 2> /dev/null
+  fill k 60000; : > log; "$f" t -type f $a > log 2> /dev/null & p=$!; for _ in $(seq 400); do [ -s log ] && break; sleep .005; done; kill -TERM $p 2> /dev/null; wait $p 2> /dev/null
   gone=$((60000 - $(left))); told=$(grep -ac . log); if [ $told -gt 0 ] && [ $((gone - told)) -le $([ "$f" = "$ours" ] && echo 1 || echo 700) ]; then echo "ok   TERM during $a: $gone gone, $told in the record"; else echo "BAD  TERM during $a, ${f##*/}: $gone gone, $told in the record"; bad=1; fi
 done; done
 # The output fails while the reader is still there. GNU find deletes all the same; ours must not.
