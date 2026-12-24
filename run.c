@@ -127,13 +127,14 @@ int core_ask(const char *text, long size) {
 /* The runtime waits for ever when its first thread can't be started. So this is asked before it needs one,
    and if it fails after all, that ends the process with a message. */
 typedef unsigned long thread;
-extern int __pthread_create(thread *, const void *, void *(*)(void *), void *), pthread_join(thread, void **), usleep(unsigned);
+/* The linker's --wrap sends every call of pthread_create here, and __real_ is the C library's. */
+extern int __real_pthread_create(thread *, const void *, void *(*)(void *), void *), pthread_join(thread, void **), usleep(unsigned);
 static int running;
-int pthread_create(thread *t, const void *how, void *(*run)(void *), void *with) {
-  int why = __pthread_create(t, how, run, with);
+int __wrap_pthread_create(thread *t, const void *how, void *(*run)(void *), void *with) {
+  int why = __real_pthread_create(t, how, run, with);
   for (int i = 0; why && !running && i < 50; i++) {
     usleep(10000);
-    why = __pthread_create(t, how, run, with);
+    why = __real_pthread_create(t, how, run, with);
   }
   if (!why) { running = 1; return 0; }
   if (running) return why;
@@ -144,7 +145,7 @@ int pthread_create(thread *t, const void *how, void *(*run)(void *), void *with)
 static void *nothing(void *p) { return p; }
 int core_can_start(void) {
   thread t;
-  if (__pthread_create(&t, 0, nothing, 0)) return 0;
+  if (__real_pthread_create(&t, 0, nothing, 0)) return 0;
   pthread_join(t, 0);
   return 1;
 }

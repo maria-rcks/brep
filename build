@@ -35,7 +35,7 @@ one() { # name, package
   clang -c -O3 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic scan.c -o "$w/o/scan.o"
   clang -c -O2 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic lines.c -o "$w/o/lines.o"
   clang -O2 -march=x86-64-v3 $lto -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none \
-    -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,-e,core_start "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
+    -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,-e,core_start -Wl,--wrap=pthread_create "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
   head -c 1024 "$out" | grep -q blood-tool || { echo "build: $1 lacks its mark in the first 1024 bytes" >&2; exit 1; }
   rm -rf "$w"
 }

@@ -15,7 +15,7 @@
 #define LONGEST 254
 #define MOST (8l << 20) /* of one file at a time */
 
-extern int __pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+extern int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 
 struct slot { char folder, path[LONGEST + 1]; };
 static struct slot queue[SLOTS];
@@ -72,7 +72,7 @@ void core_warm_go(void) {
     pthread_attr_init(&how);
     pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&how, 65536);
-    for (int i = 0; i < THREADS; i++) if (__pthread_create(&t, &how, warm, 0)) break;
+    for (int i = 0; i < THREADS; i++) if (__real_pthread_create(&t, &how, warm, 0)) break;
   }
   __atomic_add_fetch(&news, 1, __ATOMIC_RELEASE);
   syscall(SYS_futex, &news, 129 /* wake, private */, THREADS, 0, 0, 0);

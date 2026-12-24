@@ -135,13 +135,20 @@ static char *own_stack(void) {
   return r < 0 && r > -4096 ? 0 : (char *)r + ROOM;
 }
 
-/* sp: argc, argv..., 0, envp..., 0, auxv... Returns the stack to go on with, or 0 for this one. */
+/* sp: argc, argv..., 0, envp..., 0, auxv... Returns the stack to go on with, this one or our own with a copy of
+   all that at its top, as the kernel would leave it. */
 __attribute__((used)) char *core_gate(ul *sp) {
   char **envp = (char **)(sp + 1) + sp[0] + 1;
   ul *aux = (ul *)envp;
   while (*aux) aux++;
   for (aux++; aux[0]; aux += 2) if (aux[0] == 31) started_as = (const char *)aux[1];
-  if (fast_enough()) return own_stack();
+  if (fast_enough()) {
+    char *top = own_stack();
+    ul size = (ul)(aux + 2 - sp), *to = (ul *)((ul)(top - size * 8) & ~15ul);
+    if (!top || size > (4 << 20) / 8) return (char *)sp;
+    for (ul i = 0; i < size; i++) __asm__ volatile("movq %1, %0" : "=m"(to[i]) : "r"(sp[i]));
+    return (char *)to;
+  }
   hand_over((char **)(sp + 1), envp);
   static const char no[] = TOOL ": this processor lacks AVX2, and there is no original to run instead\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
@@ -149,7 +156,5 @@ __attribute__((used)) char *core_gate(ul *sp) {
   return 0;
 }
 
-__asm__(".globl core_start\ncore_start:\n xor %ebp, %ebp\n mov %rsp, %rdi\n mov %rsp, %rbx\n mov %rdx, %r12\n and $-16, %rsp\n"
-        " call core_gate\n test %rax, %rax\n jnz 1f\n mov %rbx, %rsp\n mov %r12, %rdx\n jmp _start\n"
-        /* What _start does, with the arguments where they are. */
-        "1: mov %rax, %rsp\n mov %rbx, %rdi\n xor %esi, %esi\n call _start_c\n hlt\n");
+__asm__(".globl core_start\ncore_start:\n xor %ebp, %ebp\n mov %rsp, %rdi\n mov %rdx, %r12\n and $-16, %rsp\n"
+        " call core_gate\n mov %rax, %rsp\n mov %r12, %rdx\n xor %ebp, %ebp\n jmp _start\n");
