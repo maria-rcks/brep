@@ -46,6 +46,8 @@ pub struct Tree {
     all_literal: bool
     /// Something here can match a character past ASCII, or cares what kind of character is there.
     wide: bool
+    /// Has a range that is not one of digits. The automaton of GNU grep leaves these to glibc, whatever is in them.
+    ranged: bool
     /// Has a word boundary.
     edges: bool
     /// Has one of those, `^` or `$`.
@@ -68,7 +70,7 @@ priv enum Token { End, Open, Close, Bar, Star, Plus, Quest, Brace, Hat, Dollar, 
 pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: bool) -> Tree fails { Defer } {
     let t: Tree = Tree {
         utf8,
-        nodes: [], sets: [], root: NONE, patterns: 0, literals: [], all_literal: true, wide: false, edges: false, anchors: false,
+        nodes: [], sets: [], root: NONE, patterns: 0, literals: [], all_literal: true, wide: false, ranged: false, edges: false, anchors: false,
         non_ascii: false, odd_case: false,
     }
     let total: u64 = 0
@@ -485,6 +487,7 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
             if hi < lo || hi >= 128u32 { fail Defer {} }
             // A range can't be followed by another part of one.
             if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
+            if lo < 48u32 || hi > 57u32 { t.ranged = true }
             if r.fold && !is_even(lo, hi) {
                 // Both ends count as capitals, and then so does each letter that is looked for. In the plain C
                 // locale the original isn't of one mind about these.

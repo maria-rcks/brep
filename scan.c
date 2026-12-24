@@ -207,26 +207,43 @@ int core_nothing(const struct plan *p, const uint8_t *d, uint64_t n) { return co
 
 /* Whether `d` holds a letter whose other case takes more or fewer bytes in UTF-8, as `\304\261` does. glibc's
    regex loses its place at those when it ignores case. The list is that of glibc 2.41. */
-int core_has_uneven(const uint8_t *d, uint64_t n) {
-  uint64_t at = 0;
-  while (at < n) {
-    if (n - at >= 32) {
-      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_loadu_si256((const V *)(d + at)));
-      if (!m) { at += 32; continue; }
-      at += (uint64_t)__builtin_ctz(m);
-    }
-    uint8_t b = d[at], x = at + 1 < n ? d[at + 1] : 0, y = at + 2 < n ? d[at + 2] : 0;
-    switch (b) {
-      case 0xC4: if (x == 0xB0 || x == 0xB1) return 1; break;
-      case 0xC5: if (x == 0xBF) return 1; break;
-      case 0xC6: if (x == 0x9B) return 1; break;
-      case 0xC8: if (x == 0xBA || x >= 0xBE) return 1; break;
-      case 0xC9: case 0xCA: if (x >= 0x80) return 1; break;
-      case 0xE1: if ((x == 0xB2 && y >= 0x80 && y <= 0x8F) || (x == 0xBA && y == 0x9E) || (x == 0xBE && y == 0xBE)) return 1; break;
-      case 0xE2: if ((x == 0x84 && (y == 0xA6 || y == 0xAA || y == 0xAB)) || (x == 0xB1 && y >= 0xA0)) return 1; break;
-      case 0xEA: if ((x == 0x9E && y >= 0x80) || (x == 0x9F && y >= 0x80)) return 1; break;
-    }
-    at++;
+static int is_uneven(uint8_t b, uint8_t x, uint8_t y) {
+  switch (b) {
+    case 0xC4: return x == 0xB0 || x == 0xB1;
+    case 0xC5: return x == 0xBF;
+    case 0xC6: return x == 0x9B;
+    case 0xC8: return x == 0xBA || x >= 0xBE;
+    case 0xC9: case 0xCA: return x >= 0x80;
+    case 0xE1: return (x == 0xB2 && y >= 0x80 && y <= 0x8F) || (x == 0xBA && y == 0x9E) || (x == 0xBE && y == 0xBE);
+    case 0xE2: return (x == 0x84 && (y == 0xA6 || y == 0xAA || y == 0xAB)) || (x == 0xB1 && y >= 0xA0);
+    case 0xEA: return (x == 0x9E || x == 0x9F) && y >= 0x80;
   }
+  return 0;
+}
+/* Not zero where a byte may begin such a letter. */
+INLINE V begins(V x) {
+  static const uint8_t low[16] = {0, 2, 2, 0, 1, 1, 1, 0, 1, 1, 3}, high[16] = {[0xC] = 1, [0xE] = 2};
+  const V nibble = _mm256_set1_epi8(15);
+  V a = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)low)), _mm256_and_si256(x, nibble));
+  V b = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)high)), _mm256_and_si256(_mm256_srli_epi16(x, 4), nibble));
+  return _mm256_and_si256(a, b);
+}
+int core_has_uneven(const uint8_t *d, uint64_t n) {
+  const V none = _mm256_setzero_si256();
+  uint64_t at = 0;
+  for (; at + 130 <= n; at += 128) {
+    V a[4], any = none;
+    /* Mostly there is nothing but ASCII. */
+    for (int k = 0; k < 4; k++) { a[k] = _mm256_loadu_si256((const V *)(d + at + 32 * k)); any = _mm256_or_si256(any, a[k]); }
+    if (!_mm256_movemask_epi8(any)) continue;
+    for (int k = 0; k < 4; k++) {
+      uint32_t m = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(begins(a[k]), none));
+      for (; m; m &= m - 1) {
+        const uint8_t *p = d + at + 32 * k + __builtin_ctz(m);
+        if (is_uneven(p[0], p[1], p[2])) return 1;
+      }
+    }
+  }
+  for (; at < n; at++) if (d[at] >= 0xC4 && is_uneven(d[at], at + 1 < n ? d[at + 1] : 0, at + 2 < n ? d[at + 2] : 0)) return 1;
   return 0;
 }

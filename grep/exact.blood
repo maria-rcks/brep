@@ -47,7 +47,7 @@ pub fn Exact.build(t: Tree, fold: bool, utf8: bool, whole_line: bool) -> Exact {
 }
 
 /// Whether glibc's regex has a say in what matches, and not only GNU grep's automaton.
-pub fn Tree.is_hard(t: Tree) -> bool { t.edges || t.set_kinds().0 }
+pub fn Tree.is_hard(t: Tree) -> bool { t.edges || t.ranged || t.set_kinds().0 }
 
 /// Whether some set is beyond GNU grep's automaton in UTF-8, and whether some set isn't just a list
 /// of single ASCII characters.
