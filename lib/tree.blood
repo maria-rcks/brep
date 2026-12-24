@@ -72,6 +72,12 @@ pub struct FolderId { device: u64, number: u64 }
 
 pub fn FolderId.of(st: std.sys.CStat) -> FolderId { FolderId { device: std.sys.stat_dev(st), number: std.sys.stat_ino(st) } }
 
+/// Whether the open folder `fd` is the one with this number.
+pub fn FolderId.is_open_as(id: FolderId, fd: i32) -> bool needs { std.os.Libc } {
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    try { let _ = std.os.Libc.fstat(fd, mut st)?; FolderId.of(st) == id } catch { std.os.Errno { .. } => false }
+}
+
 /// The code in [[Event]] for a folder that is on its own path already.
 pub const LOOP: i32 = -1
 
