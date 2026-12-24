@@ -41,6 +41,8 @@ pub struct Settings {
     name_end: u8 = ':'
     null_names: bool = false
     utf8: bool = true
+    /// Ranges follow the order of a language.
+    sorts: bool = false
     group: std.bytes.Bytes
     paint: Paint
     /// Show each line at once: on a terminal, and with `--line-buffered`.
