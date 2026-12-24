@@ -371,8 +371,9 @@ pub fn Walker.next(mut w: Walker) -> Event needs { Sys } {
 /// Keeps `note` for the other files in the same folder. Before [[Walker.enter]].
 pub fn Walker.keep_note(mut w: Walker, note: i32) { w.levels[w.used - 1].note = note }
 
-/// Whether it is time to have more threads: one worked alone for a while, and others are idle.
-pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, Sys, std.tasks.Tasks } {
+/// Whether it is time to have more threads: one worked alone for a while, and others are idle. `inside` a large
+/// file there is more to do than the walk knows of.
+pub fn Walker.wants_help(mut w: Walker, mut began: u64, inside: bool) -> bool needs { std.os.Libc, Sys, std.tasks.Tasks } {
     w.steps += 1
     if w.steps % 4 != 0 { return false }
     w.out.keep_up()
@@ -380,7 +381,7 @@ pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.L
     if now - began < w.manner.alone_ns { return false }
     // Too busy now, or not worth it? Look again after as long.
     began = now
-    !w.is_nearly_done(now) && helpers(1, w.manner.only_folders) > 0
+    (inside || !w.is_nearly_done(now)) && helpers(1, w.manner.only_folders) > 0
 }
 
 /// What is left has to take about this long for others to be worth waking.
@@ -389,7 +390,6 @@ priv const WORTH_NS: u64 = 4000000
 /// Whether everything that is left is known, and one thread will soon be through with it, going by how long the
 /// files and folders before took.
 priv fn Walker.is_nearly_done(w: Walker, now: u64) -> bool {
-    if w.file is .Some(_) { return false }
     let enough: u64 = WORTH_NS * (w.steps + w.listed * w.manner.folder) / (now - w.since + 1)
     let work: u64 = 0
     for i in 0..w.used {

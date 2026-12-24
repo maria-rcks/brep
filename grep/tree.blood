@@ -54,7 +54,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
             if w.file is .Some(f) {
                 if !h.alone(mut s, mut w, f, mut began) { all = false; break }
             } else if !h.step(mut s, mut w) { break }
-            if w.wants_help(mut began) { all = false; break }
+            if w.wants_help(mut began, w.file is .Some(_)) { all = false; break }
         }
         s.may_split = false
         all
@@ -227,7 +227,7 @@ priv fn Hunt.alone(h: Hunt, mut s: Search, mut w: textlib.Walker, f: textlib.Fil
     while s.part_step(h.c, h.m, mut w.out, mut p) {
         // Asks every time: each piece is worth many small files.
         w.steps = 15
-        if w.wants_help(mut began) {
+        if w.wants_help(mut began, true) {
             // The rest begins at the next piece, and this part ends there.
             if p.rest() is .Some(rest) {
                 while s.part_step(h.c, h.m, mut w.out, mut p) { }

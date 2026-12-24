@@ -175,7 +175,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     v = Visit.new(root.len)
     let began: u64 = std.perf.now_ns()
     let done: bool = true
-    while r.step(mut v, mut w) { if w.wants_help(mut began) { done = false; break } }
+    while r.step(mut v, mut w) { if w.wants_help(mut began, false) { done = false; break } }
     if w.out.odd && !w.out.written { textlib.try_original("find", args) }
     if done {
         w.close_root()
