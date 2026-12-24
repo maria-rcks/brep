@@ -62,6 +62,10 @@ Found on December 24, 2026. The fixes are written and being checked by somebody 
 - **`grep -r` and a disk that fails:** a file that can't be read to its end may end without the error message. In a large file, lines from behind the bad place can still be printed.
 - **find and `grep -r` can leave their tree.** When somebody puts a link in a folder's place while they run, they may go through it, and print names or lines from where it leads. Don't pass such a list on to something that deletes. brep's own `-delete` and `-exec` don't go by paths and aren't affected.
 - **`grep -r` in a folder that may be read but not entered** leaves out `Permission denied` for links.
+- **grep with empty patterns:** with an empty pattern list and `-v`, the `--` between groups can be missing next to binary text. `grep -v -c` with several empty patterns prints a count where GNU grep prints nothing.
+- **`grep -i` in en_US on broken text** can miss a match of a class such as `\w`.
+- **grep crashes with very little stack,** at `ulimit -s 128` or less.
+- **Without an original,** grep rejects a few valid patterns, such as `[:-w:]`.
 
 Fixed in this version:
 
