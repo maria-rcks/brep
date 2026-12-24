@@ -101,7 +101,7 @@ ROWS = collections.OrderedDict([
     ('source tree, no fixed text', lambda: search('rnE', P['shape'], [T], runs=7)),
     ('source tree, text past ASCII', lambda: search('rn', P['uni'], [T], runs=7)),
     ('source tree, Unicode word', lambda: search('rnE', P['cls'], [T], runs=5)),
-    ('source tree, some files', lambda: search('rn', P['few'], [T], runs=9, include=P['inc'])),
+    ('source tree, some files', lambda: search('rn', P['few'], [T], runs=40, include=P['inc'])),
     ('one large file, few hits', lambda: search('n', 'needle_here', ['big.log'], cwd=MADE, runs=7)),
     ('one large file, many hits', lambda: search('n', 'await_9', ['big.log'], cwd=MADE, runs=5)),
     ('one large file, a|b', lambda: search('nE', 'needle_[a-z]+|zzz_top', ['big.log'], cwd=MADE, runs=5)),

@@ -12,11 +12,11 @@ GNU `grep` and `find` for Linux, rewritten in [Blood](https://blood-lang.org): t
 <!-- picture -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Search one small file: brep 0.3 ms, krep 0.4 ms, GNU 0.7 ms, bgrep 0.9 ms, ripgrep 1.5 ms, ugrep 2.0 ms, git grep 2.6 ms, sift 2.7 ms. Search a folder of 40 files: brep 0.4 ms, GNU 0.8 ms, krep 1.1 ms, frg 1.3 ms, bgrep 1.5 ms, sift 2.4 ms, git grep 2.5 ms, ag 2.8 ms, ugrep 3.4 ms, ripgrep 3.5 ms. A rare name in a whole source tree: brep 56 ms, bgrep 95 ms, ripgrep 127 ms, ugrep 169 ms, sift 194 ms, krep 274 ms, git grep 752 ms, GNU 1.1 s, ag 1.2 s, frg 1.3 s. Search a large log: brep 20 ms, bgrep 37 ms, ripgrep 106 ms, ugrep 136 ms, krep 219 ms, sift 570 ms, GNU 696 ms, git grep 822 ms. Find in a folder of 40 files: brep 0.4 ms, bfd 0.9 ms, uutils 0.9 ms, GNU 1.0 ms, bfs 2.1 ms, fdf 3.1 ms, fd 3.8 ms. Find files by name in a source tree: bfd 9.8 ms, brep 10 ms, fdf 11 ms, fd 22 ms, bfs 42 ms, GNU 74 ms, uutils 123 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Search one small file: brep 0.3 ms, krep 0.4 ms, GNU 0.6 ms, bgrep 0.8 ms, ripgrep 1.2 ms, git grep 1.5 ms, ugrep 1.8 ms, sift 2.4 ms. Search a folder of 40 files: brep 0.4 ms, GNU 0.7 ms, krep 0.8 ms, frg 1.3 ms, bgrep 1.5 ms, git grep 1.8 ms, sift 2.4 ms, ugrep 2.5 ms, ag 2.6 ms, ripgrep 3.1 ms. A rare name in a whole source tree: brep 45 ms, bgrep 178 ms, sift 186 ms, ripgrep 200 ms, ugrep 208 ms, krep 260 ms, git grep 680 ms, GNU 963 ms, frg 1.0 s, ag 1.2 s. Search a large log: brep 16 ms, bgrep 31 ms, ripgrep 89 ms, ugrep 120 ms, krep 194 ms, sift 515 ms, GNU 630 ms, git grep 697 ms. Find in a folder of 40 files: brep 0.2 ms, bfd 0.6 ms, uutils 0.7 ms, GNU 0.7 ms, bfs 1.6 ms, fdf 2.1 ms, fd 2.9 ms. Find files by name in a source tree: brep 7.0 ms, bfd 11 ms, fdf 12 ms, fd 20 ms, bfs 32 ms, GNU 64 ms, uutils 109 ms." width="760">
 </picture>
 <!-- /picture -->
 
-Fastest in 34 of 56 tests, tied in 5, behind in 17. bfd leads in listing large trees, and bgrep in searching them with few cores. brep prints in GNU's order, and those two don't. [All numbers](docs/numbers.md)
+Fastest in 50 of 56 tests, tied in 6, behind in 0. The ties are with bfd and bgrep, in large trees on one core or four. brep prints in GNU's order, and those two don't. [All numbers](docs/numbers.md)
 
 ## Build
 

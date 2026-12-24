@@ -4,7 +4,7 @@ GNU grep and find for Linux, rewritten in [Blood](https://blood-lang.org): the s
 
 ## How much faster
 
-Fastest in 34 of 56 tests, tied in 5, behind in 17. It is behind on listing large trees, where bfd leads, and in searching them with few cores, where bgrep does. brep always prints in GNU's order, and those two don't.
+Fastest in 50 of 56 tests, tied in 6, behind in 0. The ties are with bfd and bgrep, in large trees on one core or four. brep always prints in GNU's order, and those two don't.
 
 [All tests](numbers.md)
 

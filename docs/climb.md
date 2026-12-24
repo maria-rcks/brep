@@ -27,7 +27,9 @@ On December 24, in the same way:
 | 14 | grep: one pass for zero bytes and the rarest places of the pattern (`scan.c`) | a pattern without fixed text, 4 cores, 99 to 78 | kept |
 | 15 | find: more threads after 0.1 ms instead of 1 and 2 | 24,000 files 3.2 to 2.1 | kept, but not for shallow walks: two levels took 1.45 instead of 1.07 |
 | 16 | find: files that fail `-type` or the end of `-name` aren't even listed | by name on one core 38.5 to 35.6 | kept |
-| 17 | grep: files loaded ahead while the disk is slow | cold, 4 cores, about 160 to 105 | kept |
+| 17 | grep: files loaded ahead while the disk is slow | cold, 4 cores, 167 to 69 | kept |
+| 18 | grep: nothing is loaded ahead any more once files come from memory | before, one read from the disk switched it on for good | kept |
+| 19 | grep: a line must also hold a second text of the pattern before it is matched | a Unicode word, 4 cores, processor time 328 to 293 | kept |
 
 Without gain, and undone:
 
@@ -44,8 +46,8 @@ Without gain, and undone:
 
 Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 
-- the cold test on 4 cores against ugrep.
-- grep on one core, level with bgrep: nine tenths of the time are the kernel's, for opening and reading.
+- level with bfd: find by name on one core in both sets, and by name and all files on 4 cores. On one core nine tenths of the time are the kernel's, and both programs make nearly the same calls.
+- level with bgrep: a rare name on one core with 16 cores around, and header files on 4 cores. Here too the kernel takes most of the time, for opening and reading.
 
 Three traps:
 
