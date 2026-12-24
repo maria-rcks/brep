@@ -243,6 +243,6 @@ pub fn stat_in(folder: i32, name: [u8]) -> std.sys.CStat needs { std.os.Libc } f
 }
 
 /// The directory entry type of `name` in an open folder, for file systems that don't say.
-pub fn kind_of(folder: i32, name: [u8]) -> u8 needs { std.os.Libc } {
-    try { ((std.sys.stat_mode(stat_in(folder, name)?).to_u32() & 0xF000u32) >> 12u32).to_u8() } catch { std.os.Errno { .. } => DT_UNKNOWN }
+pub fn kind_of(folder: i32, name: [u8]) -> u8 needs { std.os.Libc } fails { std.os.Errno } {
+    ((std.sys.stat_mode(stat_in(folder, name)?).to_u32() & 0xF000u32) >> 12u32).to_u8()
 }

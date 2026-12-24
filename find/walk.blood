@@ -81,7 +81,7 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     // The same thread may have met `-quit` in an earlier piece that wasn't printed.
     v.quit = false
     // Without search permission in a folder the original can't tell what it holds and says so.
-    let failed: i32 = if w.note > 0 { w.note } else { 0 }
+    let failed: i32 = if kind == textlib.DT_DIR && w.note > 0 { w.note } else { 0 }
     if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && failed == 0) {
         // Open already, with nothing mounted there: then it is a folder, and no loop.
         let sure: bool = w.ahead >= 0 && w.near
@@ -96,11 +96,11 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
             w.keep_note(w.note)
         }
     }
-    if kind == textlib.DT_DIR && failed > 0 {
+    if failed > 0 {
         w.out.odd = true
         w.out.message(trouble(v.path, failed, r.utf8), true)
         v.stat_failed = true
-        // The original no longer knows what this is.
+        // The original doesn't know what this is, but still applies the expression.
         v.kind = textlib.DT_UNKNOWN
     }
     // A folder on its own path is left out before anything else is asked about it.

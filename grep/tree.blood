@@ -111,19 +111,24 @@ priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>,
 priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
     match w.next() {
         .File(known) => {
-            let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.folder(), w.path.view_range(w.name_from, w.path.len())) } else { known }
+            let kind: u8 = known
+            if known == textlib.DT_UNKNOWN {
+                // One that can't be looked at is reported, as it may be a file.
+                let why: i32 = try { kind = textlib.kind_of(w.folder(), w.path.view_range(w.name_from, w.path.len()))?; 0 } catch { std.os.Errno { code } => code }
+                if why != 0 { h.refuse(mut w, why) }
+            }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
                 if h.rules.folders.skips(name, false) {
-                    if h.is_closed(mut w) { h.refuse(mut w) }
+                    if h.is_closed(mut w) { h.refuse(mut w, CLOSED) }
                 } else {
                     w.enter(w.depth + 1, false, .None)
                     // In a folder that can't be searched the original doesn't know that this is one.
-                    if w.trouble == CLOSED && h.is_closed(mut w) { w.trouble = 0; h.refuse(mut w) }
+                    if w.trouble == CLOSED && h.is_closed(mut w) { w.trouble = 0; h.refuse(mut w, CLOSED) }
                     if w.is_cold() { warm(h.rules, w) }
                 }
             } else if kind == textlib.DT_LNK {
-                if h.is_closed(mut w) { h.refuse(mut w) }
+                if h.is_closed(mut w) { h.refuse(mut w, CLOSED) }
             } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
                 let folder: i32 = w.folder()
                 let shown: [u8] = shown_name(w.path, h.hide)
@@ -161,10 +166,10 @@ priv fn Hunt.is_closed(h: Hunt, mut w: textlib.Walker) -> bool needs { std.os.Li
     w.note == CLOSED
 }
 
-/// Says that the file at hand can't be looked at, unless the rules for files leave it out.
-priv fn Hunt.refuse(h: Hunt, mut w: textlib.Walker) needs { std.os.Libc, textlib.Sys } {
+/// Says `why` the file at hand can't be looked at, unless the rules for files leave it out.
+priv fn Hunt.refuse(h: Hunt, mut w: textlib.Walker, why: i32) needs { std.os.Libc, textlib.Sys } {
     if h.rules.files.skips(w.path.view_range(w.name_from, w.path.len()), false) { return }
-    if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), CLOSED), true) }
+    if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), why), true) }
 }
 
 /// Has the files and folders in the folder just entered loaded ahead, as far as they will be searched.
