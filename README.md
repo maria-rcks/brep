@@ -21,7 +21,7 @@ Fastest in 34 of 56 tests, tied in 5, behind in 17. bfd leads in listing large t
 ## Build
 
 ```sh
-./build        # needs Blood 0.0.20, clang 16 or newer, lld and musl-dev; makes grep and find
+./build        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes grep and find
 ```
 
 Put them in a folder that comes first on `PATH`, and leave the originals in `/usr/bin`.

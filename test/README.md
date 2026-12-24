@@ -1,6 +1,6 @@
 # Testing grep and find
 
-Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.20 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
+Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.22 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
 
 | File | What it does |
 |---|---|

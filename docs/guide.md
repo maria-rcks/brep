@@ -10,7 +10,7 @@ Fastest in 34 of 56 tests, tied in 5, behind in 17. It is behind on listing larg
 
 ## Build
 
-You need Blood 0.0.20, clang 16 or newer, lld and musl-dev.
+You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
 
 ```sh
 ./build        # makes dist/linux-x86_64/grep and find
