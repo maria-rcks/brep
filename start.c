@@ -123,12 +123,12 @@ static int fast_enough(void) {
   return (b & 0x128u) == 0x128u;
 }
 
-/* The top of a stack of our own where the caller allows next to none, as with `ulimit -s 64`, or 0. The limit
-   itself stays, for whoever is started from here. */
+/* The top of a stack of our own where the caller allows little, as with `ulimit -s 64`, or 0. The arguments and
+   the environment take their part of it too, and long expressions need more than others. The limit itself stays, for whoever is started from here. */
 static char *own_stack(void) {
   enum { ROOM = 8 << 20 };
   ul limit[2] = {0, 0};
-  if (call3(97, (void *)3, limit, 0) || limit[0] >= (512 << 10)) return 0;
+  if (call3(97, (void *)3, limit, 0) || limit[0] >= (4 << 20)) return 0;
   register long flags __asm__("r10") = 0x4022, fd __asm__("r8") = -1, from __asm__("r9") = 0; /* private, anonymous, no reserve */
   long r;
   __asm__ volatile("syscall" : "=a"(r) : "a"(9L), "D"(0L), "S"((long)ROOM), "d"(3L), "r"(flags), "r"(fd), "r"(from) : "rcx", "r11", "memory");
