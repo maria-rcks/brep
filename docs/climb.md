@@ -55,10 +55,8 @@ Without gain, and undone:
 
 Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 
-- behind GNU in 40 files on 4 cores and in find two levels deep: threads started for searches too small for them. Row 22 is for that, and came after these numbers.
-- behind bfd in finding by name on one core in the second set, and level in the first. Nine tenths of the time are the kernel's, and both programs make nearly the same calls.
-- behind fd in finding by name from a cold disk in the second set, and ahead of it in the first.
-- behind bgrep in words with an umlaut on 4 cores, and level in six other rows, four of them on 4 cores and two on one. The kernel takes most of the time there, for opening and reading.
+- behind bgrep in many small files, in two names, in patterns without fixed text and in words with an umlaut, and behind bfd in finding by name. All on 4 cores, by 10 to 40% in the last run, and level or ahead in others.
+- level with both on one core. Nine tenths of the time there are the kernel's, and the programs make nearly the same calls.
 
 Six traps:
 

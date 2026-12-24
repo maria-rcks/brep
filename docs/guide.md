@@ -4,7 +4,7 @@ GNU grep and find for Linux, rewritten in [Blood](https://blood-lang.org): the s
 
 ## How much faster
 
-Fastest in 42 of 56 tests, tied in 9, behind in 5. It is behind GNU's programs in listing two levels of folders and in searching 40 files on 4 cores, behind bgrep in a pattern for words with an umlaut on 4 cores, and behind bfd and fd in two searches by name in the smaller tree: on one core, and from a cold disk. brep always prints in GNU's order, and bgrep, bfd and fd don't.
+Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five searches and behind bfd in three, all of them in the smaller tree on 4 cores. brep prints in GNU's order, and those two don't.
 
 [All tests](numbers.md)
 
