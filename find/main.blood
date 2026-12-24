@@ -57,10 +57,9 @@ priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.
     let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "find: write error", status: 1, goes_on: true })
     let e: Expression = p.expression
     o.stops = e.changes()
-    if o.stops {
-        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
-        o.shut = try { let _ = std.os.Libc.fstat(1, mut st)?; false } catch { std.os.Errno { .. } => true }
-    }
+    // Before the first folder is opened: with the output closed that may get its number.
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    o.shut = try { let _ = std.os.Libc.fstat(1, mut st)?; false } catch { std.os.Errno { .. } => true }
     // What changes files stays with the original where there is one, until this is proven.
     if e.changes() {
         textlib.try_original("find", args)
