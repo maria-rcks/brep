@@ -17,7 +17,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `locales.py` | every mix of locale variables a login may set, installed or not |
 | `terminal.py` | colour, and input and output on a terminal, with names that it can't show |
 | `changes.py` | `-exec`, `-ok`, `-delete` and `-depth` on made-up trees: output, exit code and everything that is left |
-| `loops.sh` | folders mounted below themselves: every walk, `-delete` and `-exec` |
+| `loops.sh` | folders mounted below themselves: every walk, `-delete` and `-exec`, and a file system that doesn't say what a file is |
 | `early.sh` | how soon output comes, and how much is walked when the reader leaves |
 | `edges.sh` | ignored signals, questions that can not be asked, overlong paths, moved folders, ranges, threads that do not start, a folder that is gone when it is looked at |
 | `stops.sh` | find is stopped while it deletes: what is left, and what the record says |
