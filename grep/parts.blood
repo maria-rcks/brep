@@ -35,6 +35,10 @@ pub struct PartRun {
     selected: u64
     /// Selected after the zero byte.
     hidden: u64
+    /// Reading failed, and what comes after in the file isn't searched.
+    broken: bool
+    /// Why, when that came after some bytes, which are searched before it is said. Else 0.
+    why: i64
 }
 
 /// Begins the part of the open file `fd` that `f` says.
@@ -57,7 +61,7 @@ pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32
         let _ = textlib.Sys.seek(fd, (f.from - 1).to_i64(), 0)
         started = read_some(fd, mut one) == 1 && (one[0] == '\n' || (one[0] == 0u8 && !c.text))
     } else { let _ = textlib.Sys.seek(fd, 0, 0) }
-    PartRun { fd, at: f.from, to: f.to, size: f.size, started, nul: false, todo: 0, fresh: 0, selected: 0, hidden: 0 }
+    PartRun { fd, at: f.from, to: f.to, size: f.size, started, nul: false, todo: 0, fresh: 0, selected: 0, hidden: 0, broken: false, why: 0 }
 }
 
 /// Reads and searches the next piece. False when the part is done.
@@ -70,9 +74,16 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     let fresh: u64 = s.have
     p.fresh = fresh
     let got: u64 = 0
+    let failing: bool = false
     while got < want {
-        let r: i64 = read_some(p.fd, mut s.buf.slice_mut(fresh + got, fresh + want))
+        let r: i64 = if p.why != 0 { p.why } else { read_some(p.fd, mut s.buf.slice_mut(fresh + got, fresh + want)) }
         if r < 0 {
+            // What came before the error is searched first. No second try: the original makes none.
+            p.why = r
+            if got > 0 { failing = true; break }
+            p.broken = true
+            // One in an earlier part ended the file for the original.
+            if o.direct && o.tally.broken { return false }
             if c.silent { o.failed = true } else { o.message(error_line(s.name, (0 - r).to_i32()), true) }
             return false
         }
@@ -82,7 +93,7 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     s.have += got
     p.at += got
     s.offset = p.at
-    let at_end: bool = got < want
+    let at_end: bool = got < want && !failing
     // Mostly there is nothing to find, and one pass tells, with the lines counted on the way.
     let newlines: u64 = 0
     // Not while a long line grows: it would be read again and again.
@@ -152,7 +163,7 @@ priv fn Search.part_lines(mut s: Search, c: Settings, m: Matching, mut o: textli
     }
     if upto > from {
         // Nothing is printed any more once a zero byte was found, here or in an earlier part.
-        let mute: bool = p.nul || (o.direct && o.tally.nul)
+        let mute: bool = p.nul || (o.direct && (o.tally.nul || o.tally.broken))
         s.quiet = c.quiet || mute
         s.first_only = mute && !c.count
         let n: u64 = s.block(c, m, mut o, from, upto)
@@ -176,7 +187,7 @@ pub fn Search.end_part(mut s: Search, c: Settings, mut o: textlib.Out, p: PartRu
         }
         tail = .Some(textlib.Tail { counts: c.count, count, binary, skips: c.skip_binary })
     }
-    o.close_part(textlib.Part { lines: s.lines, selected: p.selected, hidden: p.hidden, bad: s.bad_text, nul: p.nul, tail })
+    o.close_part(textlib.Part { lines: s.lines, selected: p.selected, hidden: p.hidden, bad: s.bad_text, nul: p.nul, broken: p.broken, tail })
 }
 
 /// Ends this part soon and returns what comes after, if there is enough.

@@ -142,8 +142,8 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
         if !unit && (c < '0' || c > '9') { return .Wrong(wrong("invalid -size type `", [c], "'")) }
         let n: [u8] = if unit { v[..v.len - 1] } else { v }
         let d: [u8] = if n.len > 0 && (n[0] == '+' || n[0] == '-') { n[1..] } else { n }
-        if is_digits(d) { return if d.len > 9 { .Unsure } else { .Fine } }
-        return .Wrong(wrong("Invalid argument `", v, "' to -size"))
+        let right: bool = try { let _ = size_number(d)?; true } catch { Defer { .. } => false }
+        return if right { .Fine } else { .Wrong(wrong("Invalid argument `", v, "' to -size")) }
     }
     if is_one_of(w, ["-type", "-xtype"]) {
         if v.len == 0 { return .Wrong(wrong("Arguments to ", w, " should contain at least one letter")) }

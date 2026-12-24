@@ -20,7 +20,7 @@ pub struct Num { at: u64, line: u64 }
 pub struct Spot { at: u64 = 0, marks: u64 = 0 }
 
 /// What a part of a file came to, and where its output lies.
-pub struct Part { from: Spot = Spot {}, to: Spot = Spot {}, lines: u64, selected: u64, hidden: u64, bad: bool, nul: bool, tail: Option<Tail> }
+pub struct Part { from: Spot = Spot {}, to: Spot = Spot {}, lines: u64, selected: u64, hidden: u64, bad: bool, nul: bool, broken: bool, tail: Option<Tail> }
 
 /// What follows the last part of a file: the number of lines selected behind `count`, or the message
 /// `binary` if something matched that can't be printed. `skips` when a binary file never matches.
@@ -28,7 +28,7 @@ pub struct Tail { counts: bool, count: std.bytes.Bytes, binary: std.bytes.Bytes,
 
 /// Of the file whose parts are being printed, up to here.
 @derive(Copy)
-pub struct Tally { lines: u64 = 0, selected: u64 = 0, hidden: u64 = 0, bad: bool = false, nul: bool = false }
+pub struct Tally { lines: u64 = 0, selected: u64 = 0, hidden: u64 = 0, bad: bool = false, nul: bool = false, broken: bool = false }
 
 /// What a program says and how it ends when standard output can't be written: `before` with the
 /// reason after it, and `at_end`. With `goes_on` it says so only after it did all the rest.
@@ -353,14 +353,16 @@ priv fn Out.spot(o: Out) -> Spot { Spot { at: o.size(), marks: o.marks.len() } }
 /// Adds a printed part to the count of its file, and ends the file after the last.
 priv fn Out.settle(mut o: Out, p: Part) needs { std.os.Libc, Sys } {
     let t: Tally = o.tally
-    // Behind a zero byte in an earlier part nothing was to be printed.
-    if t.nul { t.hidden += p.selected + p.hidden } else {
+    let nul: bool = p.nul && !t.broken
+    // Behind a zero byte in an earlier part nothing was to be printed, and behind an error nothing read.
+    if t.broken { } else if t.nul { t.hidden += p.selected + p.hidden } else {
         t.selected += p.selected
         t.hidden += p.hidden
         t.bad = t.bad || p.bad
     }
     t.lines += p.lines
-    t.nul = t.nul || p.nul
+    t.nul = t.nul || nul
+    t.broken = t.broken || p.broken
     o.tally = t
     let .Some(tail) = p.tail else { return }
     o.tally = Tally {}
@@ -379,8 +381,8 @@ priv fn Out.settle(mut o: Out, p: Part) needs { std.os.Libc, Sys } {
 }
 
 /// Continues with `from..to` of what `held` holds, with its messages and line numbers. `mute`
-/// leaves out all but the messages.
-priv fn Out.take_part(mut o: Out, held: Out, mut num: u64, from: Spot, to: Spot, mute: bool) needs { std.os.Libc, Sys } {
+/// leaves out all but the messages, and `dead` those too.
+priv fn Out.take_part(mut o: Out, held: Out, mut num: u64, from: Spot, to: Spot, mute: bool, dead: bool) needs { std.os.Libc, Sys } {
     let at: u64 = from.at
     let mark: u64 = from.marks
     while true {
@@ -395,7 +397,7 @@ priv fn Out.take_part(mut o: Out, held: Out, mut num: u64, from: Spot, to: Spot,
             if !mute { o.data.push_u64(o.tally.lines + held.nums[num].line) }
             num += 1
         } else {
-            o.message(held.messages.view_range(held.marks[mark].from, held.marks[mark].to), held.marks[mark].fails)
+            if !dead { o.message(held.messages.view_range(held.marks[mark].from, held.marks[mark].to), held.marks[mark].fails) }
             mark += 1
         }
     }
@@ -407,14 +409,14 @@ priv fn Out.replay_parts(mut o: Out, held: Out) needs { std.os.Libc, Sys } {
     let num: u64 = 0
     let at: Spot = Spot {}
     for p in held.parts {
-        o.take_part(held, mut num, at, p.from, false)
-        o.take_part(held, mut num, p.from, p.to, o.tally.nul)
+        o.take_part(held, mut num, at, p.from, false, false)
+        o.take_part(held, mut num, p.from, p.to, o.tally.nul || o.tally.broken, o.tally.broken)
         o.settle(p)
         at = p.to
     }
     let open: Spot = held.part_from ?? held.spot()
-    o.take_part(held, mut num, at, open, false)
-    o.take_part(held, mut num, open, held.spot(), o.tally.nul)
+    o.take_part(held, mut num, at, open, false, false)
+    o.take_part(held, mut num, open, held.spot(), o.tally.nul || o.tally.broken, o.tally.broken)
 }
 
 /// Continues with what another [[Out]] held.

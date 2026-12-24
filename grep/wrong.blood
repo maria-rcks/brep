@@ -86,7 +86,12 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
                 t.push_str("grep: option '")
                 t.push_bytes(a)
                 t.push_str("' is ambiguous; possibilities:")
-                for k in found { let l: Vec<u8> = std.bytes.of_str(LONG[k]); t.push_str(" '--"); t.push_bytes(l[..l.len() - 2]); t.push_byte('\'') }
+                for k in found {
+                    let l: Vec<u8> = std.bytes.of_str(LONG[k])
+                    let a: Vec<u8> = std.bytes.of_str(LONG[found[0]])
+                    // Another name for the first one isn't listed.
+                    if k != found[0] && std.bytes.eq(l[l.len() - 2..], a[a.len() - 2..]) { continue }
+                    t.push_str(" '--"); t.push_bytes(l[..l.len() - 2]); t.push_byte('\'') }
                 t.push_byte('\n')
                 return Fault { text: t }.hint()
             }
@@ -121,8 +126,9 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
                 if s.take(b, value) is .Some(f) { return f }
             }
         }
-        if s.done { return Fault { text: std.bytes.Bytes.new() } }
     }
+    // `--help` and `--version` answer only when all options are right.
+    if s.done { return Fault { text: std.bytes.Bytes.new() } }
     if !s.given {
         if s.operands.len() == 0 { return Fault { text: std.bytes.Bytes.new() }.hint() }
         s.patterns.push((s.operands[0].clone(), std.bytes.Bytes.new()))
@@ -217,7 +223,9 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         if !known { return .Some(Fault.with("invalid matcher ", value, "")) }
         s.unsure = true
     } else if b == 'd' {
-        for x in ["read", "recurse", "skip"] { if value.len > 0 && std.bytes.starts_with(std.bytes.of_str(x), value) { return .None } }
+        let fits: u64 = 0
+        for x in ["read", "recurse", "skip"] { if std.bytes.starts_with(std.bytes.of_str(x), value) { fits += 1 } }
+        if fits == 1 { return .None }
         let (l, q) = if s.utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         t.push_str("grep: ")
@@ -226,7 +234,20 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         t.push_str(" for ${l}--directories${q}\nValid arguments are:\n  - ${l}read${q}\n  - ${l}recurse${q}\n  - ${l}skip${q}\n")
         let f: Fault = Fault { text: t, code: 1u8 }
         return .Some(f.hint())
-    } else if b == '@' || b == '%' { s.unsure = true }
+    } else if b == '%' {
+        // For anything else the original shows its help.
+        let known: bool = value.len == 0
+        for x in ["always", "yes", "force", "never", "no", "none", "auto", "tty", "if-tty"] { known = known || std.bytes.eq(value, std.bytes.of_str(x)) }
+        if !known { s.done = true }
+    } else if b == '@' {
+        if std.bytes.eq(value, b"-") { s.unsure = true; return .None }
+        let fd: i32 = textlib.open_path(value, 0x80800) catch { std.os.Errno { code } => return .Some(Fault { text: error_line(value, code) }) }
+        let one: [u8; 1] = [0u8]
+        let got: i64 = read_some(fd, mut one)
+        std.os.close_quiet(std.os.from_raw(fd))
+        if got < 0 { return .Some(Fault { text: error_line(value, (0 - got).to_i32()) }) }
+        s.unsure = true
+    }
     .None
 }
 
@@ -275,7 +296,7 @@ priv fn pattern_fault(p: [u8], extended: bool, sorts: bool, fold: bool) -> Verdi
         if c == '[' && !escaped {
             match set_fault(p, at, sorts, fold) {
                 .Ok(next, sure) => {
-                    swapped = swapped || (p[at] == ':' && next > at + 2 && p[next - 2] == ':')
+                    swapped = swapped || (p[at] == ':' && next > at + 3 && p[next - 2] == ':')
                     at = next
                     unsure = unsure || !sure
                 }

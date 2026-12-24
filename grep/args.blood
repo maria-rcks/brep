@@ -34,7 +34,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
     let utf8: bool = locale.utf8
     let g: Given = Given { patterns: [], operands: [], sources: [], emptied: [] }
     let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8 }
-    let rules: Rules = Rules { files: NameRules.new(), folders: NameRules.new(), files_named: NameRules.new(), folders_named: NameRules.new() }
+    let rules: Rules = Rules { files: NameRules.new(utf8), folders: NameRules.new(utf8), files_named: NameRules.new(utf8), folders_named: NameRules.new(utf8) }
     let i: u64 = 0
     while i < args.len() {
         let a: [u8] = args[i].view_of()

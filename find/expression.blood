@@ -372,13 +372,29 @@ priv fn compared(v: Vec<u8>) -> (Compare, Vec<u8>) {
     (.Equal, v.clone())
 }
 
+/// The number of `-size`, as `strtoumax` reads it behind the sign: after spaces and a `+`.
+pub fn size_number(v: [u8]) -> u64 fails { Defer } {
+    let i: u64 = 0
+    while i < v.len && (v[i] == ' ' || (v[i] >= 9u8 && v[i] <= 13u8)) { i += 1 }
+    if i < v.len && v[i] == '+' { i += 1 }
+    if i == v.len { fail Defer {} }
+    let n: u64 = 0
+    for b in v[i..] {
+        if b < '0' || b > '9' { fail Defer {} }
+        let d: u64 = (b - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { fail Defer {} }
+        n = n * 10 + d
+    }
+    n
+}
+
 priv fn Expression.size(mut e: Expression, v: Vec<u8>) -> u64 fails { Defer } {
     let (compare, digits) = compared(v)
     if digits.len() == 0 { fail Defer {} }
     let last: u8 = digits[digits.len() - 1]
     let unit: u64 = match last { 'b' => 512, 'c' => 1, 'w' => 2, 'k' => 1024, 'M' => 1048576, 'G' => 1073741824, _ => 0 }
     if unit != 0 { digits.truncate(digits.len() - 1) }
-    e.add(Term { what: .Size, compare, number: whole(digits)?, unit: if unit == 0 { 512 } else { unit } })
+    e.add(Term { what: .Size, compare, number: size_number(digits)?, unit: if unit == 0 { 512 } else { unit } })
 }
 
 /// `-mtime` and `-mmin`: compares with a moment counted back from now, as `parse_time` does.

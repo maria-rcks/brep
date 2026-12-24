@@ -9,6 +9,10 @@ if [ "$3" != in ]; then
   if command -v strace > /dev/null; then
     mkdir $t/t; for i in $(seq 60); do mkdir -p $t/t/d$i/e; for k in 1 2 3 4 5 6 7 8; do echo foo > $t/t/d$i/e/f$k; done; done
     for c in "$t/find $t/t -type f" "$t/grep -r foo $t/t"; do for w in 1 2 3 1+; do n=$(timeout 9 strace -f -qq -o /dev/null -e trace=clone,clone3 -e inject=clone,clone3:error=EAGAIN:when=$w $c 2> /dev/null | wc -l); [ $n = 480 ] || { echo "BAD  ${c%% *}, thread $w can't start: $n of 480 lines"; bad=1; }; done; done
+    # One folder that is gone when it is looked at costs only what it holds, and that is said.
+    rm -rf $t/t; for i in 1 2 3 4 5 6; do mkdir -p $t/t/d$i/e; echo foo > $t/t/d$i/e/f; done
+    for c in "$t/find $t/t -type f" "$t/find $t/t -name f -size +0" "$t/grep -r foo $t/t"; do for w in 2 3 4 5; do for how in openat2:error=ENOSYS:when=1+ openat2:error=ENOENT:when=$((w - 1)); do
+      n=$(timeout 9 strace -f -qq -o /dev/null -e trace=lstat,openat2 -e inject=lstat:error=ENOENT:when=$w -e inject=$how $c 2> $t/why | wc -l); [ $n -ge 5 ] && { [ $n = 6 ] || [ -s $t/why ]; } || { echo "BAD  $(basename ${c%% *}), look $w at a folder fails: $n lines of 6"; bad=1; }; done; done; done
   else echo "skip the threads: no strace"; fi
   rm -rf $t; exit $bad
 fi

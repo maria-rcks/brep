@@ -31,8 +31,16 @@ On December 24, in the same way:
 | 18 | grep: nothing is loaded ahead any more once files come from memory | before, one read from the disk switched it on for good | kept |
 | 19 | grep: a line must also hold a second text of the pattern before it is matched | a Unicode word, 4 cores, processor time 328 to 293 | kept |
 
+Then a hunt for faults, which cost some of that again:
+
+| | What | Result | |
+|---|---|---|---|
+| 20 | grep reads each file until the kernel says it is over, one more call for each | `grep -r` in trees 5 to 8% slower | kept: before, files in `/proc` were cut off without a word |
+| 21 | an empty pattern takes every line without a matcher | `grep -C 2 ''` on 2 million lines 153 to 54, GNU 59 | kept |
+
 Without gain, and undone:
 
+- after a read error, going on page by page to the bad place: the kernel refuses the pages around it to everybody.
 - three places of the pattern compared instead of two: more to do for each block than it saves.
 - more searching threads than cores for a cold cache: Blood's pool never starts more than there are cores.
 - `close_range` for several files at once, and `io_uring` to open, read and close: the same time or slower.
@@ -49,8 +57,10 @@ Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 - level with bfd: find by name on one core in both sets, and by name and all files on 4 cores. On one core nine tenths of the time are the kernel's, and both programs make nearly the same calls.
 - level with bgrep: a rare name on one core with 16 cores around, and header files on 4 cores. Here too the kernel takes most of the time, for opening and reading.
 
-Three traps:
+Five traps:
 
 - Both hand calls to the original when `LANGUAGE` is set. A profile then shows GNU's program. Run with `env -i LC_ALL=C.UTF-8`.
 - A scan that starts over with each block takes forever on one long line: 100 MB took 475 ms instead of 70.
+- What the kernel says about one file says nothing about the next. find took a folder that had just been deleted for a sign that all others beside it were gone.
+- Walks by whole paths can leave the tree when somebody puts a link in a folder's place. Tests on trees that stand still never show that, nor the fault before.
 - Fuzzing small trees never found a mistake that showed in 1 of 5 runs on deep ones. Where threads share work, test large, deep and lopsided trees too.

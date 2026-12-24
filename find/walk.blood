@@ -14,6 +14,9 @@ priv fn status_of(fd: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os
 /// What `note` says about a folder: whether its files can be looked up at all, or why not.
 priv const SEARCHABLE: i32 = -1
 
+/// `EACCES`
+priv const REFUSED: i32 = 13
+
 /// Reading folders is so short that waking others pays off early.
 priv const ALONE_NS: u64 = 100000
 priv const FEW_NS: u64 = 100000
@@ -89,8 +92,11 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
             v.stat = .Some(s)
             v.kind = kind_of_mode(std.sys.stat_mode(s))
         }
-        if w.note == 0 { w.note = if failed > 0 { failed } else { SEARCHABLE } }
-        w.keep_note(w.note)
+        // Only a refusal tells something about the other files here. This one may just be gone.
+        if w.note == 0 && (failed == 0 || failed == REFUSED) {
+            w.note = if failed > 0 { failed } else { SEARCHABLE }
+            w.keep_note(w.note)
+        }
     }
     if kind == textlib.DT_DIR && failed > 0 {
         w.out.odd = true
@@ -137,20 +143,22 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     }
     e.narrow(e.root, mut manner.keep)
     let r: Run = Run { expression: e, utf8, root_len: root.len, opens, manner }
+    let v: Visit = Visit.new(root.len)
+    v.path.push_bytes(root)
+    // The original looks at a starting point in one call.
+    let missing: i32 = 0
+    let st: std.sys.CStat = try { if root.len >= LONGEST { fail_long()? } else { textlib.stat_path(root)? } } catch {
+        std.os.Errno { code } => { missing = code; std.sys.stat_of(0u16, 0) }
+    }
     if r.expression.is_serial() {
-        // Before the next starting point is even looked at.
+        // What waits for files of the starting point before runs only now, and may delete this one.
         let waiting: Pending = std.mem.replace(mut r.expression.pending, Pending.new())
         r.expression.complete_all(mut waiting, true, utf8, mut o)
         r.expression.pending = waiting
     }
-    let v: Visit = Visit.new(root.len)
-    v.path.push_bytes(root)
-    // The original looks at a starting point in one call.
-    let st: std.sys.CStat = try { if root.len >= LONGEST { fail_long()? } else { textlib.stat_path(root)? } } catch {
-        std.os.Errno { code } => {
-            o.message(trouble(root, code, utf8), true)
-            return move r.expression
-        }
+    if missing != 0 {
+        o.message(trouble(root, missing, utf8), true)
+        return move r.expression
     }
     v.stat = .Some(st)
     v.kind = kind_of_mode(std.sys.stat_mode(st))

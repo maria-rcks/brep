@@ -113,10 +113,16 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
             let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.path) } else { known }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
-                if !h.rules.folders.skips(name, false) {
+                if h.rules.folders.skips(name, false) {
+                    if h.is_closed(mut w) { h.refuse(mut w) }
+                } else {
                     w.enter(w.depth + 1, false, .None)
+                    // In a folder that can't be searched the original doesn't know that this is one.
+                    if w.trouble == CLOSED && h.is_closed(mut w) { w.trouble = 0; h.refuse(mut w) }
                     if w.is_cold() { warm(h.rules, w) }
                 }
+            } else if kind == textlib.DT_LNK {
+                if h.is_closed(mut w) { h.refuse(mut w) }
             } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
                 let folder: i32 = w.folder(true)
                 let shown: [u8] = shown_name(w.path, h.hide)
@@ -139,6 +145,25 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
         .Done => return false,
     }
     !w.out.quit
+}
+
+/// `EACCES`
+priv const CLOSED: i32 = 13
+
+/// Whether the folder that the file at hand is in may be read but not searched, so that nobody can tell
+/// what its files are. Asked once for each folder.
+priv fn Hunt.is_closed(h: Hunt, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
+    if w.note == 0 {
+        w.note = try { let _ = textlib.stat_path(w.path)?; -1 } catch { std.os.Errno { code } => if code == CLOSED { CLOSED } else { -1 } }
+        w.keep_note(w.note)
+    }
+    w.note == CLOSED
+}
+
+/// Says that the file at hand can't be looked at, unless the rules for files leave it out.
+priv fn Hunt.refuse(h: Hunt, mut w: textlib.Walker) needs { std.os.Libc, textlib.Sys } {
+    if h.rules.files.skips(w.path.view_range(w.name_from, w.path.len()), false) { return }
+    if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown_name(w.path, h.hide), CLOSED), true) }
 }
 
 /// Has the files and folders in the folder just entered loaded ahead, as far as they will be searched.

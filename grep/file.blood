@@ -79,6 +79,8 @@ pub struct Search {
     /// Whether a large file may be left to [[Hunt.parts]], and the size of the one that was.
     may_split: bool
     large: u64
+    /// Bytes behind `have` that were read already and wait for their turn.
+    ahead: u64
     /// The block at hand is known to hold no match.
     nothing: bool
 }
@@ -87,7 +89,7 @@ pub fn Search.new() -> Search {
     Search {
         buf: std.bytes.Bytes.new(), hits: [], have: 0, work: MatchWork.new(), name: std.bytes.Bytes.new(), show_name: false,
         last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
-        offset: 0, after_last: 0, may_split: false, large: 0, nothing: false,
+        offset: 0, after_last: 0, may_split: false, large: 0, ahead: 0, nothing: false,
     }
 }
 
@@ -99,7 +101,7 @@ pub fn Search.make_room(mut s: Search, need: u64, known: Option<u64>) {
     let to: u64 = if 2 * s.have > need { 2 * s.have } else { need }
     if to > s.have + left + 2 { to = if need > s.have + left + 2 { need } else { s.have + left + 2 } }
     let more: std.bytes.Bytes = std.bytes.Bytes.with_capacity(to)
-    more.push_bytes(s.buf.view_range(0, s.have))
+    more.push_bytes(s.buf.view_range(0, s.have + s.ahead))
     s.buf = more
     s.buf.resize(to, 0)
 }
@@ -320,6 +322,7 @@ priv const LONG_READ: u64 = 294912
 /// size will only matter if it turns out large.
 pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, fd: i32, asked_size: Option<u64>, unasked: bool, start: u64) -> Outcome needs { std.os.Libc, textlib.Sys } {
     s.have = 0
+    s.ahead = 0
     s.last_out = .None
     s.pending = 0
     s.left = c.most
@@ -339,6 +342,8 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     let todo: u64 = 0
     let at_end: bool = false
     let first: bool = true
+    // An error that came after some bytes, for when those are dealt with.
+    let later: i64 = 0
     // What came from a pipe since the last full piece, and how much of the piece that leaves unusable.
     let taken: u64 = 0
     let filled: u64 = 0
@@ -355,8 +360,15 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         }
         if c.tight { s.make_room(s.have + want + 1, match size { .Some(z) => .Some(if z > s.offset { z - s.offset } else { PIECE }), .None => .None }) }
         if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
-        if size is .None && !waiting_for_size { o.before_wait() }
-        let got: i64 = read_some(fd, mut s.buf.slice_mut(s.have, s.have + want))
+        // Only a read of nothing is the end. A short one isn't: files in /proc come in pieces, and a disk
+        // may fail in the middle.
+        let ended: bool = false
+        let regular: bool = size is .Some(_) || waiting_for_size
+        let got: i64 = later
+        if s.ahead > 0 { got = s.ahead.to_i64(); s.ahead = 0 } else if later == 0 {
+            if !regular { o.before_wait() }
+            got = read_some(fd, mut s.buf.slice_mut(s.have, s.have + want))
+        } else { later = 0 }
         if got < 0 {
             let code: i32 = (0 - got).to_i32()
             if !c.silent { o.message(error_line(s.name, code), true) } else { o.failed = true }
@@ -373,31 +385,44 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         } else if size is .Some(z) {
             if s.offset > z && got.to_u64() == want { size = .Some(size_of(fd) ?? z) }
         }
+        // The pieces a NUL is looked for in are larger than the short first read, so finish some.
+        if waiting_for_size && got.to_u64() == want && want < LONG_READ {
+            want = if s.first_only || c.tight { PIECE } else { LONG_READ }
+            if s.buf.len() < want + 1 { s.buf.resize(want + 1, 0) }
+            let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, want))
+            if more > 0 {
+                s.have += more.to_u64()
+                s.offset += more.to_u64()
+            } else if more < 0 {
+                later = more
+            } else { ended = true }
+            got = (s.have - fresh).to_i64()
+        }
+        // Standard input stays where the original leaves it, for whoever reads on.
+        if regular && fd != 0 && got > 0 && got.to_u64() < want && !ended && later == 0 {
+            let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, fresh + want))
+            if more > 0 { s.ahead = more.to_u64() } else if more < 0 {
+                later = more
+            } else { ended = true }
+        }
         if waiting_for_size {
             waiting_for_size = false
-            // The pieces a NUL is looked for in are larger than the short first read, so finish some.
-            if got.to_u64() == want && want < LONG_READ {
-                want = if s.first_only || c.tight { PIECE } else { LONG_READ }
-                if s.buf.len() < want + 1 { s.buf.resize(want + 1, 0) }
-                let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, want))
-                if more > 0 {
-                    s.have += more.to_u64()
-                    s.offset += more.to_u64()
-                }
-                got = (s.have - fresh).to_i64()
-            }
-            size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }
+            size = if ended || got == 0 { .Some(s.offset) } else if got.to_u64() == want { size_of(fd) } else { .None }
+            // The kernel's own files say 0, whatever they hold.
+            if size is .Some(0) { size = .None }
             if got.to_u64() == want && s.leaves(fd, size) { return Outcome { selected: 0, at_end: false } }
+            if size is .None {
+                taken = got.to_u64()
+                filled = if taken > PIPE_SLACK { (taken - PIPE_SLACK + PAGE - 1) / PAGE * PAGE } else { 0 }
+                if filled >= PIECE { taken = 0; filled = 0 }
+            }
         }
         // Most files hold nothing to print, and one pass tells.
-        if first && got > 0 && got.to_u64() < want && !c.invert && size is .Some(z) {
-            if s.offset >= z && m.nothing_in(s.buf.view_range(0, s.have)) { return Outcome { selected: 0, at_end: true } }
-        }
+        if first && ended && !c.invert && m.nothing_in(s.buf.view_range(0, s.have)) { return Outcome { selected: 0, at_end: true } }
         if before_nul is .None && !c.text {
             let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
             // A hole reads as NULs, so where this read all of the file and found none, there is none.
-            let whole: bool = got.to_u64() < want && size is .Some(_)
-            let hole: bool = first && (if z < s.have { z >= fresh + PIECE } else { !whole }) && has_hole(fd, size, start)
+            let hole: bool = first && (if z < s.have { z >= fresh + PIECE } else { !ended }) && has_hole(fd, size, start)
             if z < s.have || hole {
                 // The original had printed what it read before the piece that holds the NUL.
                 let clean: u64 = if hole || size is .None { fresh } else { fresh + (z - fresh) / PIECE * PIECE }
@@ -434,8 +459,8 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             todo = upto
             if (s.left == 0 && s.pending == 0) || (s.first_only && (before_nul ?? 0) < n) { break }
         }
-        // A short read ends a regular file. What is left stays where it is, unless context counts from it.
-        if size is .Some(z) { if s.offset >= z && got.to_u64() < want { at_end = true } }
+        // At the end what is left stays where it is, unless context counts from it.
+        at_end = ended
         if at_end && c.before < 0 && c.after < 0 { break }
         // Keep the lines a later match may print as context.
         let keep: u64 = s.back(todo, c.before, s.last_out ?? 0)
@@ -444,7 +469,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         s.counted_to = 0
         s.last_out = if touching { .Some(0) } else { .None }
         if keep > 0 {
-            s.buf.copy_within(0, keep, s.have - keep)
+            s.buf.copy_within(0, keep, s.have + s.ahead - keep)
             s.have -= keep
             todo -= keep
         }

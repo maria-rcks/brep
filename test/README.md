@@ -19,13 +19,13 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `changes.py` | `-exec`, `-ok`, `-delete` and `-depth` on made-up trees: output, exit code and everything that is left |
 | `loops.sh` | folders mounted below themselves: every walk, `-delete` and `-exec` |
 | `early.sh` | how soon output comes, and how much is walked when the reader leaves |
-| `edges.sh` | ignored signals, questions that can not be asked, overlong paths, moved folders, ranges, threads that do not start |
+| `edges.sh` | ignored signals, questions that can not be asked, overlong paths, moved folders, ranges, threads that do not start, a folder that is gone when it is looked at |
 | `stops.sh` | find is stopped while it deletes: what is left, and what the record says |
 | `failing.sh` | one call to the kernel fails while find deletes |
-| `swapped.py` | `-delete` while somebody swaps folders for links |
+| `swapped.py` | `-delete`, and then only looking, while somebody swaps folders for links, moves and deletes them |
 | `few-files.sh` | few open files allowed, in a container where all threads share them |
 | `many-patterns.sh` | 2 to 500 patterns, in a file and in a folder: same answers, and not much slower |
-| `slow.sh` | endless lines, growing files, late zero bytes and little memory: same answers, and not much slower |
+| `slow.sh` | endless lines, growing files, late zero bytes, files in `/proc`, a disk with a bad block and little memory: same answers, and not much slower |
 | `archive.py` | a damaged archive of locales |
 | `original.sh` | ours in the place of the original, or without one: a clear message, and never a loop |
 | `stream.py` | when output appears on slow input, and odd kinds of standard input |

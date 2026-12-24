@@ -13,6 +13,8 @@ pub struct Matching {
     engine: Option<bgrep.Engine>
     /// The pattern, when it is one piece of plain text.
     text: Option<Vec<u8>>
+    /// The pattern is empty, so every line matches.
+    every: bool
     /// Every match holds one of these, unless there are none.
     needles: Vec<Needle>
     /// Every match holds this too, unless it is empty.
@@ -81,8 +83,9 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     } else { .None }
     let needles: Vec<Needle> = tree.needles(fold)
     let second: Vec<u8> = tree.second(needles, fold)
+    let every: bool = !whole_line && tree.nodes[tree.root.to_u64()].kind is .Empty
     let plan: std.bytes.Bytes = tree.plan(fold)
-    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles, second, plan, lines: .None }
+    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, every, needles, second, plan, lines: .None }
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
@@ -225,6 +228,16 @@ pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u6
 pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys } {
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
+    if m.every {
+        let at: u64 = 0
+        while at < data.len {
+            let to: u64 = std.bytes.find_byte(data, at, data.len, '\n') + 1
+            out.push(Hit { from: at, to })
+            if most is .Some(k) { if out.len() >= k { break } }
+            at = to
+        }
+        return
+    }
     if data.len < TINY || (m.engine is .None && w.engine is .None && w.spent + data.len < SMALL) {
         if m.text is .Some(text) {
             w.spent += data.len
@@ -290,6 +303,7 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 
 /// How many lines of `data` match.
 pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys } {
+    if m.every && m.lines is .None { return std.bytes.count_byte(data, '\n') }
     if m.lines is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
     if choice is .Exact { return m.lines(mut w, data, .None).len() }

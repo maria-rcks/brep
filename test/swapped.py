@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """swapped.py FIND WHO SECONDS: folders are swapped for links to a second tree, over and over, while find deletes. Nothing
 in the second tree may change. The attacker holds its folders open and never goes through a link itself. WHO is ours,
-gnu, nobody (the attacker alone), or paths (find | rm, which goes by path, and shows that the attack works)."""
+gnu, nobody (the attacker alone), or paths (find | rm, which goes by path, and shows that the attack works). Then find and
+the grep beside it only look, while folders are swapped, moved and deleted: nothing from the second tree may be printed, and
+nothing may be missing from the folders that nobody touches."""
 import os,shutil,subprocess,sys,tempfile,threading,time
 f0,who,secs=sys.argv[1],sys.argv[2],float(sys.argv[3]); b=open(f0,'rb').read(); f=tempfile.mkdtemp()+'/find'; open(f,'wb').write(b.replace(b'/bin/find\0',b'/nil/find\0')); os.chmod(f,0o755)
 exe=f if who=='ours' else '/usr/bin/find.real'; top=tempfile.mkdtemp(prefix='swap.',dir='/dev/shm'); E={'LC_ALL':'C.UTF-8','PATH':'/usr/bin:/bin'}
@@ -32,3 +34,18 @@ while time.time()<end:
     now=state()
     if now!=want: lost+=1; shutil.rmtree(top+'/out'); os.mkdir(top+'/out'); fill(top+'/out',1)
 print(who,'runs',runs,'swaps',swaps,'second tree changed',lost); shutil.rmtree(top,ignore_errors=True)
+if who!='ours': sys.exit(lost>0)
+g=os.path.dirname(f)+'/grep'; open(g,'wb').write(open(os.path.dirname(f0)+'/grep','rb').read().replace(b'/bin/grep\0',b'/nil/grep\0')); os.chmod(g,0o755)
+top=tempfile.mkdtemp(prefix='look.',dir='/dev/shm'); t=top+'/t'; os.makedirs(top+'/out/in'); open(top+'/out/in/outside','w').write('foo outside\n'); left=short=runs=0; stop=False
+for i in range(8):
+    for d in (f'still{i}/a/b',f'move{i}/in'): os.makedirs(f'{t}/{d}'); open(f'{t}/{d}/f','w').write('foo\n')
+def stir(k):
+    while not stop:
+        for i in range(k,8,2):
+            p=f'{t}/move{i}'; os.rename(p+'/in',p+'/was'); os.symlink(top+'/out/in',p+'/in'); os.unlink(p+'/in'); os.rename(p+'/was',p+'/in')
+            os.rename(p,p+'.w'); os.symlink(top+'/out',p); os.unlink(p); os.rename(p+'.w',p); os.mkdir(p+'/new'); os.rmdir(p+'/new'); os.mkdir(f'{t}/gone{k}'); os.rmdir(f'{t}/gone{k}')
+th=[threading.Thread(target=stir,args=(k,)) for k in range(2)]; [x.start() for x in th]; end=time.time()+secs
+while time.time()<end:
+    for x,n,a in ((f,'find',[t]),(f,'find',[t,'-type','f']),(f,'find',[t,'-size','+0']),(g,'grep',['-r','foo',t]),(g,'grep',['-rc','foo',t])):
+        o=subprocess.run([n]+a,executable=x,env=E,capture_output=True).stdout; runs+=1; left+=b'outside' in o; short+=any(f'{t}/still{i}/a/b/f'.encode() not in o for i in range(8))
+stop=True; [x.join() for x in th]; shutil.rmtree(top,ignore_errors=True); print('looking: runs',runs,'left the tree',left,'missed what stood still',short); sys.exit(lost+left+short>0)

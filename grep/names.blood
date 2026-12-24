@@ -4,9 +4,9 @@ namespace gnugrep
 priv struct NameRule { text: Vec<u8>, include: bool, wild: bool }
 
 /// Rules in the order they were given.
-pub struct NameRules { rules: Vec<NameRule> }
+pub struct NameRules { rules: Vec<NameRule>, utf8: bool }
 
-pub fn NameRules.new() -> NameRules { NameRules { rules: [] } }
+pub fn NameRules.new(utf8: bool) -> NameRules { NameRules { rules: [], utf8 } }
 
 pub fn NameRules.is_empty(r: NameRules) -> bool { r.rules.len() == 0 }
 
@@ -38,7 +38,7 @@ pub fn NameRules.skips(r: NameRules, name: [u8], by_tail: bool) -> bool {
         let wild: bool = r.rules[from].wild
         while from > 0 && r.rules[from - 1].include == include && r.rules[from - 1].wild == wild { from -= 1 }
         for i in from..end {
-            if matches_name(r.rules[i], name, by_tail) { return !include }
+            if matches_name(r.rules[i], name, by_tail, r.utf8) { return !include }
         }
         if from == 0 { return include }
         end = from
@@ -46,19 +46,18 @@ pub fn NameRules.skips(r: NameRules, name: [u8], by_tail: bool) -> bool {
     false
 }
 
-priv fn matches_name(rule: NameRule, name: [u8], by_tail: bool) -> bool {
-    if textlib.matches_glob(rule.text, name, false, true) { return true }
+priv fn matches_name(rule: NameRule, name: [u8], by_tail: bool, utf8: bool) -> bool {
+    if textlib.matches_glob(rule.text, name, false, utf8) { return true }
     if !by_tail { return false }
     for i in 0..name.len {
-        if name[i] == '/' && i + 1 < name.len && name[i + 1] != '/' && textlib.matches_glob(rule.text, name[i + 1..], false, true) { return true }
+        if name[i] == '/' && i + 1 < name.len && name[i + 1] != '/' && textlib.matches_glob(rule.text, name[i + 1..], false, utf8) { return true }
     }
     false
 }
 
-/// The files a folder's listing needs for these rules: regular ones, and with a lone `--include=*TEXT`
-/// only those that end so.
+/// The files a folder's listing needs for these rules: with a lone `--include=*TEXT` only those that end so.
 pub fn NameRules.keep(r: NameRules) -> textlib.Keep {
-    let k: textlib.Keep = textlib.Keep { kind: textlib.DT_REG }
+    let k: textlib.Keep = textlib.Keep {}
     if r.rules.len() == 1 && r.rules[0].include {
         let g: textlib.Glob = textlib.Glob.new(r.rules[0].text)
         if g.kind is .Suffix { k.ending(g.text[1..]) }
