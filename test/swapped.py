@@ -39,13 +39,17 @@ g=os.path.dirname(f)+'/grep'; open(g,'wb').write(open(os.path.dirname(f0)+'/grep
 top=tempfile.mkdtemp(prefix='look.',dir='/dev/shm'); t=top+'/t'; os.makedirs(top+'/out/in'); open(top+'/out/in/outside','w').write('foo outside\n'); left=short=runs=0; stop=False
 for i in range(8):
     for d in (f'still{i}/a/b',f'move{i}/in'): os.makedirs(f'{t}/{d}'); open(f'{t}/{d}/f','w').write('foo\n')
+# Folders so large that several threads share them: each has to find its way there again, while a link may be in it.
+os.makedirs(top+'/far/in'); [open(f'{top}/far/in/f{j}','w').write('foo outside\n') for j in range(1500)]
+for i in range(8): os.makedirs(f'{t}/large{i}/in'); [open(f'{t}/large{i}/in/f{j}','w').write('foo\n') for j in range(1500)]
 def stir(k):
     while not stop:
         for i in range(k,8,2):
             p=f'{t}/move{i}'; os.rename(p+'/in',p+'/was'); os.symlink(top+'/out/in',p+'/in'); os.unlink(p+'/in'); os.rename(p+'/was',p+'/in')
             os.rename(p,p+'.w'); os.symlink(top+'/out',p); os.unlink(p); os.rename(p+'.w',p); os.mkdir(p+'/new'); os.rmdir(p+'/new'); os.mkdir(f'{t}/gone{k}'); os.rmdir(f'{t}/gone{k}')
+            p=f'{t}/large{i}'; os.rename(p,p+'.w'); os.symlink(top+'/far',p); time.sleep(5e-5); os.unlink(p); os.rename(p+'.w',p)
 th=[threading.Thread(target=stir,args=(k,)) for k in range(2)]; [x.start() for x in th]; end=time.time()+secs
 while time.time()<end:
-    for x,n,a in ((f,'find',[t]),(f,'find',[t,'-type','f']),(f,'find',[t,'-size','+0']),(g,'grep',['-r','foo',t]),(g,'grep',['-rc','foo',t])):
-        o=subprocess.run([n]+a,executable=x,env=E,capture_output=True).stdout; runs+=1; left+=b'outside' in o; short+=any(f'{t}/still{i}/a/b/f'.encode() not in o for i in range(8))
+    for x,n,a in ((f,'find',[t]),(f,'find',[t,'-type','f']),(f,'find',[t,'-size','+0']),(f,'find',[t,'-type','f','-size','+4c']),(g,'grep',['-r','foo',t]),(g,'grep',['-rc','foo',t])):
+        o=subprocess.run([n]+a,executable=x,env=E,capture_output=True).stdout; runs+=1; left+=b'outside' in o or ('+4c' in a and b'/large' in o); short+='+4c' not in a and any(f'{t}/still{i}/a/b/f'.encode() not in o for i in range(8))
 stop=True; [x.join() for x in th]; shutil.rmtree(top,ignore_errors=True); print('looking: runs',runs,'left the tree',left,'missed what stood still',short); sys.exit(lost+left+short>0)

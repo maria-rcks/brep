@@ -230,10 +230,19 @@ pub fn stat_path(path: [u8]) -> std.sys.CStat needs { std.os.Libc } fails { std.
     st
 }
 
-/// The directory entry type of `path`, for file systems that don't say.
-pub fn kind_of(path: [u8]) -> u8 needs { std.os.Libc } {
-    let here: std.os.DirFd = std.os.DirFd.from_raw(-100)
-    let st: Option<std.sys.CStat> = try { .Some(here.fstatat_bytes(path, 0x100)?) } catch { std.os.Errno { .. } => .None }
-    let _ = here.into_raw()
-    match st { .Some(s) => ((std.sys.stat_mode(s).to_u32() & 0xF000u32) >> 12u32).to_u8(), .None => DT_UNKNOWN }
+/// What `name` in an open folder is, without following a link. A negative `folder` is the error it couldn't be
+/// opened with.
+pub fn stat_in(folder: i32, name: [u8]) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    if folder < 0 { fail std.os.Errno { code: 0 - folder } }
+    let dir: std.os.DirFd = std.os.DirFd.from_raw(folder)
+    let st: std.sys.CStat = dir.fstatat_bytes(name, 0x100) catch {
+        std.os.Errno { code } => { let _ = dir.into_raw(); fail std.os.Errno { code } }
+    }
+    let _ = dir.into_raw()
+    st
+}
+
+/// The directory entry type of `name` in an open folder, for file systems that don't say.
+pub fn kind_of(folder: i32, name: [u8]) -> u8 needs { std.os.Libc } {
+    try { ((std.sys.stat_mode(stat_in(folder, name)?).to_u32() & 0xF000u32) >> 12u32).to_u8() } catch { std.os.Errno { .. } => DT_UNKNOWN }
 }

@@ -15,7 +15,8 @@ pub struct Visit {
     stat: Option<std.sys.CStat>
     stat_failed: bool
     why: i32
-    /// The open folder that it is in, for [[Serial]]. Otherwise its path leads to it.
+    /// The open folder that it is in, or the negated error if that can't be opened. A starting point has none,
+    /// and is reached by its path.
     folder: Option<i32>
     /// What that folder is, to make sure of it before something is run or deleted there.
     place: Option<textlib.FolderId>
@@ -54,12 +55,7 @@ pub fn Visit.lstat(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.
 
 priv fn Visit.look_once(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = v.folder else { return textlib.stat_path(v.path)? }
-    let dir: std.os.DirFd = std.os.DirFd.from_raw(fd)
-    let st: std.sys.CStat = dir.fstatat_bytes(v.path.view_range(v.name_from, v.path.len()), 0x100) catch {
-        std.os.Errno { code } => { let _ = dir.into_raw(); fail std.os.Errno { code } }
-    }
-    let _ = dir.into_raw()
-    st
+    textlib.stat_in(fd, v.path.view_range(v.name_from, v.path.len()))?
 }
 
 /// The file's status, asked for once. A failure is reported once.

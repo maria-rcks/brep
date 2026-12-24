@@ -60,13 +60,14 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
         all
     }
     if done {
+        w.close_root()
         o = std.mem.replace(mut w.out, textlib.Out.empty())
         return
     }
     m.build()
     let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
-    let crew: textlib.Crew = textlib.Crew.new(w.manner, threads, c.group, .None)
+    let crew: textlib.Crew = textlib.Crew.new(w, threads, c.group, .None)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)
@@ -79,7 +80,7 @@ priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>,
     let start: bool = first is .Some(_)
     let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(crew.manner, textlib.Out.held()) }
     if !start {
-        textlib.own_files()
+        crew.join(mut w)
         if !crew.next(mut w) { return }
     }
     let s: Search = Search.new()
@@ -110,7 +111,7 @@ priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>,
 priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
     match w.next() {
         .File(known) => {
-            let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.path) } else { known }
+            let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.folder(), w.path.view_range(w.name_from, w.path.len())) } else { known }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
                 if h.rules.folders.skips(name, false) {
@@ -124,7 +125,7 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
             } else if kind == textlib.DT_LNK {
                 if h.is_closed(mut w) { h.refuse(mut w) }
             } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
-                let folder: i32 = w.folder(true)
+                let folder: i32 = w.folder()
                 let shown: [u8] = shown_name(w.path, h.hide)
                 s.name.clear()
                 s.name.push_bytes(shown)
@@ -154,7 +155,7 @@ priv const CLOSED: i32 = 13
 /// what its files are. Asked once for each folder.
 priv fn Hunt.is_closed(h: Hunt, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
     if w.note == 0 {
-        w.note = try { let _ = textlib.stat_path(w.path)?; -1 } catch { std.os.Errno { code } => if code == CLOSED { CLOSED } else { -1 } }
+        w.note = try { let _ = textlib.stat_in(w.folder(), w.path.view_range(w.name_from, w.path.len()))?; -1 } catch { std.os.Errno { code } => if code == CLOSED { CLOSED } else { -1 } }
         w.keep_note(w.note)
     }
     w.note == CLOSED
@@ -194,12 +195,13 @@ priv fn Hunt.open(h: Hunt, mut s: Search, mut w: textlib.Walker) -> i32 needs { 
     s.show_name = h.named
     s.large = 0
     w.file = .None
-    textlib.open_path(shown, O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if h.follow { 0 } else { O_NOFOLLOW_LINUX })) catch {
-        std.os.Errno { code } => {
-            if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown, code), true) }
-            -1
-        }
+    let fd: i32 = if h.follow { try { textlib.open_path(shown, O_NOCTTY_LINUX | O_CLOEXEC_LINUX)? } catch { std.os.Errno { code } => 0 - code } } else {
+        w.open_below(w.path.len(), O_NOCTTY_LINUX | O_CLOEXEC_LINUX | O_NOFOLLOW_LINUX)
     }
+    if fd < 0 {
+        if h.c.silent { w.out.failed = true } else { w.out.message(error_line(shown, 0 - fd), true) }
+    }
+    fd
 }
 
 /// Searches part `f` of the file at hand, and leaves the end to others when they have nothing else.

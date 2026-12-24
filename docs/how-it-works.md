@@ -33,6 +33,7 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 - Each thread has its own table of open files, because the kernel locks a shared one for every open and close.
 - A thread keeps up to eight folders open and opens what is in them by its name, so the kernel doesn't go through the whole path again.
 - A folder can only lie below itself where something is mounted. So brep has the kernel open folders without crossing a mount, and compares them with those on their way only where that fails.
+- Only the starting point is opened by its path. The walk keeps it open, and each thread finds its way from there with `openat2`, which refuses to go through a link. So nobody can lead brep out of the tree by putting a link in a folder's place while it runs. Where a kernel or container refuses that call, it goes one folder at a time with `O_NOFOLLOW`.
 - When grep has to wait for the disk, 24 more threads ask for the files of each folder ahead (`warm.c`). They only open and close, so no answer depends on them.
 - With less than 2 GB of address space (`ulimit -v`) one thread does it all.
 

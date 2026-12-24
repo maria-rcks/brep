@@ -63,6 +63,8 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn open_near(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_near";
     @target(os = "linux")
+    fn open_below(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_below";
+    @target(os = "linux")
     fn relax() = "core_relax";
     @target(os = "linux")
     fn blocks_read() -> i64 = "core_blocks_read";
@@ -168,12 +170,12 @@ pub fn blocks_read() -> i64 needs { Sys } { if std.os.target() is .Linux { Sys.b
 /// Starting a thread and giving it memory costs as much as reading a few files.
 pub const FIRST_HELPERS: u64 = 3
 
-/// A thread has at most this many files open at a time besides [[folders_to_hold]]: two for a long path,
-/// and one to read.
+/// A thread has at most this many files open at a time besides [[folders_to_hold]]: the starting folder,
+/// the one at hand, and one to read or to go into.
 priv const FILES_EACH: u64 = 3
 
 /// How many folders a thread keeps open, to reach what is in them without going through their whole path.
-/// None where few files may be open.
+/// 0 where few files may be open: then it is only the one at hand.
 pub fn folders_to_hold() -> u64 needs { Sys } {
     if !(std.os.target() is .Linux) { return 0 }
     let l: Limit = Limit { now: 0, most: 0 }

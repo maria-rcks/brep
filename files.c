@@ -28,6 +28,34 @@ int core_open_near(int folder, const char *name, ul size, int flags) {
   text[size] = 0;
   return (int)call4(437, folder, text, (long)&how, sizeof how);
 }
+/* Opens what `name` leads to from an open folder, through any number of folders but never through a link:
+   somebody may put one in the place of a folder at any time. Where the kernel or a container refuses the
+   call for that, it goes one name at a time. */
+int core_open_below(int folder, const char *name, ul size, int flags) {
+  static int refused;
+  char text[4096];
+  int at = folder;
+  for (;;) {
+    int slow = __atomic_load_n(&refused, __ATOMIC_RELAXED);
+    while (size && *name == '/') name++, size--;
+    ul n = size;
+    if (slow) { for (n = 0; n < size && name[n] != '/'; ) n++; }
+    else if (n >= sizeof text) { for (n = sizeof text - 1; n && name[n] != '/'; ) n--; }
+    long r = -36;
+    if (n && n < sizeof text) {
+      struct { ul flags, mode, resolve; } how = {0x20000 | (ul)(n == size ? flags : 0x290000), 0, 4}; /* O_NOFOLLOW, O_PATH | O_DIRECTORY | O_CLOEXEC, RESOLVE_NO_SYMLINKS */
+      __builtin_memcpy(text, name, n);
+      text[n] = 0;
+      do r = slow ? call4(257, at, text, (long)how.flags, 0) : call4(437, at, text, (long)&how, sizeof how); while (r == -4);
+      if (!slow && (r == -38 || r == -1)) { __atomic_store_n(&refused, 1, __ATOMIC_RELAXED); continue; }
+    }
+    if (at != folder) call4(3, at, 0, 0, 0);
+    if (r < 0 || n == size) return (int)r;
+    at = (int)r;
+    name += n;
+    size -= n;
+  }
+}
 /* How many blocks this process had to wait for the disk to read, or 0. */
 long core_blocks_read(void) {
   long use[18] = {0}; /* struct rusage: two times, then numbers, of which ru_inblock is the eighth */

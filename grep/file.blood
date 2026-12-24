@@ -573,10 +573,11 @@ priv fn type_of(st: std.sys.CStat) -> FileType {
 @derive(Copy, Eq)
 pub enum Found { Searched, Folder }
 
-/// Opens `name` in the open `folder`, or the file at `path` if that is negative.
-priv fn open_in(folder: i32, name: [u8], path: [u8], flags: i32) -> i32 needs { std.os.Libc, textlib.Sys } fails { std.os.Errno } {
-    if folder < 0 { return textlib.open_path(path, flags)? }
-    let fd: i32 = textlib.Sys.open_in(folder, name, name.len, flags)
+/// Opens the file at `path` if somebody `named` it, or else `name` in the open `folder`. If that is negative, it
+/// is the error the folder couldn't be opened with.
+priv fn open_in(named: bool, folder: i32, name: [u8], path: [u8], flags: i32) -> i32 needs { std.os.Libc, textlib.Sys } fails { std.os.Errno } {
+    if named { return textlib.open_path(path, flags)? }
+    let fd: i32 = if folder < 0 { folder } else { textlib.Sys.open_in(folder, name, name.len, flags) }
     if fd < 0 { fail std.os.Errno { code: 0 - fd } }
     fd
 }
@@ -587,7 +588,7 @@ priv fn open_in(folder: i32, name: [u8], path: [u8], flags: i32) -> i32 needs { 
 pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool, folder: i32, name: [u8]) -> Found needs { std.os.Libc, textlib.Sys } {
     s.large = 0
     let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
-    let fd: i32 = open_in(folder, name, path, flags) catch {
+    let fd: i32 = open_in(named, folder, name, path, flags) catch {
         std.os.Errno { code } => {
             if named || code != std.os.ELOOP { s.trouble(c, mut o, code) }
             return .Searched

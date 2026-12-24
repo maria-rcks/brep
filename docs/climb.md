@@ -63,6 +63,6 @@ Six traps:
 - Both hand calls to the original when `LANGUAGE` is set. A profile then shows GNU's program. Run with `env -i LC_ALL=C.UTF-8`.
 - A scan that starts over with each block takes forever on one long line: 100 MB took 475 ms instead of 70.
 - What the kernel says about one file says nothing about the next. find took a folder that had just been deleted for a sign that all others beside it were gone.
-- Walks by whole paths can leave the tree when somebody puts a link in a folder's place. Tests on trees that stand still never show that, nor the fault before.
+- Walks by whole paths can leave the tree when somebody puts a link in a folder's place. Tests on trees that stand still never show that, nor the fault before. It came back once: threads that took over part of a folder opened it again by its path, and small folders showed that in 1 of 1,100 calls, folders of 1,500 files in most calls of `grep -r`.
 - A fuzzer finds only what its alphabet holds. `[0-9]` in en_US also takes `²` and `１`, and no test had such a character.
 - Fuzzing small trees never found a mistake that showed in 1 of 5 runs on deep ones. Where threads share work, test large, deep and lopsided trees too.
