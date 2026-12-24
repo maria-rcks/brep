@@ -54,6 +54,16 @@ A call that brep doesn't cover starts the original, before anything is printed o
 - **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
 - **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
 
+## Known faults
+
+Found on December 24, 2026, in every version so far. A fix is on its way. Until then use the originals, or set `BLOOD_TOOLS_OFF=1`, where one of these matters.
+
+- **`grep -r` in `/proc` misses lines.** The kernel gives such files out in pieces, and brep takes the first short piece for the whole file. It says nothing about it. `grep -r Rss --include=smaps /proc/self` can print a tenth of the lines. Files named on the command line are read to their end.
+- **`grep -r` and a disk that fails:** a file that can't be read to its end may end without the error message. In a large file, lines from behind the bad place can still be printed.
+- **find calls folders missing that are there.** When the first folder that it looks at in some place was just deleted, it says `No such file or directory` for all others beside it too, and leaves them out. The exit code is 1.
+- **find and `grep -r` can leave their tree.** When somebody puts a link in a folder's place while they run, they may go through it, and print names or lines from where it leads. Don't pass such a list on to something that deletes. brep's own `-delete` and `-exec` don't go by paths and aren't affected.
+- **`grep -r` in a folder that may be read but not entered** leaves out `Permission denied` for links.
+
 ## Known differences
 
 - grep, a file whose first NUL byte comes after 96 KiB: which lines are printed before `binary file matches` can differ. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.

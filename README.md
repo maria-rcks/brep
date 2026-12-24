@@ -18,6 +18,8 @@ GNU `grep` and `find` for Linux, rewritten in [Blood](https://blood-lang.org): t
 
 Fastest in 34 of 56 tests, tied in 5, behind in 17. bfd leads in listing large trees, and bgrep in searching them with few cores. brep prints in GNU's order, and those two don't. [All numbers](docs/numbers.md)
 
+**Known faults:** in `/proc`, on a failing disk, and in folders that change meanwhile, results can be incomplete. [Which ones](docs/how-it-works.md#known-faults)
+
 ## Build
 
 ```sh
