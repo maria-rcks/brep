@@ -3,8 +3,17 @@
 /// it stays in its tree even when somebody puts a link in a folder's place.
 namespace gnufind
 
-/// This many folders stay open. The way back to one further up goes through `..`.
+/// This many folders stay open, whatever the depth. The way back to one further up goes through `..`. The
+/// one above the folder at hand is always among them: `..` leads nowhere from a folder that may be read but
+/// not entered.
 priv const OPEN: u64 = 100
+
+/// How many that is where few files may be open: half of them, so that programs can still be started.
+pub fn most_open() -> u64 needs { textlib.Sys } {
+    let l: textlib.Limit = textlib.Limit { now: 0, most: 0 }
+    if textlib.Sys.getrlimit(7, mut l) != 0 || l.now >= 2 * OPEN { return OPEN }
+    if l.now > 8 { l.now / 2 } else { 4 }
+}
 
 /// `EMFILE`
 priv const TOO_MANY: i32 = 24
@@ -24,6 +33,8 @@ priv struct Open {
     stat: Option<std.sys.CStat>
     depth: u64
 }
+
+priv fn Open.id(o: Open) -> textlib.FolderId { textlib.FolderId { device: o.device, number: o.number } }
 
 /// From this many levels the original comes back by folders it holds open. Further up it goes through `..`
 /// and ends when that leads elsewhere, because a program moved a folder.
@@ -61,7 +72,7 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
         let code: i32 = try { raw = open_here(v)?; 0 } catch { std.os.Errno { code } => code }
         if code == 0 { break }
         // Too many are open: one further up can go, as the way back finds it again.
-        if code == TOO_MANY && close_far(mut levels) { continue }
+        if code == TOO_MANY && close_far(mut levels, 1) { continue }
         o.message(trouble(v.path, code, r.utf8), true)
         return false
     }
@@ -76,14 +87,16 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
         fd, device: std.sys.stat_dev(st), number: std.sys.stat_ino(st), list, next: 0, self_len: v.path.len(),
         path_len: v.path.len() + (if slash { 1 } else { 0 }), name_from: v.name_from, kind: v.kind, stat: v.stat, depth: v.depth,
     })
-    if levels.len() > OPEN { let _ = close_far(mut levels) }
+    let open: u64 = 0
+    for l in levels { if l.fd >= 0 { open += 1 } }
+    if open > r.most_open { let _ = close_far(mut levels, 2) }
     true
 }
 
-/// Closes the folder furthest up that is still open, but not the last one, which is in use.
-priv fn close_far(mut levels: Vec<Open>) -> bool needs { std.os.Libc } {
+/// Closes the folder furthest up that is still open, but none of the last `keep`, which are in use.
+priv fn close_far(mut levels: Vec<Open>, keep: u64) -> bool needs { std.os.Libc } {
     for i in 0..levels.len() {
-        if i + 1 == levels.len() { return false }
+        if i + keep >= levels.len() { return false }
         if levels[i].fd >= 0 {
             std.os.close_quiet(std.os.from_raw(levels[i].fd))
             levels[i].fd = -1
@@ -138,6 +151,7 @@ priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut held: u64, mu
     std.os.close_quiet(std.os.from_raw(levels[top].fd))
     levels.truncate(top)
     v.folder = if top > 0 { .Some(levels[top - 1].fd) } else { .None }
+    v.place = if top > 0 { .Some(levels[top - 1].id()) } else { .None }
     wrong
 }
 
@@ -174,6 +188,7 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
             v.name_from = levels[top].path_len
             v.depth = levels[top].depth + 1
             v.folder = .Some(levels[top].fd)
+            v.place = .Some(levels[top].id())
             v.kind = e.kind
             v.stat = .None
             v.stat_failed = false

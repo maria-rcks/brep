@@ -70,6 +70,11 @@ void core_run(char **argv, int folder, int no_input, struct fate *f) {
   f->why = why;
 }
 
+/* A second number for the open folder `fd`, for whoever needs it longer than the walk does. Less than 0
+   when there is none to be had. */
+extern int fcntl(int, int, ...);
+int core_copy_number(int fd) { return fcntl(fd, 1030 /* F_DUPFD_CLOEXEC */, 3); }
+
 /* Deletes `name` in the open folder `folder`. 0, or why not. */
 int core_delete(int folder, const char *name, int is_folder) { return unlinkat(folder, name, is_folder ? 0x200 : 0) ? errno : 0; }
 

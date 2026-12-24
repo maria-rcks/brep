@@ -7,9 +7,10 @@ priv const FULL: u64 = 131072
 /// `EISDIR`
 priv const IS_FOLDER: i32 = 21
 
-/// Files that wait for `{} +`, in the open folder `folder` for `-execdir`. A starting point's folder is
-/// open for this alone, so it is `owned`.
-pub struct Batch { files: Vec<std.bytes.Bytes>, size: u64, folder: i32, owned: bool }
+/// Files that wait for `{} +`, in the open folder `folder` for `-execdir`. That number belongs to the batch
+/// alone (`owned`), since the walk may close its own before the program runs. `place` is what the folder is,
+/// and `lone` says that it is a starting point's, where nothing else can be added.
+pub struct Batch { files: Vec<std.bytes.Bytes>, size: u64, folder: i32, place: Option<textlib.FolderId>, owned: bool, lone: bool }
 
 /// Files that wait for each of [[Expression.commands]], and what was typed ahead for `-ok`.
 pub struct Pending { batches: Vec<Batch>, typed: std.bytes.Bytes, at: u64, ended: bool }
@@ -44,7 +45,8 @@ priv fn Pending.line(mut p: Pending) -> std.bytes.Bytes needs { std.os.Libc } {
 
 /// Runs a program and waits for it. Whether it ended with 0. `many` when find's own status shows
 /// that it didn't.
-priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, place: Option<textlib.FolderId>, c: Command, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+    if place is .Some(id) { if !id.is_open_as(folder) { wrong_place(words[words.len() - 1], utf8, mut o) } }
     o.settle_for_program()
     let fate: textlib.Fate = textlib.Fate { status: 0, why: 0 }
     provide { std.mem.Arena } {
@@ -70,6 +72,17 @@ priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, c: Command, utf8: bool, 
     false
 }
 
+/// Ends the process because the folder that `name` is in isn't the one that is open. This must never
+/// happen, and if it does, nothing may run or go in the wrong place.
+priv fn wrong_place(name: [u8], utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("find: ")
+    textlib.push_quoted(mut t, name, utf8)
+    t.push_str(": lost track of its folder, so nothing more is run or deleted\n")
+    o.message(t, true)
+    finish(mut o)
+}
+
 /// `find: TEXT: what went wrong`
 pub fn said(text: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -86,9 +99,10 @@ priv fn Expression.complete(e: Expression, i: u64, mut p: Pending, utf8: bool, m
     if p.batches[i].files.len() == 0 { return }
     let words: Vec<std.bytes.Bytes> = e.commands[i].words.clone()
     for f in move std.mem.take(mut p.batches[i].files) { words.push(f) }
-    let _ = start(words, p.batches[i].folder, e.commands[i], utf8, mut o)
+    let _ = start(words, p.batches[i].folder, p.batches[i].place, e.commands[i], utf8, mut o)
     p.batches[i].size = 0
     if p.batches[i].owned { std.os.close_quiet(std.os.from_raw(p.batches[i].folder)); p.batches[i].owned = false }
+    p.batches[i].lone = false
 }
 
 /// Runs everything that waits, or only what belongs to one folder.
@@ -103,6 +117,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
     // Where find began, held open: a program doesn't run when it can't be entered any more.
     let folder: i32 = e.home
     let opened: Option<i32> = .None
+    let place: Option<textlib.FolderId> = .None
     if e.commands[i].in_folder {
         // `/` is its own folder. Of several slashes at the end one stays.
         let end: u64 = v.path.len()
@@ -111,6 +126,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
         name.push_bytes(v.path.view_range(v.name_from, end))
         if v.folder is .Some(fd) {
             folder = fd
+            place = v.place
             // The original opens the folder at hand before a program runs there, and when it can't, all
             // ends at once.
             if !e.commands[i].many || i >= v.pending.batches.len() || v.pending.batches[i].files.len() == 0 {
@@ -134,16 +150,32 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
     } else { name.push_bytes(v.path) }
     let done: bool = true
     if e.commands[i].many {
-        while v.pending.batches.len() < e.commands.len() { v.pending.batches.push(Batch { files: [], size: 0, folder: -1, owned: false }) }
+        while v.pending.batches.len() < e.commands.len() { v.pending.batches.push(Batch { files: [], size: 0, folder: -1, place: .None, owned: false, lone: false }) }
         let fixed: u64 = 0
         for w in e.commands[i].words { fixed += w.len() + 1 }
-        if fixed + v.pending.batches[i].size + name.len() + 1 > FULL || v.pending.batches[i].owned { e.complete(i, mut v.pending, utf8, mut o) }
+        if fixed + v.pending.batches[i].size + name.len() + 1 > FULL || v.pending.batches[i].lone || (v.pending.batches[i].files.len() > 0 && v.pending.batches[i].place != place) { e.complete(i, mut v.pending, utf8, mut o) }
         if fixed + name.len() + 1 > FULL { too_long(b"cannot fit single argument within argument list size limit", v.pending, mut o) }
+        if v.pending.batches[i].files.len() == 0 {
+            v.pending.batches[i].lone = opened is .Some(_)
+            v.pending.batches[i].place = place
+            v.pending.batches[i].folder = folder
+            v.pending.batches[i].owned = e.commands[i].in_folder
+            if e.commands[i].in_folder && opened is .None {
+                let own: i32 = textlib.Sys.copy_number(folder)
+                if own < 0 {
+                    // No number is left, so the program runs now, for this file alone.
+                    v.pending.batches[i].owned = false
+                    let words: Vec<std.bytes.Bytes> = e.commands[i].words.clone()
+                    words.push(name)
+                    let _ = start(words, folder, place, e.commands[i], utf8, mut o)
+                    return true
+                }
+                v.pending.batches[i].folder = own
+            }
+            opened = .None
+        }
         v.pending.batches[i].size += name.len() + 1
-        v.pending.batches[i].folder = folder
         v.pending.batches[i].files.push(name)
-        v.pending.batches[i].owned = opened is .Some(_)
-        opened = .None
     } else {
         let words: Vec<std.bytes.Bytes> = []
         let total: u64 = 0
@@ -154,7 +186,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
             if total > FULL { too_long(b"argument list too long", v.pending, mut o) }
             words.push(word)
         }
-        done = start(words, folder, e.commands[i], utf8, mut o)
+        done = start(words, folder, place, e.commands[i], utf8, mut o)
     }
     if opened is .Some(fd) { std.os.close_quiet(std.os.from_raw(fd)) }
     done
@@ -223,6 +255,7 @@ pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { st
     if std.bytes.eq(v.path, b".") { return true }
     // What was printed goes out first. When that fails, or the reader is gone, nothing more is deleted.
     o.settle_up()
+    if v.folder is .Some(fd) { if v.place is .Some(id) { if !id.is_open_as(fd) { wrong_place(v.path, utf8, mut o) } } }
     let code: i32 = 22
     let folder: i32 = v.folder ?? -100
     let from: u64 = if v.folder is .Some(_) { v.name_from } else { 0 }

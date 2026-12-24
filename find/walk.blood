@@ -3,7 +3,7 @@ namespace gnufind
 
 /// What all threads read.
 /// `opens` when nothing keeps the walk out of a folder that it may go into.
-pub struct Run { expression: Expression, utf8: bool, root_len: u64, opens: bool, manner: textlib.Manner }
+pub struct Run { expression: Expression, utf8: bool, root_len: u64, opens: bool, manner: textlib.Manner, most_open: u64 }
 
 priv fn status_of(fd: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
     let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
@@ -27,7 +27,7 @@ priv const SHALLOW: u64 = 3
 priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: true, least: 1024, folder: 128 }
 
 priv fn Visit.new(root_len: u64) -> Visit {
-    Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, why: 0, folder: .None, last_depth: 0, pending: Pending.new(), pruned: false, quit: false }
+    Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, why: 0, folder: .None, place: .None, last_depth: 0, pending: Pending.new(), pruned: false, quit: false }
 }
 
 /// Finds out which files fail the first tests for their kind or the end of their name. Nothing else happens
@@ -142,7 +142,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         manner.few_ns = 2000000
     }
     e.narrow(e.root, mut manner.keep)
-    let r: Run = Run { expression: e, utf8, root_len: root.len, opens, manner }
+    let r: Run = Run { expression: e, utf8, root_len: root.len, opens, manner, most_open: most_open() }
     let v: Visit = Visit.new(root.len)
     v.path.push_bytes(root)
     // The original looks at a starting point in one call.

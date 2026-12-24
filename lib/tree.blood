@@ -89,6 +89,12 @@ priv const UNKNOWN: FolderId = FolderId { device: 0, number: 0 }
 @derive(Copy)
 pub struct Step { id: FolderId, apart: bool }
 
+/// Whether the open folder `fd` is the one with this number.
+pub fn FolderId.is_open_as(id: FolderId, fd: i32) -> bool needs { std.os.Libc } {
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    try { let _ = std.os.Libc.fstat(fd, mut st)?; FolderId.of(st) == id } catch { std.os.Errno { .. } => false }
+}
+
 /// The code in [[Event]] for a folder that is on its own path already.
 pub const LOOP: i32 = -1
 

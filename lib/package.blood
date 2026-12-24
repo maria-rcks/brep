@@ -1,5 +1,5 @@
 /// What the text tools share: ordered output, opening and listing folders, and becoming the original.
 Package {
     name: "textlib"
-    ffi: Ffi { symbols: ["execv", "strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "unshare", "getrlimit", "core_hand_over", "core_run", "core_delete", "core_memory", "core_put_back", "core_reader_gone", "core_filter_add", "core_filter_next", "core_plan_size", "core_plan_add", "core_plan_ready", "core_nothing", "core_nothing_in", "core_open_in", "core_open_near", "core_close", "core_warm_add", "core_warm_go", "core_blocks_read", "core_relax", "core_ask", "core_can_start"] }
+    ffi: Ffi { symbols: ["execv", "strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "unshare", "getrlimit", "core_hand_over", "core_run", "core_delete", "core_copy_number", "core_memory", "core_put_back", "core_reader_gone", "core_filter_add", "core_filter_next", "core_plan_size", "core_plan_add", "core_plan_ready", "core_nothing", "core_nothing_in", "core_open_in", "core_open_near", "core_close", "core_warm_add", "core_warm_go", "core_blocks_read", "core_relax", "core_ask", "core_can_start"] }
 }

@@ -17,6 +17,8 @@ pub struct Visit {
     why: i32
     /// The open folder that it is in, for [[Serial]]. Otherwise its path leads to it.
     folder: Option<i32>
+    /// What that folder is, to make sure of it before something is run or deleted there.
+    place: Option<textlib.FolderId>
     /// The depth of the file before, and what waits for `{} +`.
     last_depth: u64
     pending: Pending
