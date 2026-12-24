@@ -90,7 +90,7 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
 pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.Sys } fails { Defer } {
-    let tree: Tree = read_patterns([""], .Fixed, utf8, false)?
+    let tree: Tree = read_patterns([""], .Fixed, utf8, false, false)?
     let m: Matching = Matching.new(move tree, false, utf8, true)?
     m.lines = .Some(Lines.new(texts))
     m

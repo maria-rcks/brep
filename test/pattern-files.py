@@ -6,7 +6,9 @@ import multiprocessing, os, random, subprocess, sys, tempfile, time
 
 WORDS = [b'foo', b'bar', b'foo bar', b'', b'a.b', b'x*', b'^foo', b'\xc3\xa9', b'Foo', b'a', b'foo\r', b' ', b'aaaaaaaa', b'aaaaaaaab', b'12345678901234567', b'[ab]', b'a\\|b', b'\\bfoo', b'\\(', b'none',
          # The table for whole lines looks at the length and the first eight bytes before the rest.
-         b'abcdefgh', b'abcdefg', b'abcdefgh1', b'abcdefgh2', b'abcdefghi', b'x' * 254, b'x' * 255, b'x' * 256, b'x' * 254 + b'y', b'x' * 255 + b'y', b'\xc3\xa9' * 4, b'\xc3\xa9' * 4 + b'1', b'\t']
+         b'abcdefgh', b'abcdefg', b'abcdefgh1', b'abcdefgh2', b'abcdefghi', b'x' * 254, b'x' * 255, b'x' * 256, b'x' * 254 + b'y', b'x' * 255 + b'y', b'\xc3\xa9' * 4, b'\xc3\xa9' * 4 + b'1', b'\t',
+         # Ranges and classes, which some locales leave to the original, and characters that only those put into a range of digits.
+         b'[^0-9]', b'[0-9]', b'^[a-z]$', b'[a-c]*x', b'[[:alpha:]]', b'\\w', b'[[=a=]]', b'\\(a\\)\\1', '１'.encode(), '²'.encode(), 'ı'.encode(), b'1', b'b']
 RARE = [b'\xff', b'x\0y', b'a\\(b', b'[', b'\\1', b'[[:nope:]]']
 
 
@@ -55,6 +57,7 @@ def worker(job):
                 args += r.choice([['t'], ['t'], ['t', 'u'], ['t', '-'], [], ['-r', '.'], ['nofile', 't'], ['-']])
                 env = {'LC_ALL': r.choice(['C.UTF-8', 'C.UTF-8', 'C', 'en_US.UTF-8']), 'PATH': '/usr/bin:/bin'}; n += 1
                 a, b = (run(x, args, d, given, piped, env) for x in (real, ours))
+                if b'no original at' in b[2]: continue  # a copy that has none may refuse
                 # What the first read of a pipe brings varies, and with it when a zero byte is seen.
                 if a != b and b'\0' in given and len(given) > 65536: continue  # not even the original is steady there
                 if a != b and any(run(real, args, d, given, piped, env) == run(ours, args, d, given, piped, env) for _ in range(5)): continue

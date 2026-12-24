@@ -62,7 +62,10 @@ priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: b
 priv enum Token { End, Open, Close, Bar, Star, Plus, Quest, Brace, Hat, Dollar, Dot, Bracket, Escape, Char }
 
 /// Every line of every pattern in `texts` is one alternative.
-pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, fold: bool) -> Tree fails { Defer } {
+///
+/// Every pattern comes through here, from the command line and from files. `sorts` when ranges follow a
+/// language's order, which only the original knows.
+pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: bool) -> Tree fails { Defer } {
     let t: Tree = Tree {
         utf8,
         nodes: [], sets: [], root: NONE, patterns: 0, literals: [], all_literal: true, wide: false, edges: false, anchors: false,
@@ -75,6 +78,7 @@ pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, fold: bool) -> Tr
         for line in text.split("\n") {
             let bytes: Vec<u8> = std.bytes.of_str(line)
             if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { fail Defer {} }
+            if sorts && !(syntax is .Fixed) && textlib.has_order(bytes) { fail Defer {} }
             let one: u32 = if syntax is .Fixed {
                 t.literals.push(line.clone())
                 read_fixed(mut t, bytes, utf8)

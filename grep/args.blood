@@ -33,8 +33,8 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
     let g: Given = Given { patterns: [], operands: [], sources: [], emptied: [] }
-    let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8 }
-    let rules: Rules = Rules { files: NameRules.new(utf8), folders: NameRules.new(utf8), files_named: NameRules.new(utf8), folders_named: NameRules.new(utf8) }
+    let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8, sorts: locale.sorts }
+    let rules: Rules = Rules { files: NameRules.new(utf8, locale.sorts), folders: NameRules.new(utf8, locale.sorts), files_named: NameRules.new(utf8, locale.sorts), folders_named: NameRules.new(utf8, locale.sorts) }
     let i: u64 = 0
     while i < args.len() {
         let a: [u8] = args[i].view_of()
@@ -53,19 +53,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
         if a[1] == '-' { read_long(mut g, mut c, mut rules, args, a, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
     }
     for name in move std.mem.take(mut g.sources) { g.read_file(name)? }
-    if locale.sorts {
-        // Ranges in `--include` count too. So does a file name that looks like one, which is rare.
-        let fixed: bool = g.syntax is .Some(.Fixed)
-        for a in args {
-            if !textlib.has_order(a) { continue }
-            let plain: bool = false
-            for p in g.patterns { plain = plain || (fixed && std.bytes.eq(a, std.bytes.of_str(p))) }
-            // Without `-e` the pattern is still among the operands.
-            if !g.have_pattern && fixed && g.operands.len() > 0 && std.bytes.eq(a, g.operands[0]) { plain = true }
-            if !plain { fail Defer {} }
-        }
-    }
-    settle(move g, move c, move rules, args, locale.sorts)?
+    settle(move g, move c, move rules, args)?
 }
 
 priv fn number(v: [u8]) -> u64 fails { Defer } {
@@ -308,7 +296,7 @@ priv const MANY_PATTERNS: u64 = 8
 priv const MANY_IN_FOLDERS: u64 = 64
 
 /// How the options act on each other, as in GNU grep's `main`.
-priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>, sorts: bool) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let from: u64 = 0
     if !g.have_pattern {
         if g.operands.len() == 0 { fail Defer {} }
@@ -378,9 +366,9 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
         g.leave_input()
         return Plan { settings: c, matching: table, rules, files }
     }
-    let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, g.fold)?
+    let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
     // In a locale with a language glibc reads broken text in its own way when it ignores case.
-    if g.fold && c.utf8 && sorts && tree.is_hard() { fail Defer {} }
+    if g.fold && c.utf8 && c.sorts && tree.is_hard() { fail Defer {} }
     // The original is much quicker with many. In folders it has only one thread, so there it takes more.
     // Without it we answer all the same.
     let many: u64 = if c.recursive { MANY_IN_FOLDERS } else if tree.all_literal { if g.fold { MANY_FOLDED } else { MANY_TEXTS } } else { MANY_PATTERNS }
