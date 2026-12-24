@@ -8,6 +8,7 @@ Both programs read the command line first. Anything they don't cover, they hand 
 | `find/` | GNU find's read-only expressions, reading folders on several threads |
 | `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns, becoming the original |
 | `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
+| `ask.c` | having the original judge a few lines for grep |
 | `scan.c`, `files.c`, `warm.c` | telling in one pass that a file holds no match, opening files in an open folder, and loading files ahead from a slow disk |
 | `test/` | fuzzers, hard cases and measurements, see [its README](../test/README.md) |
 
@@ -66,7 +67,8 @@ With more than 56 words (40 with `-i`) or 8 other patterns for single files, or 
 
 ## Known differences
 
-- grep, a file whose first NUL byte comes after 96 KiB: which lines are printed before `binary file matches` can differ. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
+- `grep -i` on lines with one of about 60 letters whose other case takes more or fewer bytes, such as `ı`, `ſ` and `ɐ`: with patterns such as `\w` or `[^a]`, and with `-o` or colour, the original judges these lines, which brep asks for them (`grep/asked.blood`). Without an original grep ends with 127 when it meets one. GNU grep itself gives now one answer, now another for a few of them.
+- grep, a file whose first NUL byte or broken text comes after 96 KiB: which lines are printed before `binary file matches` can differ, and with context also which lines around them, and where `--` stands. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
 - `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.

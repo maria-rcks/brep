@@ -86,7 +86,8 @@ priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.S
     } else { st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} } }
     // A plain file opened by its name starts anew each time.
     let onto: Option<i32> = if !input && (std.sys.stat_mode(st).to_u32() & 0xF000u32) == 0x8000u32 { .None } else {
-        if number is .None { fail Defer {} }
+        // A named pipe can be read once. Where no original waits for it, that is us.
+        if number is .None && (std.os.target() is .Linux && textlib.Sys.has_original() != 0) { fail Defer {} }
         number
     }
     let fd: i32 = 0
@@ -368,7 +369,8 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
     // In a locale with a language glibc reads broken text in its own way when it ignores case.
-    if g.fold && c.utf8 && c.sorts && tree.is_hard() { fail Defer {} }
+    let hard: bool = tree.is_hard()
+    if g.fold && c.utf8 && c.sorts && hard { fail Defer {} }
     // The original is much quicker with many. In folders it has only one thread, so there it takes more.
     // Without it we answer all the same.
     let many: u64 = if c.recursive { MANY_IN_FOLDERS } else if tree.all_literal { if g.fold { MANY_FOLDED } else { MANY_TEXTS } } else { MANY_PATTERNS }
@@ -376,6 +378,14 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
     // glibc carries over what it learned from other lines, and then finds other text.
     if (spans || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
+    // What only the original can say about some lines: see asked.blood.
+    // For the place of a match in its line GNU grep asks glibc with every pattern.
+    if g.fold && c.utf8 && (hard || spans) {
+        matching.spans = spans
+        matching.asks.push(match g.syntax ?? .Basic { .Extended => "-E", .Fixed => "-F", .Basic => "-G" })
+        if g.whole_line { matching.asks.push("-x") }
+        for p in g.patterns { matching.asks.push("-e"); matching.asks.push(p.clone()) }
+    }
     g.leave_input()
     Plan { settings: c, matching, rules, files }
 }

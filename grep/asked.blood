@@ -1,0 +1,145 @@
+/// Lines that only the original can judge.
+///
+/// With `-i`, glibc's regex turns a line into capitals first. Where a letter's other case takes more or fewer
+/// bytes, as with `ı` and `ɐ`, it then loses its place, and finds less or more than is there. GNU grep asks it
+/// for patterns such as `\w` and `[^a]`, and with every pattern where in its line a match stands. Nobody can
+/// foresee what comes out, not even GNU grep, which answers some of these lines now so, now so. So the original
+/// gets them, all of a block at once. Such letters are rare, and all other lines stay here.
+namespace gnugrep
+
+/// The lines that were asked about last, and what to print of each.
+pub struct Asked { lines: Vec<std.bytes.Bytes>, spans: Vec<Vec<Hit>>, at: u64 }
+
+pub fn Asked.new() -> Asked { Asked { lines: [], spans: [], at: 0 } }
+
+/// Whether `data` holds something for the original.
+pub fn Matching.is_uneven(m: Matching, data: [u8]) -> bool needs { textlib.Sys } { m.asks.len() > 0 && std.os.target() is .Linux && textlib.Sys.has_uneven(data, data.len) != 0 }
+
+/// What the original prints for `lines` with `options`. Without an original nobody can answer, and all ends.
+priv fn Matching.ask(m: Matching, options: [str], lines: std.bytes.Bytes) -> std.bytes.Bytes needs { textlib.Sys, std.os.Libc } {
+    let fd: i32 = -1
+    provide { std.mem.Arena } {
+        try {
+            let argv: Vec<u64> = []
+            for w in ["grep", "-a", "-i", "--color=never"] { argv.push(std.ffi.CStr.from_bytes(std.bytes.of_str(w))?.as_ptr()) }
+            for w in options { argv.push(std.ffi.CStr.from_bytes(std.bytes.of_str(w))?.as_ptr()) }
+            for w in m.asks { argv.push(std.ffi.CStr.from_bytes(std.bytes.of_str(w))?.as_ptr()) }
+            argv.push(0)
+            fd = textlib.Sys.ask_original(argv, lines, lines.len().to_i64())
+        } catch { std.Malformed { .. } => {} }
+    }
+    if fd < 0 {
+        if fd != -2 {
+            std.os.write_stderr("grep: can't start the original, which has to judge a line\n")
+            textlib.Sys.exit_now(2)
+        }
+        textlib.say_missing("grep")
+        textlib.Sys.exit_now(127)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let got: i64 = 1
+    while got > 0 {
+        let have: u64 = out.len()
+        out.resize(have + 65536, 0)
+        got = read_some(fd, mut out.slice_mut(have, have + 65536))
+        out.truncate(have + (if got > 0 { got.to_u64() } else { 0 }))
+    }
+    std.os.close_quiet(std.os.from_raw(fd))
+    out
+}
+
+/// The number at `at`, which ends behind the colon after it.
+priv fn number_at(d: std.bytes.Bytes, mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < d.len() && d.byte(at) != ':' { n = n * 10 + (d.byte(at) - '0').to_u64(); at += 1 }
+    at += 1
+    n
+}
+
+/// [[Matching.lines_into]] for data that [[Matching.is_uneven]].
+pub fn Matching.ask_lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys, std.os.Libc } {
+    let _ = w.use_exact(m)
+    let batch: std.bytes.Bytes = std.bytes.Bytes.new()
+    let odd: Vec<Hit> = []
+    let at: u64 = 0
+    while at < data.len {
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        if textlib.Sys.has_uneven(data[at..nl], nl - at) != 0 {
+            odd.push(Hit { from: at, to: nl + 1 })
+            batch.push_bytes(data[at..nl])
+            batch.push_byte('\n')
+        }
+        at = nl + 1
+    }
+    let answer: std.bytes.Bytes = m.ask(["-n"], batch)
+    let found: Vec<bool> = []
+    for _i in 0..odd.len() { found.push(false) }
+    let p: u64 = 0
+    while p < answer.len() {
+        let n: u64 = number_at(answer, mut p)
+        if n > 0 && n <= found.len() { found[n - 1] = true }
+        p = std.bytes.find_byte(answer, p, answer.len(), '\n') + 1
+    }
+    if m.spans { m.ask_spans(mut w, data, odd, batch) }
+    let k: u64 = 0
+    at = 0
+    while at < data.len {
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        let hit: bool = false
+        if k < odd.len() && odd[k].from == at { hit = found[k]; k += 1 } else { hit = w.exact[0].matches(m.tree, mut w.exact_work[0], data[at..nl]) }
+        if hit {
+            out.push(Hit { from: at, to: nl + 1 })
+            if most is .Some(x) { if out.len() >= x { break } }
+        }
+        at = nl + 1
+    }
+}
+
+/// Asks for every match in the lines `odd` of `data`, which `batch` holds in a row.
+priv fn Matching.ask_spans(m: Matching, mut w: MatchWork, data: [u8], odd: Vec<Hit>, batch: std.bytes.Bytes) needs { textlib.Sys, std.os.Libc } {
+    let a: Asked = Asked.new()
+    let starts: Vec<u64> = []
+    let total: u64 = 0
+    for h in odd {
+        let line: std.bytes.Bytes = std.bytes.Bytes.new()
+        line.push_bytes(data[h.from..h.to - 1])
+        starts.push(total)
+        total += h.to - h.from
+        a.lines.push(line)
+        a.spans.push([])
+    }
+    let answer: std.bytes.Bytes = m.ask(["-n", "-b", "-o"], batch)
+    let p: u64 = 0
+    while p < answer.len() {
+        let n: u64 = number_at(answer, mut p)
+        let offset: u64 = number_at(answer, mut p)
+        let end: u64 = std.bytes.find_byte(answer, p, answer.len(), '\n')
+        if n > 0 && n <= starts.len() && offset >= starts[n - 1] {
+            let from: u64 = offset - starts[n - 1]
+            a.spans[n - 1].push(Hit { from, to: from + end - p })
+        }
+        p = end + 1
+    }
+    w.asked = a
+}
+
+/// Finds `line` among those asked about, or asks now.
+pub fn Matching.ready_asked(m: Matching, mut w: MatchWork, line: [u8]) needs { textlib.Sys, std.os.Libc } {
+    let n: u64 = w.asked.lines.len()
+    // They come in the order they were asked in.
+    for i in 0..n {
+        let k: u64 = (w.asked.at + i) % n
+        if std.bytes.eq(w.asked.lines[k], line) { w.asked.at = k; return }
+    }
+    let batch: std.bytes.Bytes = std.bytes.Bytes.new()
+    batch.push_bytes(line)
+    batch.push_byte('\n')
+    m.ask_spans(mut w, batch.view_of(), [Hit { from: 0, to: line.len + 1 }], batch)
+}
+
+/// The first match at or after `from` in the line that [[Matching.ready_asked]] found.
+pub fn Asked.find(a: Asked, from: u64) -> Option<Hit> {
+    if a.lines.len() == 0 { return .None }
+    for h in a.spans[a.at] { if h.from >= from { return .Some(h) } }
+    .None
+}

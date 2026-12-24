@@ -204,3 +204,29 @@ int core_nothing_in(const struct plan *p, const uint8_t *d, uint64_t size, uint6
   return pick(p, rest, left, 0, d, (int64_t)body - (start == d ? 0 : (int64_t)(d - start)), (int64_t)size, lines);
 }
 int core_nothing(const struct plan *p, const uint8_t *d, uint64_t n) { return core_nothing_in(p, d, n, 0); }
+
+/* Whether `d` holds a letter whose other case takes more or fewer bytes in UTF-8, as `\304\261` does. glibc's
+   regex loses its place at those when it ignores case. The list is that of glibc 2.41. */
+int core_has_uneven(const uint8_t *d, uint64_t n) {
+  uint64_t at = 0;
+  while (at < n) {
+    if (n - at >= 32) {
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_loadu_si256((const V *)(d + at)));
+      if (!m) { at += 32; continue; }
+      at += (uint64_t)__builtin_ctz(m);
+    }
+    uint8_t b = d[at], x = at + 1 < n ? d[at + 1] : 0, y = at + 2 < n ? d[at + 2] : 0;
+    switch (b) {
+      case 0xC4: if (x == 0xB0 || x == 0xB1) return 1; break;
+      case 0xC5: if (x == 0xBF) return 1; break;
+      case 0xC6: if (x == 0x9B) return 1; break;
+      case 0xC8: if (x == 0xBA || x >= 0xBE) return 1; break;
+      case 0xC9: case 0xCA: if (x >= 0x80) return 1; break;
+      case 0xE1: if ((x == 0xB2 && y >= 0x80 && y <= 0x8F) || (x == 0xBA && y == 0x9E) || (x == 0xBE && y == 0xBE)) return 1; break;
+      case 0xE2: if ((x == 0x84 && (y == 0xA6 || y == 0xAA || y == 0xAB)) || (x == 0xB1 && y >= 0xA0)) return 1; break;
+      case 0xEA: if ((x == 0x9E && y >= 0x80) || (x == 0x9F && y >= 0x80)) return 1; break;
+    }
+    at++;
+  }
+  return 0;
+}

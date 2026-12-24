@@ -82,7 +82,7 @@ pub fn Settings.put_sep(c: Settings, mut to: std.bytes.Bytes, sep: u8) {
 }
 
 /// Prints a line with its matches in colour. `from..to` includes the newline.
-pub fn Search.painted(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64, selected: bool) {
+pub fn Search.painted(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64, selected: bool) needs { std.os.Libc, textlib.Sys } {
     let line: [u8] = if selected != (c.invert && c.paint.swap) { c.paint.selected_line } else { c.paint.context_line }
     let match_: [u8] = if selected { c.paint.selected_match } else { c.paint.context_match }
     let end: u64 = to - 1

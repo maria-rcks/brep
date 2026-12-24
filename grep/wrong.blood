@@ -197,6 +197,8 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         s.given = true
         // What came from a pipe was read already.
         if std.bytes.eq(value, b"-") || std.bytes.starts_with(value, b"/dev/") || std.bytes.starts_with(value, b"/proc/") { s.unsure = true; return .None }
+        // A named pipe was read before, and is empty now.
+        if !is_steady(value) { s.unsure = true; return .None }
         let fd: i32 = textlib.open_path(value, 0x80800) catch { std.os.Errno { code } => return .Some(Fault { text: error_line(value, code) }) }
         let text: std.bytes.Bytes = std.bytes.Bytes.new()
         let got: i64 = 1
@@ -240,7 +242,7 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         for x in ["always", "yes", "force", "never", "no", "none", "auto", "tty", "if-tty"] { known = known || std.bytes.eq(value, std.bytes.of_str(x)) }
         if !known { s.done = true }
     } else if b == '@' {
-        if std.bytes.eq(value, b"-") { s.unsure = true; return .None }
+        if std.bytes.eq(value, b"-") || !is_steady(value) { s.unsure = true; return .None }
         let fd: i32 = textlib.open_path(value, 0x80800) catch { std.os.Errno { code } => return .Some(Fault { text: error_line(value, code) }) }
         let one: [u8; 1] = [0u8]
         let got: i64 = read_some(fd, mut one)
@@ -249,6 +251,13 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         s.unsure = true
     }
     .None
+}
+
+/// Whether reading the file `name` takes nothing away: it is a plain file or a folder, or can't be looked at.
+priv fn is_steady(name: [u8]) -> bool needs { std.os.Libc } {
+    let st: std.sys.CStat = textlib.stat_target(name) catch { std.os.Errno { .. } => return true }
+    let kind: u32 = std.sys.stat_mode(st).to_u32() & 0xF000u32
+    kind == 0x8000u32 || kind == 0x4000u32
 }
 
 /// As `strtol` reads it, but not below 0.

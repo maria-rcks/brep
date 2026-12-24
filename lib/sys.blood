@@ -75,6 +75,15 @@ pub shareable extern service Sys {
     fn close_number(fd: i32) = "core_close";
     @target(os = "linux")
     fn ask(@ptr text: [u8], size: i64) -> i32 = "core_ask";
+    /// From ask.c: what the original prints when `data` is its input, as an open file. -2 when there is no
+    /// original, and -1 when it fails.
+    @target(os = "linux")
+    fn ask_original(@ptr argv: [u64], @ptr data: [u8], size: i64) -> i32 = "core_ask_original";
+    @target(os = "linux")
+    fn has_original() -> i32 = "core_has_original";
+    /// From scan.c: whether there is a letter whose other case has another length.
+    @target(os = "linux")
+    fn has_uneven(@ptr data: [u8], size: u64) -> i32 = "core_has_uneven";
     @target(os = "linux")
     fn can_start() -> i32 = "core_can_start";
     @target(os = "linux")

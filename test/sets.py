@@ -24,7 +24,7 @@ def bracket(r):
 def worker(job):
     real, ours, seed, seconds = job; tool = os.path.basename(real).split('.')[0]; r, end, bad, st = random.Random(seed), time.time() + seconds, [], collections.Counter()
     with tempfile.TemporaryDirectory() as d:
-        os.mkdir(d + '/n'); names = [c.encode() for c in ALONE if c not in '.'] + [b'\xff', b'ab', b'A_', b'a-']
+        os.mkdir(d + '/n'); names = [c.encode() for c in ALONE if c not in '.'] + [b'\xff', b'ab', b'A_', b'a-', b'\xc4\xb1Sa\xc3', b'\xc9\x90b']
         if tool == 'find': [open(os.path.join(d.encode(), b'n', n), 'w').close() for n in names]
         open(d + '/t', 'wb').write(b'\n'.join(names + [b'.', b'/', b' ', b'\t', b'']) + b'\n')
         while time.time() < end and len(bad) < 30:
