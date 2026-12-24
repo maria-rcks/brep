@@ -40,7 +40,7 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` are new here. While they are, an original that is there gets these calls, and brep answers them only where there is none.
 
-They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. `run.c` starts the programs.
+They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. It keeps up to 100 folders open, always with the last two among them. A program that waits for more files has a number of its own for its folder, and before it runs, and before each deletion, find makes sure that the folder is the one it read. `run.c` starts the programs.
 
 When the output can't be written any more, because the reader is gone or the disk is full, find ends before it changes the next file. GNU find goes on to the end on a full disk. brep also writes what it printed before each deletion, so a record is never behind.
 
@@ -52,17 +52,23 @@ A call that brep doesn't cover starts the original, before anything is printed o
 
 - **grep:** `-P`, `-w`, `-b`, `-z`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `GREP_COLOR` with colour, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
 - **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
-- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
+- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also every range, such as `[a-z]` and `[0-9]`, and `[[=a=]]`, because only glibc knows a language's order of characters; `--help`, `--version`, and any error in the command line.
 
 ## Known faults
 
-Found on December 24, 2026, in every version so far. A fix is on its way. Until then use the originals, or set `BLOOD_TOOLS_OFF=1`, where one of these matters.
+Found on December 24, 2026. The fixes are written and being checked by somebody else. Until then use the originals, or set `BLOOD_TOOLS_OFF=1`, where one of these matters.
 
 - **`grep -r` in `/proc` misses lines.** The kernel gives such files out in pieces, and brep takes the first short piece for the whole file. It says nothing about it. `grep -r Rss --include=smaps /proc/self` can print a tenth of the lines. Files named on the command line are read to their end.
 - **`grep -r` and a disk that fails:** a file that can't be read to its end may end without the error message. In a large file, lines from behind the bad place can still be printed.
-- **find calls folders missing that are there.** When the first folder that it looks at in some place was just deleted, it says `No such file or directory` for all others beside it too, and leaves them out. The exit code is 1.
 - **find and `grep -r` can leave their tree.** When somebody puts a link in a folder's place while they run, they may go through it, and print names or lines from where it leads. Don't pass such a list on to something that deletes. brep's own `-delete` and `-exec` don't go by paths and aren't affected.
 - **`grep -r` in a folder that may be read but not entered** leaves out `Permission denied` for links.
+
+Fixed in this version:
+
+- **Ranges of digits in en_US and other languages.** There `[0-9]` also holds characters such as `²` and `１`, and `[!0-9]` leaves them out. brep read them as in C, so `find -name '[!0-9]' -delete` could remove files that GNU find keeps, where no original was there to do it. Such calls now go to the original, and without one brep refuses them.
+- **Trees deeper than 100 folders:** `find -depth` could end early with a wrong `Permission denied`, and `find -execdir ... {} +`, where brep runs that itself, could skip files with `Bad file descriptor`. In about a thousand attempts neither ran a command in a wrong folder. Commands and deletions now also check that they are in the right one.
+- **find called folders missing that were there,** when the first one it looked at beside them was just deleted.
+- `[?-`, a set that breaks off within a range, matched some names in find. `--include` and `--exclude` took characters for bytes in the C locale.
 
 ## Known differences
 
