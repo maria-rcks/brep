@@ -171,8 +171,11 @@ pub fn blocks_read() -> i64 needs { Sys } { if std.os.target() is .Linux { Sys.b
 pub const FIRST_HELPERS: u64 = 3
 
 /// A thread has at most this many files open at a time besides [[folders_to_hold]]: the starting folder,
-/// the one at hand, and one to read or to go into.
-priv const FILES_EACH: u64 = 3
+/// the one at hand, one to read or to go into, and one on a long way there.
+priv const FILES_EACH: u64 = 4
+
+/// The three standard ones, and what a new thread's table may have from the thread that started it.
+priv const FILES_BEFORE: u64 = 6
 
 /// How many folders a thread keeps open, to reach what is in them without going through their whole path.
 /// 0 where few files may be open: then it is only the one at hand.
@@ -182,13 +185,13 @@ pub fn folders_to_hold() -> u64 needs { Sys } {
     if Sys.getrlimit(7, mut l) == 0 && l.now >= 1024 { 8 } else { 0 }
 }
 
-/// How many helpers `ulimit -n` leaves files for, after the three standard ones. Where [[own_files]]
+/// How many helpers `ulimit -n` leaves files for, after [[FILES_BEFORE]]. Where [[own_files]]
 /// is forbidden, as in many containers, all threads share them.
 priv fn helpers_by_files() -> u64 needs { Sys } {
     if !(std.os.target() is .Linux) { return MANY }
     let l: Limit = Limit { now: 0, most: 0 }
     if Sys.getrlimit(7, mut l) != 0 || l.now > MANY { return MANY }
-    let threads: u64 = if l.now > 3 { (l.now - 3) / (FILES_EACH + folders_to_hold()) } else { 0 }
+    let threads: u64 = if l.now > FILES_BEFORE { (l.now - FILES_BEFORE) / (FILES_EACH + folders_to_hold()) } else { 0 }
     if threads > 1 { threads - 1 } else { 0 }
 }
 
