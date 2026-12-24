@@ -4,7 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clang lld gcc make python3 musl-dev debootstrap strace xz-utils
-command -v blood || [ -x ~/.blood/bin/blood ] || { curl -fsSL https://github.com/anomalyco/blood/raw/v0.0.20/tools/install/install.sh -o /tmp/blood.sh && sh /tmp/blood.sh; }
+command -v blood || [ -x ~/.blood/bin/blood ] || { curl -fsSL https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh -o /tmp/blood.sh && sh /tmp/blood.sh; }
 [ -d /srv/deb/usr ] || sudo debootstrap --variant=minbase --include=gcc,make,libc6-dev,python3,perl,file,gperf,texinfo,dejagnu,zsh,locales trixie /srv/deb http://deb.debian.org/debian
 sudo chroot /srv/deb localedef -i en_US -f UTF-8 en_US.UTF-8
 for m in proc dev dev/pts home dev/shm; do mountpoint -q "/srv/deb/$m" || sudo mount --bind "/$m" "/srv/deb/$m"; done
