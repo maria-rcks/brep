@@ -58,7 +58,7 @@ A call that brep doesn't cover starts the original, before anything is printed o
 
 - **grep:** `-P`, `-w`, `-b`, `-z`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `GREP_COLOR` with colour, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
 - **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
-- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also ranges other than of digits, such as `[a-z]`, and `[[=a=]]`, because only glibc knows a language's order of letters; `--help`, `--version`, and any error in the command line.
+- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also every range, such as `[a-z]` and `[0-9]`, and `[[=a=]]`, because only glibc knows a language's order of characters, and `-i` with classes; `--help`, `--version`, and any error in the command line.
 
 ## Many patterns
 

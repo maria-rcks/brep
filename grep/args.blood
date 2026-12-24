@@ -65,7 +65,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
             if !plain { fail Defer {} }
         }
     }
-    settle(move g, move c, move rules, args)?
+    settle(move g, move c, move rules, args, locale.sorts)?
 }
 
 priv fn number(v: [u8]) -> u64 fails { Defer } {
@@ -308,7 +308,7 @@ priv const MANY_PATTERNS: u64 = 8
 priv const MANY_IN_FOLDERS: u64 = 64
 
 /// How the options act on each other, as in GNU grep's `main`.
-priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>, sorts: bool) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let from: u64 = 0
     if !g.have_pattern {
         if g.operands.len() == 0 { fail Defer {} }
@@ -360,17 +360,27 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
     if spans && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
     // Then nothing can be selected, and the original doesn't even open the files.
     let all: bool = !(c.listing is .Others) && (if g.patterns.len() == 0 { !c.invert } else { c.invert && !g.whole_line })
-    for p in g.patterns { all = all && p.len() == 0 }
+    // Several empty lines are one empty pattern.
+    for p in g.patterns { for b in std.bytes.of_str(p) { all = all && b == '\n' } }
     if all { textlib.Sys.exit_now(1) }
     let lines: u64 = 0
     for p in g.patterns { lines += std.bytes.count_byte(std.bytes.of_str(p), '\n') + 1 }
-    if lines == 0 || (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
+    if lines == 0 {
+        // Without any pattern the original turns `-v` round and lets every line match, one by one.
+        c.invert = !c.invert
+        g.whole_line = false
+        g.syntax = .Some(.Fixed)
+        g.patterns.push("")
+    }
+    if (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
         for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
         let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
         g.leave_input()
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, g.fold)?
+    // In a locale with a language glibc reads broken text in its own way when it ignores case.
+    if g.fold && c.utf8 && sorts && tree.is_hard() { fail Defer {} }
     // The original is much quicker with many. In folders it has only one thread, so there it takes more.
     // Without it we answer all the same.
     let many: u64 = if c.recursive { MANY_IN_FOLDERS } else if tree.all_literal { if g.fold { MANY_FOLDED } else { MANY_TEXTS } } else { MANY_PATTERNS }

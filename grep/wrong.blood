@@ -264,6 +264,14 @@ priv fn is_number(all: [u8]) -> bool {
     true
 }
 
+/// Whether the inside of a set looks like a class that lacks its outer brackets, as `:space:`. With a range
+/// or a class in it the original takes it for what it is.
+priv fn is_swapped(d: [u8]) -> bool {
+    if d.len < 3 || d[0] != ':' || d[d.len - 1] != ':' { return false }
+    for i in 0..d.len { if d[i] == '-' || (d[i] == '[' && (d[i + 1] == ':' || d[i + 1] == '.' || d[i + 1] == '=')) { return false } }
+    true
+}
+
 priv enum Verdict { Fine, Unsure, Wrong(str), Swapped }
 
 priv const OPEN_SET: str = "Unmatched [, [^, [:, [., or [="
@@ -296,7 +304,7 @@ priv fn pattern_fault(p: [u8], extended: bool, sorts: bool, fold: bool) -> Verdi
         if c == '[' && !escaped {
             match set_fault(p, at, sorts, fold) {
                 .Ok(next, sure) => {
-                    swapped = swapped || (p[at] == ':' && next > at + 3 && p[next - 2] == ':')
+                    swapped = swapped || is_swapped(p[(if p[at] == '^' { at + 1 } else { at })..next - 1])
                     at = next
                     unsure = unsure || !sure
                 }

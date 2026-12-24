@@ -57,10 +57,11 @@ Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 - level with bfd: find by name on one core in both sets, and by name and all files on 4 cores. On one core nine tenths of the time are the kernel's, and both programs make nearly the same calls.
 - level with bgrep: a rare name on one core with 16 cores around, and header files on 4 cores. Here too the kernel takes most of the time, for opening and reading.
 
-Five traps:
+Six traps:
 
 - Both hand calls to the original when `LANGUAGE` is set. A profile then shows GNU's program. Run with `env -i LC_ALL=C.UTF-8`.
 - A scan that starts over with each block takes forever on one long line: 100 MB took 475 ms instead of 70.
 - What the kernel says about one file says nothing about the next. find took a folder that had just been deleted for a sign that all others beside it were gone.
 - Walks by whole paths can leave the tree when somebody puts a link in a folder's place. Tests on trees that stand still never show that, nor the fault before.
+- A fuzzer finds only what its alphabet holds. `[0-9]` in en_US also takes `²` and `１`, and no test had such a character.
 - Fuzzing small trees never found a mistake that showed in 1 of 5 runs on deep ones. Where threads share work, test large, deep and lopsided trees too.

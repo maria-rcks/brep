@@ -123,18 +123,33 @@ static int fast_enough(void) {
   return (b & 0x128u) == 0x128u;
 }
 
-/* sp: argc, argv..., 0, envp..., 0, auxv... */
-__attribute__((used)) void core_gate(ul *sp) {
+/* The top of a stack of our own where the caller allows next to none, as with `ulimit -s 64`, or 0. The limit
+   itself stays, for whoever is started from here. */
+static char *own_stack(void) {
+  enum { ROOM = 8 << 20 };
+  ul limit[2] = {0, 0};
+  if (call3(97, (void *)3, limit, 0) || limit[0] >= (512 << 10)) return 0;
+  register long flags __asm__("r10") = 0x4022, fd __asm__("r8") = -1, from __asm__("r9") = 0; /* private, anonymous, no reserve */
+  long r;
+  __asm__ volatile("syscall" : "=a"(r) : "a"(9L), "D"(0L), "S"((long)ROOM), "d"(3L), "r"(flags), "r"(fd), "r"(from) : "rcx", "r11", "memory");
+  return r < 0 && r > -4096 ? 0 : (char *)r + ROOM;
+}
+
+/* sp: argc, argv..., 0, envp..., 0, auxv... Returns the stack to go on with, or 0 for this one. */
+__attribute__((used)) char *core_gate(ul *sp) {
   char **envp = (char **)(sp + 1) + sp[0] + 1;
   ul *aux = (ul *)envp;
   while (*aux) aux++;
   for (aux++; aux[0]; aux += 2) if (aux[0] == 31) started_as = (const char *)aux[1];
-  if (fast_enough()) return;
+  if (fast_enough()) return own_stack();
   hand_over((char **)(sp + 1), envp);
   static const char no[] = TOOL ": this processor lacks AVX2, and there is no original to run instead\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
   call3(231, (void *)127, 0, 0);
+  return 0;
 }
 
 __asm__(".globl core_start\ncore_start:\n xor %ebp, %ebp\n mov %rsp, %rdi\n mov %rsp, %rbx\n mov %rdx, %r12\n and $-16, %rsp\n"
-        " call core_gate\n mov %rbx, %rsp\n mov %r12, %rdx\n jmp _start\n");
+        " call core_gate\n test %rax, %rax\n jnz 1f\n mov %rbx, %rsp\n mov %r12, %rdx\n jmp _start\n"
+        /* What _start does, with the arguments where they are. */
+        "1: mov %rax, %rsp\n mov %rbx, %rdi\n xor %esi, %esi\n call _start_c\n hlt\n");

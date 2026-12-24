@@ -4,7 +4,7 @@ grep with -i, -o, -v, -x and repeats, for find as -name, -iname and -path. The n
 that ours refuses has to be refused by the original too, or be one that ours says it can't answer."""
 import collections, multiprocessing, os, random, subprocess, sys, tempfile, time
 
-ALONE = [chr(c) for c in range(33, 127) if chr(c) != '/'] + ['é', 'É', 'ß', 'ı', 'İ', 'ſ', 'K', 'ü']
+ALONE = [chr(c) for c in range(33, 127) if chr(c) != '/'] + ['é', 'É', 'ß', 'ı', 'İ', 'ſ', 'K', 'ü', '１', '²', '½', '٣']
 CLASSES = ['alpha', 'digit', 'alnum', 'upper', 'lower', 'space', 'blank', 'punct', 'print', 'graph', 'xdigit', 'cntrl', 'nope', 'ALPHA']
 
 
