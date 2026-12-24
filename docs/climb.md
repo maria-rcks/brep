@@ -37,6 +37,7 @@ Then a hunt for faults, which cost some of that again:
 |---|---|---|---|
 | 20 | grep reads each file until the kernel says it is over, one more call for each | `grep -r` in trees 5 to 8% slower | kept: before, files in `/proc` were cut off without a word |
 | 21 | an empty pattern takes every line without a matcher | `grep -C 2 ''` on 2 million lines 153 to 54, GNU 59 | kept |
+| 22 | no more threads when all that is left is known and takes less than 4 ms | 40 files on 4 cores 1.64 to 0.89, 400 files 4.5 to 2.4, find two levels 3.5 to 2.4 | kept |
 
 Without gain, and undone:
 
@@ -54,7 +55,7 @@ Without gain, and undone:
 
 Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 
-- on a slow or busy machine threads start for searches too small for them: 40 files, and find two levels deep.
+- behind GNU in 40 files on 4 cores and in find two levels deep: threads started for searches too small for them. Row 22 is for that, and came after these numbers.
 - behind bfd in finding by name on one core in the second set, and level in the first. Nine tenths of the time are the kernel's, and both programs make nearly the same calls.
 - behind fd in finding by name from a cold disk in the second set, and ahead of it in the first.
 - behind bgrep in words with an umlaut on 4 cores, and level in six other rows, four of them on 4 cores and two on one. The kernel takes most of the time there, for opening and reading.

@@ -35,6 +35,8 @@ pub struct Manner {
     folder: u64
     /// The files worth listing.
     keep: Keep = Keep {}
+    /// Folders this deep are not entered.
+    deepest: u64 = END
 }
 
 /// The program to run instead when something `odd` turns up before anything is written: the one with
@@ -148,6 +150,9 @@ pub struct Walker {
     /// What [[blocks_read]] was when last asked, and how many folders were entered.
     blocks: i64
     entered: u64
+    /// When the walk began, and how many folders it listed.
+    since: u64
+    listed: u64
     /// The files come from the disk, so that it pays to have them loaded ahead.
     cold: bool
 }
@@ -157,7 +162,7 @@ pub fn Walker.new(m: Manner, move out: Out) -> Walker needs { Sys } {
     Walker {
         manner: m, levels: [], used: 0, trail: [], path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
         trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0, file: .None,
-        root: GONE, below: 0, own_root: false, holding: 0, most_held: if most > 0 { most } else { 1 }, ahead: GONE, near: false, spare_lists: [], blocks: blocks_read(), entered: 0, cold: false,
+        root: GONE, below: 0, own_root: false, holding: 0, most_held: if most > 0 { most } else { 1 }, ahead: GONE, near: false, spare_lists: [], blocks: blocks_read(), entered: 0, since: std.perf.now_ns(), listed: 0, cold: false,
     }
 }
 
@@ -309,6 +314,7 @@ pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool, known: Option<Folde
     // One that came with a piece has room for its names only.
     if w.levels[i].list.names.len() < RECORDS && w.spare_lists.len() > 0 { w.levels[i].list = w.spare_lists.pop() ?? Listing.new() }
     w.levels[i].list.fill(dir, w.manner.keep)
+    w.listed += 1
     if depth > 1 {
         w.make_room()
         w.holding += 1
@@ -372,9 +378,33 @@ pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.L
     w.out.keep_up()
     let now: u64 = std.perf.now_ns()
     if now - began < w.manner.alone_ns { return false }
-    // Too busy now? Look again after as long.
+    // Too busy now, or not worth it? Look again after as long.
     began = now
-    helpers(1, w.manner.only_folders) > 0
+    !w.is_nearly_done(now) && helpers(1, w.manner.only_folders) > 0
+}
+
+/// What is left has to take about this long for others to be worth waking.
+priv const WORTH_NS: u64 = 4000000
+
+/// Whether everything that is left is known, and one thread will soon be through with it, going by how long the
+/// files and folders before took.
+priv fn Walker.is_nearly_done(w: Walker, now: u64) -> bool {
+    if w.file is .Some(_) { return false }
+    let enough: u64 = WORTH_NS * (w.steps + w.listed * w.manner.folder) / (now - w.since + 1)
+    let work: u64 = 0
+    for i in 0..w.used {
+        let l: Level = w.levels[i]
+        for k in l.next..l.list.entries.len() {
+            let kind: u8 = l.list.entries[k].kind
+            if (kind == DT_DIR || kind == DT_UNKNOWN) && l.depth < w.manner.deepest {
+                // Nobody knows how much is below it.
+                if l.depth + 1 < w.manner.deepest { return false }
+                work += w.manner.folder
+            } else { work += 1 }
+            if work >= enough { return false }
+        }
+    }
+    true
 }
 
 /// What the threads share.

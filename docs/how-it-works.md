@@ -27,7 +27,7 @@ Both programs read the command line first. Anything they don't cover, they hand 
 
 Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `lib/out.blood`).
 
-- One thread begins alone. Soon three more join, and then the rest: for grep after 0.8 and 2 milliseconds, on all idle cores, and for find after a tenth of one, on half of them, because more only wait for the kernel. With `-maxdepth` up to 3, find waits a full one.
+- One thread begins alone. Soon three more join, and then the rest: for grep after 0.8 and 2 milliseconds, on all idle cores, and for find after a tenth of one, on half of them, because more only wait for the kernel. With `-maxdepth` up to 3, find waits a full one. Once it is known what is left, because no folder there leads further down, the one thread goes by how long the files before took. If the rest takes less than 4 milliseconds, it goes on alone.
 - What nobody has begun lies in one place. Each thread takes the next piece from its front, a few folders or part of a file, and when nothing is left there, a thread puts down what it has beyond its next files. So all threads work close behind the printing.
 - The pieces form a chain in the order of their output. Whoever has the first unfinished one writes directly. The others hold their output, together up to 128 MB, which only a slow reader or very many matches reach.
 - Each thread has its own table of open files, because the kernel locks a shared one for every open and close.
@@ -71,7 +71,6 @@ With more than 56 words (40 with `-i`) or 8 other patterns for single files, or 
 - `grep -i` on lines with one of about 60 letters whose other case takes more or fewer bytes, such as `ı`, `ſ` and `ɐ`: with patterns such as `\w` or `[^a]`, and with `-o` or colour, the original judges these lines, which brep asks for them (`grep/asked.blood`). Without an original grep ends with 127 when it meets one. GNU grep itself gives now one answer, now another for a few of them.
 - grep, a file whose first NUL byte or broken text comes after 96 KiB: which lines are printed before `binary file matches` can differ, and with context also which lines around them, and where `--` stands. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
-- With exactly 9 open files allowed (`ulimit -n 9`) and several starting points, brep now and then skips folders and says `Too many open files`. In trees a few folders deep GNU's programs run out there too.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
 - `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.
 - find, when `-exec` or `-execdir` locks the folder that find began in, as `chmod 0 {}` does: GNU find gives up at varying points, with messages about its working directory.

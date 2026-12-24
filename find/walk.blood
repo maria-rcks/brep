@@ -139,6 +139,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         manner.alone_ns = 1000000
         manner.few_ns = 2000000
     }
+    manner.deepest = e.max_depth
     e.narrow(e.root, mut manner.keep)
     let r: Run = Run { expression: e, utf8, root_len: root.len, opens, manner, most_open: most_open() }
     let v: Visit = Visit.new(root.len)
