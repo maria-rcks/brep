@@ -8,6 +8,14 @@ Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five se
 
 [All tests](numbers.md)
 
+## Known faults
+
+They are fixed in the next version.
+
+- With standard input closed, `--include`, `--exclude` and `--exclude-dir` don't count for files named on the command line.
+- With `-f -` or `-f <(...)`, `/dev/stdin` as a file to search shows the patterns, and a folder as standard input gives no error.
+- `-f -` on a non-blocking pipe that is still open can take the patterns that have arrived for all of them.
+
 ## Build
 
 You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
