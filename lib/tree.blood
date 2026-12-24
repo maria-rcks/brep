@@ -124,7 +124,7 @@ pub struct Walker {
     near: bool
     /// Memory of listings that are done.
     spare_lists: Vec<Listing>
-    /// What [[blocks_read]] was at the start, and how many folders were entered since.
+    /// What [[blocks_read]] was when last asked, and how many folders were entered.
     blocks: i64
     entered: u64
     /// The files come from the disk, so that it pays to have them loaded ahead.
@@ -228,11 +228,15 @@ priv fn Walker.leave(mut w: Walker) needs { Sys } {
     w.levels[w.used].folder = BY_PATH
 }
 
-/// Whether the files in the folder just entered should be loaded ahead. Where little may be opened or
-/// mapped, never.
+/// Whether the files in the folder just entered should be loaded ahead: as long as this process keeps
+/// reading from the disk. Where little may be opened or mapped, never.
 pub fn Walker.is_cold(mut w: Walker) -> bool needs { Sys } {
     w.entered += 1
-    if !w.cold && (w.entered <= 2 || w.entered % 8 == 0) && w.most_held > 0 && reads_disk(w.blocks) { w.cold = !is_cramped() }
+    if (w.entered <= 2 || w.entered % 8 == 0) && w.most_held > 0 {
+        let now: i64 = blocks_read()
+        w.cold = now > w.blocks && !is_cramped()
+        w.blocks = now
+    }
     w.cold && w.trouble == 0 && w.used > 0
 }
 

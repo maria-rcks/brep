@@ -69,9 +69,6 @@ pub shareable extern service Sys {
     fn warm_add(@ptr path: [u8], size: u64, folder: i32) = "core_warm_add";
     @target(os = "linux")
     fn warm_go() = "core_warm_go";
-    /// Whether some thread has begun with that.
-    @target(os = "linux")
-    fn warm_begun() -> i32 = "core_warm_begun";
     @target(os = "linux")
     fn close_number(fd: i32) = "core_close";
     @target(os = "linux")
@@ -154,9 +151,7 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
     } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
 }
 
-/// Whether this process read something from the disk since [[blocks_read]] was `before`.
-pub fn reads_disk(before: i64) -> bool needs { Sys } { std.os.target() is .Linux && (Sys.warm_begun() != 0 || Sys.blocks_read() > before) }
-
+/// How much this process has read from the disk itself, and not from memory.
 pub fn blocks_read() -> i64 needs { Sys } { if std.os.target() is .Linux { Sys.blocks_read() } else { 0 } }
 
 /// Starting a thread and giving it memory costs as much as reading a few files.

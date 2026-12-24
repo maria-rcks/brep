@@ -19,6 +19,28 @@ pub fn Tree.needles(t: Tree, fold: bool) -> Vec<Needle> {
     out
 }
 
+/// Another text that every match holds, besides the lone one in `needles`. Empty when there is none.
+pub fn Tree.second(t: Tree, needles: [Needle], fold: bool) -> Vec<u8> {
+    if fold || needles.len != 1 { return [] }
+    let run: Vec<u8> = []
+    let work: Vec<u32> = [t.root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        if n.kind is .Cat {
+            work.push(n.b)
+            work.push(n.a)
+            continue
+        }
+        if n.kind is .Edge | .WordStart | .WordEnd | .Empty { continue }
+        if n.kind is .Char && n.a < 128u32 { run.push(n.a.to_u8()); continue }
+        if run.len() > 1 && run != needles[0].text { return run }
+        run.clear()
+    }
+    if run.len() > 1 && run != needles[0].text { run } else { [] }
+}
+
 priv fn Tree.wanted(t: Tree, root: u32, fold: bool) -> Vec<Vec<u8>> {
     let best: Vec<u8> = []
     let run: Vec<u8> = []

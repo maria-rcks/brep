@@ -15,6 +15,8 @@ pub struct Matching {
     text: Option<Vec<u8>>
     /// Every match holds one of these, unless there are none.
     needles: Vec<Needle>
+    /// Every match holds this too, unless it is empty.
+    second: Vec<u8>
     /// Tells quickly that a block holds no match, for scan.c. Empty when the pattern is no help.
     plan: std.bytes.Bytes
     /// Whole lines to look up instead of all that.
@@ -78,8 +80,9 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
         .Some(std.bytes.of_str(tree.literals[0]))
     } else { .None }
     let needles: Vec<Needle> = tree.needles(fold)
+    let second: Vec<u8> = tree.second(needles, fold)
     let plan: std.bytes.Bytes = tree.plan(fold)
-    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles, plan, lines: .None }
+    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles, second, plan, lines: .None }
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
@@ -243,7 +246,8 @@ pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Opti
                 if at == data.len { break }
             }
             let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
-            if w.exact[0].matches(m.tree, mut w.exact_work[0], data[at..nl]) {
+            let may: bool = m.second.len() == 0 || std.bytes.find(data, at, nl, m.second) < nl
+            if may && w.exact[0].matches(m.tree, mut w.exact_work[0], data[at..nl]) {
                 out.push(Hit { from: at, to: nl + 1 })
                 if most is .Some(k) { if out.len() >= k { break } }
             }

@@ -65,8 +65,6 @@ void core_warm_add(const char *path, unsigned long size, int folder) {
   unlock();
 }
 
-int core_warm_begun(void) { return __atomic_load_n(&begun, __ATOMIC_RELAXED); }
-
 void core_warm_go(void) {
   if (!__atomic_exchange_n(&begun, 1, __ATOMIC_ACQ_REL)) {
     pthread_attr_t how;
