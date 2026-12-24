@@ -385,12 +385,6 @@ priv fn digits(p: [u8], mut i: u64) -> (u64, u64) {
     (n, k)
 }
 
-/// Two small letters, two capitals or two digits, whose order is the same everywhere.
-priv fn is_alike(a: u32, b: u32) -> bool {
-    for (from, to) in [(97u32, 122u32), (65u32, 90u32), (48u32, 57u32)] { if a >= from && a <= to && b >= from && b <= to { return true } }
-    false
-}
-
 priv enum Set { Ok(u64, bool), Bad(str), Unknown }
 
 /// The set that begins before `from`: where it ends, or what is wrong with it.
@@ -438,7 +432,7 @@ priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool) -> Set {
             let .Some(high) = here else { sure = false; continue }
             // With `-i` both count as capitals.
             let (a, b) = if fold { (capital(low), capital(high)) } else { (low, high) }
-            if a > 127u32 || b > 127u32 || (sorts && !is_alike(a, b)) { return .Unknown }
+            if sorts || a > 127u32 || b > 127u32 { return .Unknown }
             if a > b || (i < p.len && p[i] == '-' && (i + 1 == p.len || p[i + 1] != ']')) { return .Bad("Invalid range end") }
             continue
         }
