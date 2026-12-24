@@ -27,8 +27,26 @@ priv const SIZE_AT: u64 = 16
 priv const TYPE_AT: u64 = 18
 priv const NAME_AT: u64 = 19
 
+/// What a program can't do anything with is left out of a [[Listing]]: files of another kind than `kind`,
+/// unless that is `DT_UNKNOWN`, and those whose names don't end in the bytes of `tail` under `mask`.
+/// Folders stay, and what the kernel doesn't tell the kind of. Some that are no use may stay too.
+@derive(Copy)
+pub struct Keep { kind: u8 = 0u8, tail: u64 = 0, mask: u64 = 0 }
+
+/// Keeps names that end in `text`.
+pub fn Keep.ending(mut k: Keep, text: [u8]) {
+    let n: u64 = if text.len < 8 { text.len } else { 8 }
+    for i in 0..n {
+        k.tail = (k.tail >> 8) | (text[text.len - n + i].to_u64() << 56)
+        k.mask = (k.mask >> 8) | (255u64 << 56)
+    }
+}
+
 /// Lists an open folder in place of what `l` held, keeping its memory.
-pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd) needs { std.os.Libc } {
+pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd, keep: Keep) needs { std.os.Libc } {
+    // How many the folder holds, counting those left out, since the order depends on it.
+    let all: u64 = 0
+    let sorted: u64 = 0
     l.entries.clear()
     l.have = 0
     l.error = 0
@@ -42,30 +60,49 @@ pub fn Listing.fill(mut l: Listing, dir: std.os.DirFd) needs { std.os.Libc } {
             }
         }
         if got <= 0 { break }
-        l.read(got.to_u64())
-        while l.entries.len() - from >= LISTED_AT_ONCE {
-            l.sort_by_inode(from, from + LISTED_AT_ONCE, dir)
-            from += LISTED_AT_ONCE
+        // Where the next lot begins that is put in order by itself.
+        let cut: u64 = l.read(got.to_u64(), keep, mut all, sorted + LISTED_AT_ONCE)
+        if all - sorted >= LISTED_AT_ONCE {
+            l.sort_by_inode(from, cut, LISTED_AT_ONCE, dir)
+            from = cut
+            sorted += LISTED_AT_ONCE
         }
     }
-    l.sort_by_inode(from, l.entries.len(), dir)
+    l.sort_by_inode(from, l.entries.len(), all - sorted, dir)
 }
 
-/// Finds the names in the next `size` bytes of records.
-priv fn Listing.read(mut l: Listing, size: u64) {
+/// Whether some byte of `v` is zero, as the high bit of the first such byte, and maybe of later ones.
+@inline
+@overflow(wrap)
+priv fn zeros(v: u64) -> u64 { (v - 0x0101010101010101u64) & ~v & 0x8080808080808080u64 }
+
+/// Finds the names in the next `size` bytes of records, and adds their number to `all`. Returns how many
+/// entries there were when that came to `mark`.
+priv fn Listing.read(mut l: Listing, size: u64, keep: Keep, mut all: u64, mark: u64) -> u64 {
+    let cut: u64 = 0
     let at: u64 = l.have
     let end: u64 = at + size
     l.have = end
     while at + NAME_AT < end {
         let step: u64 = std.bytes.load_u16_le(l.names, at + SIZE_AT).to_u64()
-        if step <= NAME_AT || at + step > end { return }
+        if step < 24 || at + step > end { return cut }
         let from: u64 = at + NAME_AT
-        // The zero is among the last eight bytes, which fill up the record.
-        let to: u64 = std.bytes.find_byte(l.names, if step > 32 { at + step - 8 } else { from }, at + step, 0)
+        // The zero is among the last eight bytes, which fill up the record. In the shortest ones three of
+        // those come before the name.
+        let last: u64 = std.bytes.load_u64_le(l.names, at + step - 8) | (if step == 24 { 0xFFFFFFu64 } else { 0 })
+        let zero: u64 = zeros(last)
+        let to: u64 = at + step - 8 + (if zero == 0 { 8 } else { zero.trailing_zeros() / 8 })
         let dot: bool = l.names.byte(from) == '.' && (to == from + 1 || (to == from + 2 && l.names.byte(from + 1) == '.'))
-        if !dot { l.entries.push(Entry { from: from.to_u32(), to: to.to_u32(), kind: l.names.byte(at + TYPE_AT) }) }
+        if !dot {
+            let kind: u8 = l.names.byte(at + TYPE_AT)
+            let fits: bool = (keep.kind == DT_UNKNOWN || kind == keep.kind) && ((std.bytes.load_u64_le(l.names, to - 8) ^ keep.tail) & keep.mask) == 0
+            if fits || kind == DT_DIR || kind == DT_UNKNOWN { l.entries.push(Entry { from: from.to_u32(), to: to.to_u32(), kind }) }
+            all += 1
+            if all == mark { cut = l.entries.len() }
+        }
         at += step
     }
+    cut
 }
 
 @inline
@@ -98,9 +135,10 @@ pub fn Listing.copy_front(l: Listing, from: u64, n: u64, mut to: Listing) {
     }
 }
 
-/// fts reads large directories in inode order, except where that can't help.
-priv fn Listing.sort_by_inode(mut l: Listing, from: u64, to: u64, dir: std.os.DirFd) needs { std.os.Libc } {
-    if to - from <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
+/// fts reads large directories in inode order, except where that can't help. `all` counts the files that
+/// `from..to` is left of.
+priv fn Listing.sort_by_inode(mut l: Listing, from: u64, to: u64, all: u64, dir: std.os.DirFd) needs { std.os.Libc } {
+    if all <= LARGE_DIRECTORY || !(std.os.target() is .Linux) { return }
     let magic: u64 = dir.linux_fs_magic() catch { std.os.Errno { .. } => return }
     // NFS and tmpfs.
     if magic == 0x6969 || magic == 0x01021994 { return }

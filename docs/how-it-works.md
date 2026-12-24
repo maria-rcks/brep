@@ -8,12 +8,14 @@ Both programs read the command line first. Anything they don't cover, they hand 
 | `find/` | GNU find's read-only expressions, reading folders on several threads |
 | `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns, becoming the original |
 | `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
+| `scan.c`, `files.c`, `warm.c` | telling in one pass that a file holds no match, opening files in an open folder, and loading files ahead from a slow disk |
 | `test/` | fuzzers, hard cases and measurements, see [its README](../test/README.md) |
 
 ## grep
 
 1. `args.blood` reads the command line, `pattern.blood` the pattern, into a tree, by GNU's rules.
 2. `needles.blood` finds text that every match must hold, one for each alternative. Lines without any are skipped at the speed of a plain search.
+   They also give the shapes for `scan.c`: neighbouring places with the bytes that may stand there, such as five capitals and four digits. In one pass it looks for them and for zero bytes, and most files are done with that.
 3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` follows glibc to the letter where the others would differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
    `lines.blood` looks whole lines up in a table, for `-F -x` with eight patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
@@ -23,10 +25,13 @@ Both programs read the command line first. Anything they don't cover, they hand 
 
 Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `lib/out.blood`).
 
-- One thread begins alone. After about a millisecond three more join, and two milliseconds later the rest: for grep all idle cores, for find half of them, because more only wait for the kernel.
+- One thread begins alone. Soon three more join, and then the rest: for grep after 0.8 and 2 milliseconds, on all idle cores, and for find after a tenth of one, on half of them, because more only wait for the kernel. With `-maxdepth` up to 3, find waits a full one.
 - What nobody has begun lies in one place. Each thread takes the next piece from its front, a few folders or part of a file, and when nothing is left there, a thread puts down what it has beyond its next files. So all threads work close behind the printing.
 - The pieces form a chain in the order of their output. Whoever has the first unfinished one writes directly. The others hold their output, together up to 128 MB, which only a slow reader or very many matches reach.
 - Each thread has its own table of open files, because the kernel locks a shared one for every open and close.
+- A thread keeps up to eight folders open and opens what is in them by its name, so the kernel doesn't go through the whole path again.
+- A folder can only lie below itself where something is mounted. So brep has the kernel open folders without crossing a mount, and compares them with those on their way only where that fails.
+- When grep has to wait for the disk, 24 more threads ask for the files of each folder ahead (`warm.c`). They only open and close, so no answer depends on them.
 - With less than 2 GB of address space (`ulimit -v`) one thread does it all.
 
 `heap.c` replaces musl's `malloc`, which has one lock for all threads.

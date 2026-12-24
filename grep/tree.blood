@@ -3,8 +3,8 @@
 namespace gnugrep
 
 /// Waking threads takes about a tenth of this.
-priv const ALONE_NS: u64 = 800000
-priv const FEW_NS: u64 = 2000000
+priv const ALONE_NS: u64 = 200000
+priv const FEW_NS: u64 = 500000
 
 priv const MANNER: textlib.Manner = textlib.Manner { reports_first: true, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: false, least: 16, folder: 8 }
 
@@ -19,11 +19,14 @@ priv struct Hunt { c: view Settings, m: view Matching, rules: view Rules, hide: 
 pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, rules: Rules, root: [u8], hide_dot: bool, last: bool)
     needs { std.os.Libc, textlib.Sys, std.tasks.Tasks }
 {
-    let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
+    let manner: textlib.Manner = MANNER
+    manner.keep = rules.files.keep()
+    let w: textlib.Walker = textlib.Walker.new(manner, std.mem.replace(mut o, textlib.Out.empty()))
     let end: u64 = root.len
     while end > 2 && root[end - 1] == '/' && root[end - 2] == '/' { end -= 1 }
     w.path.push_bytes(root[..end])
     w.enter(1, true, .None)
+    if w.is_cold() { warm(rules, w) }
     hunt(c, mut m, mut s, mut o, rules, move w, if hide_dot { 2 } else { 0 }, c.with_name ?? true, false, last)
 }
 
@@ -63,7 +66,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
     m.build()
     let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
-    let crew: textlib.Crew = textlib.Crew.new(MANNER, threads, c.group, .None)
+    let crew: textlib.Crew = textlib.Crew.new(w.manner, threads, c.group, .None)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)
@@ -74,7 +77,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
 priv fn Hunt.work(h: Hunt, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let first: Option<textlib.Walker> = if i == 0 { mine.with { mut m => std.mem.replace(mut m, .None) } } else { .None }
     let start: bool = first is .Some(_)
-    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(MANNER, textlib.Out.held()) }
+    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(crew.manner, textlib.Out.held()) }
     if !start {
         textlib.own_files()
         if !crew.next(mut w) { return }
@@ -110,13 +113,17 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
             let kind: u8 = if known == textlib.DT_UNKNOWN { textlib.kind_of(w.path) } else { known }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
-                if !h.rules.folders.skips(name, false) { w.enter(w.depth + 1, false, .None) }
+                if !h.rules.folders.skips(name, false) {
+                    w.enter(w.depth + 1, false, .None)
+                    if w.is_cold() { warm(h.rules, w) }
+                }
             } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
+                let folder: i32 = w.folder(true)
                 let shown: [u8] = shown_name(w.path, h.hide)
                 s.name.clear()
                 s.name.push_bytes(shown)
                 s.show_name = h.named
-                let _ = s.path_file(h.c, h.m, mut w.out, h.rules, shown, false)
+                let _ = s.path_file(h.c, h.m, mut w.out, h.rules, shown, false, folder, w.path.view_range(w.name_from, w.path.len()))
                 if s.large > 0 { w.file = .Some(textlib.FilePart { from: 0, to: std.u64.MAX, size: s.large }) }
             }
         }
@@ -132,6 +139,26 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
         .Done => return false,
     }
     !w.out.quit
+}
+
+/// Has the files and folders in the folder just entered loaded ahead, as far as they will be searched.
+priv fn warm(r: Rules, w: textlib.Walker) needs { textlib.Sys } {
+    let l: textlib.Level = w.levels[w.used - 1]
+    let path: std.bytes.Bytes = std.bytes.Bytes.new()
+    path.push_bytes(w.path)
+    if l.slash { path.push_byte('/') }
+    let some: bool = false
+    for e in l.list.entries {
+        let name: [u8] = l.list.name(e)
+        let folder: bool = e.kind == textlib.DT_DIR
+        if !folder && e.kind != textlib.DT_REG { continue }
+        if (if folder { r.folders } else { r.files }).skips(name, false) { continue }
+        path.truncate(l.path_len)
+        path.push_bytes(name)
+        textlib.Sys.warm_add(path, path.len(), if folder { 1 } else { 0 })
+        some = true
+    }
+    if some { textlib.Sys.warm_go() }
 }
 
 /// Opens the file at hand to search part of it. A failure is reported, as for any file.

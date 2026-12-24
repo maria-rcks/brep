@@ -67,7 +67,7 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
     }
     let dir: std.os.DirFd = std.os.DirFd.from_raw(raw)
     let list: textlib.Listing = textlib.Listing.new()
-    list.fill(dir)
+    list.fill(dir, textlib.Keep {})
     let fd: i32 = dir.into_raw()
     let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
     let _ = std.os.Libc.fstat(fd, mut st) catch { std.os.Errno { .. } => 0 }

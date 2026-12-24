@@ -55,13 +55,14 @@ static inline size_t size_of(unsigned c) {
 }
 
 /* Fresh memory, zeroed by the kernel. */
-static char *fresh(size_t n) {
+static char *fresh(size_t n) { /* a multiple of 64, and less than FIRST */
   lock(&region.lock);
   if ((size_t)(region.end - region.at) < n) {
     size_t size = region.next;
     char *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) { unlock(&region.lock); return 0; }
-    region.at = p;
+    /* So that behind its header a block lies at a multiple of 64, where the kernel copies faster to. */
+    region.at = p + 64 - HEADER;
     region.end = p + size;
     region.next = REGION;
   }

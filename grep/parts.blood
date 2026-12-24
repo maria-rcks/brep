@@ -83,7 +83,12 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     p.at += got
     s.offset = p.at
     let at_end: bool = got < want
-    if !p.nul && !c.text {
+    // Mostly there is nothing to find, and one pass tells, with the lines counted on the way.
+    let newlines: u64 = 0
+    // Not while a long line grows: it would be read again and again.
+    let nothing: bool = !at_end && !p.nul && !c.invert && fresh <= got && s.have > p.todo && m.count_nothing(s.buf.view_range(p.todo, s.have), mut newlines)
+    if nothing { s.nothing = true }
+    if !nothing && !p.nul && !c.text {
         let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
         if z < s.have {
             // The original had printed what it read before the piece that holds the zero.
@@ -99,7 +104,14 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
         p.at += 1
         s.offset += 1
     }
+    let before: u64 = p.todo
     let more: bool = s.part_lines(c, m, mut o, mut p, s.have) && !at_end
+    s.nothing = false
+    // Whole lines were counted, unless this part begins or ends among them.
+    if nothing && c.line_number && more && p.todo > before && s.counted_to == before {
+        s.lines += newlines
+        s.counted_to = p.todo
+    }
     // What is left is the start of a line.
     if c.line_number { s.count_to(p.todo) }
     s.counted_to = 0

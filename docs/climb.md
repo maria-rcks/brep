@@ -17,7 +17,23 @@ At the start, on December 23, brep was the fastest in 8 of 28 tests: small jobs,
 | 9 | files above 2 MB searched in parts by several threads | a rare word in 1.1 GB 82 to 22, a common one 128 to 38 | kept |
 | 10 | threads take the next piece behind the output, not half of what another has left | about the same time, but steadier: 1 in 10 runs took 212, now 149 | kept |
 
+On December 24, in the same way:
+
+| | What | Result | |
+|---|---|---|---|
+| 11 | `grep -Fxf` tells most lines apart by length and first bytes | quicker from 10 lines on | kept |
+| 12 | more than 56 words go to GNU grep | 100 words in one file 1.2 s to 5 ms | kept |
+| 13 | files and folders opened by name in their open folder, with no look at folders where nothing is mounted | find on one core 41.8 to 33.3 | kept |
+| 14 | grep: one pass for zero bytes and the rarest places of the pattern (`scan.c`) | a pattern without fixed text, 4 cores, 99 to 78 | kept |
+| 15 | find: more threads after 0.1 ms instead of 1 and 2 | 24,000 files 3.2 to 2.1 | kept, but not for shallow walks: two levels took 1.45 instead of 1.07 |
+| 16 | find: files that fail `-type` or the end of `-name` aren't even listed | by name on one core 38.5 to 35.6 | kept |
+| 17 | grep: files loaded ahead while the disk is slow | cold, 4 cores, about 160 to 105 | kept |
+
 Without gain, and undone:
+
+- three places of the pattern compared instead of two: more to do for each block than it saves.
+- more searching threads than cores for a cold cache: Blood's pool never starts more than there are cores.
+- `close_range` for several files at once, and `io_uring` to open, read and close: the same time or slower.
 
 - find: folders shared only while others wait. A sixth of the `futex` calls went, the time didn't change.
 - find: printed folders and their buffers handed back to the reading threads.
@@ -28,11 +44,11 @@ Without gain, and undone:
 
 Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 
-- the cold test on 4 cores, 262 ms against ugrep's 95. Not looked into yet.
-- find in large trees against bfd, by 1.1 to 1.3 times.
-- grep in trees on 1 and 4 cores against bgrep, mostly by less than 1.2 times: each file costs too much work.
+- the cold test on 4 cores against ugrep.
+- grep on one core, level with bgrep: nine tenths of the time are the kernel's, for opening and reading.
 
-Two traps:
+Three traps:
 
 - Both hand calls to the original when `LANGUAGE` is set. A profile then shows GNU's program. Run with `env -i LC_ALL=C.UTF-8`.
+- A scan that starts over with each block takes forever on one long line: 100 MB took 475 ms instead of 70.
 - Fuzzing small trees never found a mistake that showed in 1 of 5 runs on deep ones. Where threads share work, test large, deep and lopsided trees too.

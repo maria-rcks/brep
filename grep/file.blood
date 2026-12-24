@@ -79,13 +79,15 @@ pub struct Search {
     /// Whether a large file may be left to [[Hunt.parts]], and the size of the one that was.
     may_split: bool
     large: u64
+    /// The block at hand is known to hold no match.
+    nothing: bool
 }
 
 pub fn Search.new() -> Search {
     Search {
         buf: std.bytes.Bytes.new(), hits: [], have: 0, work: MatchWork.new(), name: std.bytes.Bytes.new(), show_name: false,
         last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
-        offset: 0, after_last: 0, may_split: false, large: 0,
+        offset: 0, after_last: 0, may_split: false, large: 0, nothing: false,
     }
 }
 
@@ -235,6 +237,7 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
 
 /// Searches the whole lines in `from..to`. Returns how many it selected.
 pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+    if s.nothing { return 0 }
     // Counting needs no positions.
     if s.quiet && !s.first_only && s.left == std.u64.MAX {
         let n: u64 = m.count(mut s.work, s.buf.view_range(from, to))
@@ -308,8 +311,10 @@ priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: V
 @derive(Copy)
 pub struct Outcome { selected: u64, at_end: bool }
 
-/// The first read of a file whose size nobody asked for. Most source files fit.
+/// The first read of a file whose size nobody asked for. Most source files fit. Once one didn't, the
+/// buffer has room for [[LONG_READ]], and that much is read at first.
 priv const FIRST_READ: u64 = 65536
+priv const LONG_READ: u64 = 294912
 
 /// Searches descriptor `fd`. `size` is known for a regular file, or `unasked` if it is one but its
 /// size will only matter if it turns out large.
@@ -346,7 +351,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
                 let pieces: u64 = (rest + PIECE - 1) / PIECE
                 if rest < PIECE { rest } else if s.first_only || c.tight { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
             }
-            .None => if waiting_for_size { FIRST_READ } else { PIECE - filled },
+            .None => if waiting_for_size { if s.buf.len() > LONG_READ && !s.first_only { LONG_READ } else { FIRST_READ } } else { PIECE - filled },
         }
         if c.tight { s.make_room(s.have + want + 1, match size { .Some(z) => .Some(if z > s.offset { z - s.offset } else { PIECE }), .None => .None }) }
         if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
@@ -370,23 +375,29 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         }
         if waiting_for_size {
             waiting_for_size = false
-            size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }
-            if got.to_u64() == want && s.leaves(fd, size) { return Outcome { selected: 0, at_end: false } }
-            // The pieces a NUL is looked for in are larger than this first read, so finish one.
-            if got.to_u64() == want {
-                if s.buf.len() < PIECE + 1 { s.buf.resize(PIECE + 1, 0) }
-                let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, PIECE))
+            // The pieces a NUL is looked for in are larger than the short first read, so finish some.
+            if got.to_u64() == want && want < LONG_READ {
+                want = if s.first_only || c.tight { PIECE } else { LONG_READ }
+                if s.buf.len() < want + 1 { s.buf.resize(want + 1, 0) }
+                let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, want))
                 if more > 0 {
                     s.have += more.to_u64()
                     s.offset += more.to_u64()
                 }
-                want = PIECE
                 got = (s.have - fresh).to_i64()
             }
+            size = if got.to_u64() < want { .Some(s.offset) } else { size_of(fd) }
+            if got.to_u64() == want && s.leaves(fd, size) { return Outcome { selected: 0, at_end: false } }
+        }
+        // Most files hold nothing to print, and one pass tells.
+        if first && got > 0 && got.to_u64() < want && !c.invert && size is .Some(z) {
+            if s.offset >= z && m.nothing_in(s.buf.view_range(0, s.have)) { return Outcome { selected: 0, at_end: true } }
         }
         if before_nul is .None && !c.text {
             let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
-            let hole: bool = z == s.have && first && has_hole(fd, size, start)
+            // A hole reads as NULs, so where this read all of the file and found none, there is none.
+            let whole: bool = got.to_u64() < want && size is .Some(_)
+            let hole: bool = first && (if z < s.have { z >= fresh + PIECE } else { !whole }) && has_hole(fd, size, start)
             if z < s.have || hole {
                 // The original had printed what it read before the piece that holds the NUL.
                 let clean: u64 = if hole || size is .None { fresh } else { fresh + (z - fresh) / PIECE * PIECE }
@@ -423,6 +434,9 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             todo = upto
             if (s.left == 0 && s.pending == 0) || (s.first_only && (before_nul ?? 0) < n) { break }
         }
+        // A short read ends a regular file. What is left stays where it is, unless context counts from it.
+        if size is .Some(z) { if s.offset >= z && got.to_u64() < want { at_end = true } }
+        if at_end && c.before < 0 && c.after < 0 { break }
         // Keep the lines a later match may print as context.
         let keep: u64 = s.back(todo, c.before, s.last_out ?? 0)
         let touching: bool = match s.last_out { .Some(l) => l == keep, .None => false }
@@ -434,8 +448,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             s.have -= keep
             todo -= keep
         }
-        // A short read ends a regular file.
-        if size is .Some(z) { if s.offset >= z && got.to_u64() < want { at_end = true; break } }
+        if at_end { break }
     }
     if at_end && todo < s.have {
         if s.buf.len() < s.have + 1 { s.buf.resize(s.have + 1, 0) }
@@ -533,12 +546,21 @@ priv fn type_of(st: std.sys.CStat) -> FileType {
 @derive(Copy, Eq)
 pub enum Found { Searched, Folder }
 
-/// Opens and searches one file whose name to print is already in `s.name`.
+/// Opens `name` in the open `folder`, or the file at `path` if that is negative.
+priv fn open_in(folder: i32, name: [u8], path: [u8], flags: i32) -> i32 needs { std.os.Libc, textlib.Sys } fails { std.os.Errno } {
+    if folder < 0 { return textlib.open_path(path, flags)? }
+    let fd: i32 = textlib.Sys.open_in(folder, name, name.len, flags)
+    if fd < 0 { fail std.os.Errno { code: 0 - fd } }
+    fd
+}
+
+/// Opens and searches one file whose name to print is already in `s.name`, at `path`, or as `name` in the
+/// open `folder`.
 /// With `-r`, a folder named on the command line is left to the caller.
-pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool) -> Found needs { std.os.Libc, textlib.Sys } {
+pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool, folder: i32, name: [u8]) -> Found needs { std.os.Libc, textlib.Sys } {
     s.large = 0
     let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
-    let fd: i32 = textlib.open_path(path, flags) catch {
+    let fd: i32 = open_in(folder, name, path, flags) catch {
         std.os.Errno { code } => {
             if named || code != std.os.ELOOP { s.trouble(c, mut o, code) }
             return .Searched

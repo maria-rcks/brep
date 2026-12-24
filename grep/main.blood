@@ -46,7 +46,7 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
             let _ = s.open_file(c, p.matching, mut o, p.rules, 0, true)
         } else {
             s.may_split = c.splits()
-            let found: Found = s.path_file(c, p.matching, mut o, p.rules, name, true)
+            let found: Found = s.path_file(c, p.matching, mut o, p.rules, name, true, -1, name)
             s.may_split = false
             if s.large > 0 { search_large(c, mut p.matching, mut s, mut o, p.rules, name, s.large, i + 1 == p.files.len()) }
             if found is .Folder {

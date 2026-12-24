@@ -33,6 +33,8 @@ pub struct Manner {
     /// The work in a piece: a file counts as 1, and a folder as `folder`.
     least: u64
     folder: u64
+    /// The files worth listing.
+    keep: Keep = Keep {}
 }
 
 /// The program to run instead when something `odd` turns up before anything is written: the one with
@@ -42,7 +44,14 @@ pub struct Original { name: str, args: Vec<std.bytes.Bytes> }
 priv fn Original.run(p: Original) needs { std.os.Libc, Sys } { try_original(p.name, p.args) }
 
 /// A folder being gone through. `path_len` is the length of its path with the slash.
-pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: u64, note: i32 }
+pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: u64, note: i32, folder: i32 }
+
+/// In place of a [[Level]]'s open folder: there is none, or nobody has tried yet to open it.
+priv const BY_PATH: i32 = -1
+priv const UNTRIED: i32 = -2
+
+/// With fewer files left in a folder it isn't worth opening again for another thread.
+priv const WORTH_OPENING: u64 = 8
 
 /// A part of a large file, `from..to`. `size` is that of the file, and the last part has no end.
 @derive(Copy)
@@ -60,7 +69,7 @@ pub fn FilePart.part_size(f: FilePart, threads: u64) -> u64 {
 
 /// Part of the walk, for another thread. Its folders all lie on `path`. With `file`, the file at `path`
 /// comes first.
-pub struct Job { id: u64, after: u64, path: std.bytes.Bytes, trail: Vec<FolderId>, levels: Vec<Level>, file: Option<FilePart> }
+pub struct Job { id: u64, after: u64, path: std.bytes.Bytes, trail: Vec<Step>, levels: Vec<Level>, file: Option<FilePart> }
 
 /// No piece comes after this one.
 priv const END: u64 = 0xFFFFFFFFFFFFFFFF
@@ -72,6 +81,14 @@ pub struct FolderId { device: u64, number: u64 }
 
 pub fn FolderId.of(st: std.sys.CStat) -> FolderId { FolderId { device: std.sys.stat_dev(st), number: std.sys.stat_ino(st) } }
 
+/// Stands for a folder nobody has looked at.
+priv const UNKNOWN: FolderId = FolderId { device: 0, number: 0 }
+
+/// A folder on the way. As long as no other file system or folder is mounted on the way, there can't be a
+/// loop, and nobody needs to look at the folders. `apart` is set from the first place on where one may be.
+@derive(Copy)
+pub struct Step { id: FolderId, apart: bool }
+
 /// The code in [[Event]] for a folder that is on its own path already.
 pub const LOOP: i32 = -1
 
@@ -81,7 +98,7 @@ pub struct Walker {
     levels: Vec<Level>
     used: u64
     /// The folders on the way to the file at hand, from the starting point down.
-    trail: Vec<FolderId>
+    trail: Vec<Step>
     /// Of the file at hand. Its name starts at `name_from`.
     path: std.bytes.Bytes
     name_from: u64
@@ -98,43 +115,160 @@ pub struct Walker {
     steps: u64
     /// Part of the file at `path` that this thread was given, to search before anything else.
     file: Option<FilePart>
+    /// How many levels have their folder open, and the most that may.
+    holding: u64
+    most_held: u64
+    /// The folder at `path`, if it is open already.
+    ahead: i32
+    /// Whether nothing is mounted at the folder in `ahead`, nor on the way to it.
+    near: bool
+    /// Memory of listings that are done.
+    spare_lists: Vec<Listing>
+    /// What [[blocks_read]] was at the start, and how many folders were entered since.
+    blocks: i64
+    entered: u64
+    /// The files come from the disk, so that it pays to have them loaded ahead.
+    cold: bool
 }
 
-pub fn Walker.new(m: Manner, move out: Out) -> Walker {
+pub fn Walker.new(m: Manner, move out: Out) -> Walker needs { Sys } {
     Walker {
         manner: m, levels: [], used: 0, trail: [], path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
         trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0, file: .None,
+        holding: 0, most_held: folders_to_hold(), ahead: BY_PATH, near: false, spare_lists: [], blocks: blocks_read(), entered: 0, cold: false,
     }
 }
 
 /// How deep the folder on the way is that `id` is the same as, if there is one.
-pub fn Walker.loops_to(w: Walker, id: FolderId, depth: u64) -> Option<u64> {
-    for i in 0..(if depth < w.trail.len() { depth } else { w.trail.len() }) { if w.trail[i] == id { return .Some(i) } }
-    .None
+pub fn Walker.loops_to(mut w: Walker, id: FolderId, depth: u64) -> Option<u64> needs { std.os.Libc } {
+    let n: u64 = if depth < w.trail.len() { depth } else { w.trail.len() }
+    // `path` leads to the file at `depth`, so each name less is one folder further up.
+    let end: u64 = w.path.len()
+    let i: u64 = n
+    let found: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        // The starting point is known from the start.
+        if i > 0 {
+            end = std.bytes.rfind_byte(w.path.view_range(0, end), '/') ?? 0
+            if w.trail[i].id == UNKNOWN && end > 0 {
+                let st: std.sys.CStat = stat_path(w.path.view_range(0, end)) catch { std.os.Errno { .. } => continue }
+                w.trail[i].id = FolderId.of(st)
+            }
+        }
+        if w.trail[i].id == id { found = .Some(i) }
+    }
+    found
+}
+
+/// The open folder that the file at hand is in, or a negative number when only its path leads to it. A
+/// piece from another thread comes without, and with `open` the folder is opened if that pays.
+pub fn Walker.folder(mut w: Walker, open: bool) -> i32 needs { std.os.Libc, Sys } {
+    if w.used == 0 { return BY_PATH }
+    let top: u64 = w.used - 1
+    let have: i32 = w.levels[top].folder
+    if have != UNTRIED || !open { return have }
+    w.levels[top].folder = BY_PATH
+    if w.levels[top].left() + 1 < WORTH_OPENING || w.holding >= w.most_held { return BY_PATH }
+    let len: u64 = w.levels[top].path_len - (if w.levels[top].slash { 1 } else { 0 })
+    let dir: std.os.DirFd = open_folder(w.path.view_range(0, len), w.levels[top].depth == 1) catch { std.os.Errno { .. } => return BY_PATH }
+    w.levels[top].folder = dir.into_raw()
+    w.holding += 1
+    w.levels[top].folder
+}
+
+/// `AT_FDCWD`
+priv const HERE: i32 = -100
+
+/// Flags for a folder: `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`.
+priv const FOLDER_FLAGS: i32 = 0xB0000
+
+/// Opens the folder at `path` before [[Walker.enter]], for `ahead`. If that fails, nothing happened.
+pub fn Walker.open_ahead(mut w: Walker) needs { std.os.Libc, Sys } {
+    if w.used == 0 { return }
+    let place: i32 = w.folder(true)
+    if place < 0 {
+        // By its whole path. When something is mounted on that, nobody can tell where.
+        let known: bool = w.trail[w.levels[w.used - 1].depth - 1].apart
+        let raw: i32 = if known { -1 } else { Sys.open_near(HERE, w.path, w.path.len(), FOLDER_FLAGS) }
+        if raw >= 0 {
+            w.ahead = raw
+            w.near = true
+        }
+        return
+    }
+    let size: u64 = w.path.len() - w.name_from
+    let up: u64 = w.levels[w.used - 1].depth - 1
+    w.near = false
+    if !w.trail[up].apart {
+        let raw: i32 = Sys.open_near(place, w.path.view_range(w.name_from, w.path.len()), size, FOLDER_FLAGS)
+        if raw >= 0 {
+            w.ahead = raw
+            w.near = true
+            return
+        }
+    }
+    let raw: i32 = Sys.open_in(place, w.path.view_range(w.name_from, w.path.len()), size, FOLDER_FLAGS)
+    if raw >= 0 { w.ahead = raw }
+}
+
+/// Closes what [[Walker.open_ahead]] opened, when nobody goes in.
+pub fn Walker.stay_out(mut w: Walker) needs { Sys } {
+    if w.ahead >= 0 { Sys.close_number(w.ahead) }
+    w.ahead = BY_PATH
+}
+
+/// Leaves the innermost folder.
+priv fn Walker.leave(mut w: Walker) needs { Sys } {
+    w.used -= 1
+    if w.levels[w.used].folder >= 0 {
+        Sys.close_number(w.levels[w.used].folder)
+        w.holding -= 1
+    }
+    w.levels[w.used].folder = BY_PATH
+}
+
+/// Whether the files in the folder just entered should be loaded ahead. Where little may be opened or
+/// mapped, never.
+pub fn Walker.is_cold(mut w: Walker) -> bool needs { Sys } {
+    w.entered += 1
+    if !w.cold && (w.entered <= 2 || w.entered % 8 == 0) && w.most_held > 0 && reads_disk(w.blocks) { w.cold = !is_cramped() }
+    w.cold && w.trouble == 0 && w.used > 0
 }
 
 /// Opens and lists the folder at `path`, whose files are `depth` deep. They come next. With `known` the
 /// caller has looked for a loop.
 pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool, known: Option<FolderId>) needs { std.os.Libc, Sys } {
-    let dir: std.os.DirFd = open_folder(w.path, follow) catch {
-        std.os.Errno { code } => { w.trouble = code; return }
+    if w.ahead < 0 && !follow { w.open_ahead() }
+    let near: bool = w.ahead >= 0 && w.near
+    let dir: std.os.DirFd = if w.ahead >= 0 { std.os.DirFd.from_raw(w.ahead) } else {
+        open_folder(w.path, follow) catch { std.os.Errno { code } => { w.trouble = code; return } }
     }
-    let id: FolderId = known ?? {
+    w.ahead = BY_PATH
+    let id: FolderId = if near { known ?? UNKNOWN } else { known ?? {
         let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
         let _ = std.os.Libc.fstat(dir.raw_fd(), mut st) catch { std.os.Errno { .. } => 0 }
         FolderId.of(st)
-    }
-    if known is .None && w.loops_to(id, depth - 1) is .Some(_) {
+    } }
+    if !near && known is .None && w.loops_to(id, depth - 1) is .Some(_) {
         std.os.DirFd.close_quiet(move dir)
         w.trouble = LOOP
         return
     }
     w.trail.truncate(depth - 1)
-    w.trail.push(id)
+    w.trail.push(Step { id, apart: !near && depth > 1 })
     let i: u64 = w.used
-    if i == w.levels.len() { w.levels.push(Level { list: Listing.new(), next: 0, path_len: 0, slash: false, depth: 0, note: 0 }) }
-    w.levels[i].list.fill(dir)
-    std.os.DirFd.close_quiet(move dir)
+    if i == w.levels.len() { w.levels.push(Level { list: Listing.new(), next: 0, path_len: 0, slash: false, depth: 0, note: 0, folder: BY_PATH }) }
+    // One that came with a piece has room for its names only.
+    if w.levels[i].list.names.len() < RECORDS && w.spare_lists.len() > 0 { w.levels[i].list = w.spare_lists.pop() ?? Listing.new() }
+    w.levels[i].list.fill(dir, w.manner.keep)
+    if w.holding < w.most_held {
+        w.levels[i].folder = dir.into_raw()
+        w.holding += 1
+    } else {
+        w.levels[i].folder = BY_PATH
+        std.os.DirFd.close_quiet(move dir)
+    }
     if w.manner.reports_first {
         w.trouble = w.levels[i].list.error
         w.levels[i].list.error = 0
@@ -149,7 +283,7 @@ pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool, known: Option<Folde
 }
 
 /// Goes on to the next file. `path` is what [[Event]] is about.
-pub fn Walker.next(mut w: Walker) -> Event {
+pub fn Walker.next(mut w: Walker) -> Event needs { Sys } {
     if w.trouble != 0 {
         let code: i32 = w.trouble
         w.trouble = 0
@@ -170,7 +304,7 @@ pub fn Walker.next(mut w: Walker) -> Event {
             w.note = w.levels[top].note
             return .File(e.kind)
         }
-        w.used = top
+        w.leave()
         if w.levels[top].list.error != 0 {
             w.path.truncate(if w.levels[top].slash { len - 1 } else { len })
             return .Unread(w.levels[top].list.error)
@@ -185,7 +319,7 @@ pub fn Walker.keep_note(mut w: Walker, note: i32) { w.levels[w.used - 1].note = 
 /// Whether it is time to have more threads: one worked alone for a while, and others are idle.
 pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.Libc, Sys, std.tasks.Tasks } {
     w.steps += 1
-    if w.steps % 16 != 0 { return false }
+    if w.steps % 4 != 0 { return false }
     w.out.keep_up()
     let now: u64 = std.perf.now_ns()
     if now - began < w.manner.alone_ns { return false }
@@ -197,8 +331,8 @@ pub fn Walker.wants_help(mut w: Walker, mut began: u64) -> bool needs { std.os.L
 /// What the threads share.
 pub struct Crew {
     size: std.sync.Atomic<u64>
-    /// When the first few began.
-    began: u64
+    /// When the first few began, or last asked for more.
+    began: std.sync.Atomic<u64>
     manner: Manner
     /// What nobody has begun, and whether there is something. Mostly one job, but two threads may
     /// put theirs down at the same time.
@@ -227,7 +361,7 @@ pub fn Crew.new(m: Manner, size: u64, group: [u8], move original: Option<Origina
     let g: std.bytes.Bytes = std.bytes.Bytes.new()
     g.push_bytes(group)
     Crew {
-        size: std.sync.Atomic.new(size), began: std.perf.now_ns(), manner: m, rest: std.sync.Mutex.new(Vec.new<Job>()), stocked: std.sync.Atomic.new(false), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
+        size: std.sync.Atomic.new(size), began: std.sync.Atomic.new(std.perf.now_ns()), manner: m, rest: std.sync.Mutex.new(Vec.new<Job>()), stocked: std.sync.Atomic.new(false), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
         turn: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64),
         desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new(), spare: [] }), group: g, original,
     }
@@ -300,12 +434,20 @@ priv fn Crew.place_of_first(c: Crew, all: Vec<Job>) -> u64 {
 }
 
 /// Whether the first few threads have been at it for a while, so that it is time to [[Crew.grow]].
-pub fn Crew.is_long(c: Crew, w: Walker) -> bool { c.size.load(.Relaxed) <= FIRST_HELPERS + 1 && std.perf.now_ns() - c.began > w.manner.few_ns }
+pub fn Crew.is_long(c: Crew, w: Walker) -> bool { c.size.load(.Relaxed) <= FIRST_HELPERS + 1 && std.perf.now_ns() > c.began.load(.Relaxed) + w.manner.few_ns }
+
+/// Asking whether cores are idle takes a while, so after a no this long passes.
+priv const PATIENCE: u64 = 2000000
+
+/// How often to look for something new before going to sleep, which costs more than a few folders.
+priv const LOOKS: u64 = 100
 
 /// How many threads to add, if it is time. For the thread that began.
 pub fn Crew.grow(c: Crew, w: Walker) -> u64 needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    if (w.steps % 16 != 0 && w.file is .None) || !c.is_long(w) { return 0 }
+    if (w.steps % 4 != 0 && w.file is .None) || !c.is_long(w) { return 0 }
     let more: u64 = helpers(c.size.load(.Relaxed), w.manner.only_folders)
+    // Too busy now? Look again after as long.
+    if more == 0 { c.began.store(std.perf.now_ns() + PATIENCE, .Relaxed) }
     // They count from now on, so that nobody takes the work for done before they come.
     let _ = c.size.fetch_add(if more > 0 { more } else { 0 }, .AcqRel)
     more
@@ -352,7 +494,7 @@ priv fn Crew.lay(c: Crew, mut w: Walker, file: Option<FilePart>, keep: u64) need
     for i in 0..w.used {
         let list: Listing = w.levels[i].list.cut(w.levels[i].next + (if i == top { keep } else { 0 }))
         if list.entries.len() == 0 && list.error == 0 { continue }
-        r.levels.push(Level { list, next: 0, path_len: w.levels[i].path_len, slash: w.levels[i].slash, depth: w.levels[i].depth, note: w.levels[i].note })
+        r.levels.push(Level { list, next: 0, path_len: w.levels[i].path_len, slash: w.levels[i].slash, depth: w.levels[i].depth, note: w.levels[i].note, folder: UNTRIED })
     }
     if r.levels.len() == 0 && r.file is .None { return }
     w.after = r.id
@@ -423,7 +565,7 @@ priv fn Crew.first_of(c: Crew, mut all: Vec<Job>) -> Option<Job> {
     } else {
         let low: u64 = r.levels.len() - 1
         let n: u64 = r.levels[low].front(c.budget(r.levels[low].left()), c.manner.folder)
-        let l: Level = Level { list: Listing.new(), next: 0, path_len: r.levels[low].path_len, slash: r.levels[low].slash, depth: r.levels[low].depth, note: r.levels[low].note }
+        let l: Level = Level { list: Listing.new(), next: 0, path_len: r.levels[low].path_len, slash: r.levels[low].slash, depth: r.levels[low].depth, note: r.levels[low].note, folder: UNTRIED }
         r.levels[low].list.copy_front(r.levels[low].next, n, mut l.list)
         r.levels[low].next += n
         if r.levels[low].left() == 0 {
@@ -455,8 +597,15 @@ priv fn Crew.claim(c: Crew) -> bool {
 }
 
 /// Gets this thread the next piece. False when nobody has anything left.
-pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
+pub fn Crew.next(c: Crew, mut w: Walker) -> bool needs { Sys } {
+    while w.used > 0 { w.leave() }
     let found: Option<Job> = c.begin()
+    let looks: u64 = 0
+    while found is .None && looks < LOOKS && std.os.target() is .Linux {
+        Sys.relax()
+        looks += 1
+        if c.stocked.load(.Relaxed) { found = c.begin() }
+    }
     let j: Job = match move found {
         .Some(j) => j,
         .None => {
@@ -469,6 +618,9 @@ pub fn Crew.next(c: Crew, mut w: Walker) -> bool {
     w.path = j.path
     w.trail = j.trail
     w.used = j.levels.len()
+    for i in 0..w.levels.len() {
+        if w.levels[i].list.names.len() >= RECORDS { w.spare_lists.push(std.mem.replace(mut w.levels[i].list, Listing.new())) }
+    }
     w.levels = j.levels
     w.trouble = 0
     w.file = j.file

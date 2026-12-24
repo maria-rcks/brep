@@ -99,3 +99,177 @@ pub fn next_line_with(data: [u8], from: u64, needles: [Needle], mut seen: [u64; 
     if first >= data.len { return data.len }
     match std.bytes.rfind_byte(data[from..first], '\n') { .Some(k) => from + k + 1, .None => from }
 }
+
+/// The bytes that may stand at one place.
+@derive(Copy)
+priv struct Place { a: u64, b: u64, c: u64, d: u64 }
+
+priv const NOWHERE: Place = Place { a: 0, b: 0, c: 0, d: 0 }
+
+priv fn Place.add(mut p: Place, byte: u32) {
+    let bit: u64 = 1u64 << (byte.to_u64() % 64)
+    if byte < 64u32 { p.a = p.a | bit } else if byte < 128u32 { p.b = p.b | bit } else if byte < 192u32 { p.c = p.c | bit } else { p.d = p.d | bit }
+}
+
+priv fn Place.has(p: Place, byte: u64) -> bool {
+    let part: u64 = if byte < 64 { p.a } else if byte < 128 { p.b } else if byte < 192 { p.c } else { p.d }
+    (part >> (byte % 64)) & 1 == 1
+}
+
+/// How likely a byte of ordinary text may stand here. The table adds up to about this much.
+priv const OFTEN: f64 = 12000.0
+priv fn Place.chance(p: Place) -> f64 {
+    let n: u64 = 0
+    for b: u64 in 0..256 { if p.has(b) { n += regex.BYTE_FREQ[b].to_u64() } }
+    n.to_f64() / OFTEN
+}
+
+/// Neighbouring places that every match has, or one alternative of it. `chance` is that of all together.
+priv struct Shape { places: Vec<Place>, chance: f64 }
+
+priv fn Shape.new() -> Shape { Shape { places: [], chance: 1.0 } }
+
+/// scan.c looks at no more places of a shape.
+priv const MOST_PLACES: u64 = 32
+
+priv fn Shape.push(mut s: Shape, p: Place) {
+    if s.places.len() >= MOST_PLACES { return }
+    s.places.push(p)
+    s.chance = s.chance * p.chance()
+}
+
+/// A shape must be this rare to look for it.
+priv const RARE: f64 = 0.0001
+
+/// What stands for a node that takes one character: its places, and whether they are exact. A set that may
+/// hold characters past ASCII takes one byte or more, so only its nearest byte is known.
+priv fn Tree.places(t: Tree, n: Node, fold: bool, mut out: Vec<Place>) -> bool {
+    let p: Place = NOWHERE
+    if n.kind is .Char {
+        // `ı` and `ſ` are other cases of `i` and `s`.
+        if fold && (n.a >= 128u32 || (n.a | 32u32) is 105u32 | 115u32) { return false }
+        if n.a >= 128u32 && t.utf8 {
+            let text: std.bytes.Bytes = std.bytes.Bytes.new()
+            if text.push_scalar(n.a) == 0 { return false }
+            for i in 0..text.len() {
+                let one: Place = NOWHERE
+                one.add(text.byte(i).to_u32())
+                out.push(one)
+            }
+            return true
+        }
+        if n.a >= 256u32 { return false }
+        p.add(n.a)
+        let letter: bool = (n.a >= 65u32 && n.a <= 90u32) || (n.a >= 97u32 && n.a <= 122u32)
+        if fold && letter { p.add(n.a ^ 32u32) }
+        out.push(p)
+        return true
+    }
+    if !(n.kind is .Set) { return false }
+    let set: CharSet = t.sets[n.a.to_u64()]
+    if set.neg || set.classes != 0u32 { return false }
+    for i in 0..set.hi.len() { if set.hi[i] >= 128u32 { return false } }
+    for c: u32 in 0u32..128u32 {
+        if !ascii_in_set(set, c) { continue }
+        p.add(c)
+        if fold {
+            if (c | 32u32) is 105u32 | 115u32 { return false }
+            if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) { p.add(c ^ 32u32) }
+        }
+    }
+    out.push(p)
+    true
+}
+
+/// Shapes of which every match below `root` holds one, and how likely one of them is anywhere. None when
+/// that isn't rare.
+priv fn Tree.shapes(t: Tree, root: u32, fold: bool, depth: u64) -> (Vec<Shape>, f64) {
+    let best: Shape = Shape.new()
+    let run: Shape = Shape.new()
+    let inner: Vec<u32> = []
+    let work: Vec<u32> = [root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        if n.kind is .Cat {
+            work.push(n.b)
+            work.push(n.a)
+            continue
+        }
+        // These take no room, so what is around them still touches.
+        if n.kind is .Edge | .WordStart | .WordEnd | .Empty { continue }
+        let places: Vec<Place> = []
+        let times: u64 = 1
+        let open: bool = false
+        let known: bool = if n.kind is .Repeat {
+            times = if n.lo > MOST_PLACES.to_u32() { MOST_PLACES } else { n.lo.to_u64() }
+            open = n.hi != n.lo || n.lo.to_u64() > MOST_PLACES
+            n.lo > 0u32 && t.places(t.nodes[n.a.to_u64()], fold, mut places)
+        } else { t.places(n, fold, mut places) }
+        if !known {
+            run = Shape.new()
+            if n.kind is .Alt || (n.kind is .Repeat && n.lo > 0u32) { inner.push(at) }
+            continue
+        }
+        for _i in 0..times { for p in places { run.push(p) } }
+        if run.places.len() > 1 && run.chance < best.chance { best = Shape { places: run.places.clone(), chance: run.chance } }
+        // More of the same may follow, and then the last ones touch what comes next.
+        if open {
+            run = Shape.new()
+            for _i in 0..times { for p in places { run.push(p) } }
+        }
+    }
+    let chance: f64 = best.chance
+    let found: Vec<Shape> = []
+    if best.places.len() > 1 { found.push(best) } else { chance = 1.0 }
+    if chance < RARE * RARE || depth > 8 { return if chance < RARE { (found, chance) } else { ([], 1.0) } }
+    // Pieces every match goes through may have rarer ones of their own.
+    for at in inner {
+        let n: Node = t.nodes[at.to_u64()]
+        let all: Vec<Shape> = []
+        let sum: f64 = 0.0
+        let parts: Vec<u32> = [if n.kind is .Repeat { n.a } else { at }]
+        let good: bool = true
+        while good && parts.len() > 0 {
+            let part: u32 = parts.pop() ?? NONE
+            if part == NONE { break }
+            let one: Node = t.nodes[part.to_u64()]
+            if one.kind is .Alt {
+                parts.push(one.b)
+                parts.push(one.a)
+                continue
+            }
+            let (some, likely) = t.shapes(part, fold, depth + 1)
+            sum += likely
+            if some.len() == 0 || some.len() + all.len() > MOST_NEEDLES { good = false }
+            for s in move some { all.push(s) }
+        }
+        if good && all.len() > 0 && sum < chance {
+            chance = sum
+            found = all
+        }
+    }
+    if chance < RARE { (found, chance) } else { ([], 1.0) }
+}
+
+/// What scan.c needs to tell quickly that there is no match, or nothing when it couldn't.
+pub fn Tree.plan(t: Tree, fold: bool) -> std.bytes.Bytes needs { textlib.Sys } {
+    let plan: std.bytes.Bytes = std.bytes.Bytes.new()
+    if !(std.os.target() is .Linux) { return plan }
+    let (shapes, _chance) = t.shapes(t.root, fold, 0)
+    if shapes.len() == 0 { return plan }
+    plan.resize(textlib.Sys.plan_size(), 0)
+    for s in shapes {
+        let sets: std.bytes.Bytes = std.bytes.Bytes.new()
+        for p in s.places {
+            sets.push_u64_le(p.a)
+            sets.push_u64_le(p.b)
+            sets.push_u64_le(p.c)
+            sets.push_u64_le(p.d)
+        }
+        textlib.Sys.plan_add(mut plan, sets, s.places.len())
+    }
+    textlib.Sys.plan_ready(mut plan, regex.BYTE_FREQ)
+    plan
+}

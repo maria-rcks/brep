@@ -15,6 +15,8 @@ pub struct Matching {
     text: Option<Vec<u8>>
     /// Every match holds one of these, unless there are none.
     needles: Vec<Needle>
+    /// Tells quickly that a block holds no match, for scan.c. Empty when the pattern is no help.
+    plan: std.bytes.Bytes
     /// Whole lines to look up instead of all that.
     lines: Option<Lines>
 }
@@ -60,7 +62,7 @@ pub fn MatchWork.new() -> MatchWork {
 @derive(Copy, Eq)
 pub enum Choice { Bytes, Wide, Exact }
 
-pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching fails { Defer } {
+pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching needs { textlib.Sys } fails { Defer } {
     if fold && tree.non_ascii { fail Defer {} }
     if !utf8 && tree.non_ascii && !tree.all_literal { fail Defer {} }
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
@@ -76,7 +78,8 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
         .Some(std.bytes.of_str(tree.literals[0]))
     } else { .None }
     let needles: Vec<Needle> = tree.needles(fold)
-    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles, lines: .None }
+    let plan: std.bytes.Bytes = tree.plan(fold)
+    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, needles, plan, lines: .None }
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
@@ -85,6 +88,16 @@ pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.S
     let m: Matching = Matching.new(move tree, false, utf8, true)?
     m.lines = .Some(Lines.new(texts))
     m
+}
+
+/// Whether `data` surely holds neither a match nor a zero byte.
+pub fn Matching.nothing_in(m: Matching, data: [u8]) -> bool needs { textlib.Sys } {
+    m.plan.len() > 0 && m.lines is .None && textlib.Sys.nothing_in(m.plan, data, data.len) != 0
+}
+
+/// The same, and then `lines` is how many newlines it has.
+pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool needs { textlib.Sys } {
+    m.plan.len() > 0 && m.lines is .None && textlib.Sys.count_nothing(m.plan, data, data.len, mut lines) != 0
 }
 
 /// Builds the engine now, for threads to share.

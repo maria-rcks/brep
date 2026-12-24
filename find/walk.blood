@@ -2,14 +2,24 @@
 namespace gnufind
 
 /// What all threads read.
-pub struct Run { expression: Expression, utf8: bool, root_len: u64 }
+/// `opens` when nothing keeps the walk out of a folder that it may go into.
+pub struct Run { expression: Expression, utf8: bool, root_len: u64, opens: bool, manner: textlib.Manner }
+
+priv fn status_of(fd: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    let _ = std.os.Libc.fstat(fd, mut st)?
+    st
+}
 
 /// What `note` says about a folder: whether its files can be looked up at all, or why not.
 priv const SEARCHABLE: i32 = -1
 
 /// Reading folders is so short that waking others pays off early.
-priv const ALONE_NS: u64 = 1000000
-priv const FEW_NS: u64 = 2000000
+priv const ALONE_NS: u64 = 100000
+priv const FEW_NS: u64 = 100000
+
+/// A walk no deeper than this gets more threads later.
+priv const SHALLOW: u64 = 3
 
 priv const MANNER: textlib.Manner = textlib.Manner { reports_first: false, alone_ns: ALONE_NS, few_ns: FEW_NS, only_folders: true, least: 1024, folder: 128 }
 
@@ -17,16 +27,40 @@ priv fn Visit.new(root_len: u64) -> Visit {
     Visit { path: std.bytes.Bytes.new(), name_from: 0, kind: 0u8, depth: 0, root_len, stat: .None, stat_failed: false, why: 0, folder: .None, last_depth: 0, pending: Pending.new(), pruned: false, quit: false }
 }
 
+/// Finds out which files fail the first tests for their kind or the end of their name. Nothing else happens
+/// with those, so they need not be listed. True if what follows `at` still only matters for the others.
+priv fn Expression.narrow(e: Expression, at: u64, mut k: textlib.Keep) -> bool {
+    let t: Term = e.terms[at]
+    match t.what {
+        .And => e.narrow(t.a, mut k) && e.narrow(t.b, mut k),
+        .Type => {
+            if k.kind == textlib.DT_UNKNOWN { k.kind = t.number.to_u8() }
+            true
+        }
+        .Name => {
+            let g: textlib.Glob = e.texts[t.a]
+            if g.kind is .Suffix && k.mask == 0 { k.ending(g.text[1..]) }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Deals with the next file of the walk in `w`. False when there is none, or `-quit` ended it.
 priv fn Run.step(r: Run, mut v: Visit, mut w: textlib.Walker) -> bool needs { std.os.Libc, textlib.Sys } {
     match w.next() {
         .File(kind) => {
+            // Opened first, a folder tells what it is without another way along its path.
+            let is_folder: bool = kind == textlib.DT_DIR
+            if is_folder && r.opens && w.note <= 0 && w.depth < r.expression.max_depth { w.open_ahead() }
+            let place: i32 = w.folder(is_folder)
+            v.folder = if place >= 0 { .Some(place) } else { .None }
             std.mem.swap(mut v.path, mut w.path)
             let inside: bool = r.look(mut v, mut w, kind)
             std.mem.swap(mut v.path, mut w.path)
             if v.quit { w.out.quit = true; return false }
             w.out.room()
-            if inside { w.enter(w.depth + 1, false, v.id()) }
+            if inside { w.enter(w.depth + 1, false, v.id()) } else { w.stay_out() }
         }
         .Unread(code) => w.out.message(trouble(w.path, code, r.utf8), true),
         .Done => return false,
@@ -48,7 +82,9 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     // Without search permission in a folder the original can't tell what it holds and says so.
     let failed: i32 = if w.note > 0 { w.note } else { 0 }
     if kind == textlib.DT_UNKNOWN || (kind == textlib.DT_DIR && failed == 0) {
-        let st: Option<std.sys.CStat> = try { .Some(v.lstat()?) } catch { std.os.Errno { code } => { failed = code; .None } }
+        // Open already, with nothing mounted there: then it is a folder, and no loop.
+        let sure: bool = w.ahead >= 0 && w.near
+        let st: Option<std.sys.CStat> = if sure { .None } else { try { .Some(if w.ahead >= 0 { status_of(w.ahead)? } else { v.lstat()? }) } catch { std.os.Errno { code } => { failed = code; .None } } }
         if st is .Some(s) {
             v.stat = .Some(s)
             v.kind = kind_of_mode(std.sys.stat_mode(s))
@@ -66,8 +102,12 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     // A folder on its own path is left out before anything else is asked about it.
     if v.kind == textlib.DT_DIR {
         if v.id() is .Some(id) {
-            if w.loops_to(id, v.depth) is .Some(up) {
-                w.out.message(loop_text(v.path, r.root_len, up, r.utf8), true)
+            // It looks along the path, which `v` has just now.
+            std.mem.swap(mut v.path, mut w.path)
+            let up: Option<u64> = w.loops_to(id, v.depth)
+            std.mem.swap(mut v.path, mut w.path)
+            if up is .Some(above) {
+                w.out.message(loop_text(v.path, r.root_len, above, r.utf8), true)
                 return false
             }
         }
@@ -87,7 +127,16 @@ priv fn fail_long() -> std.sys.CStat fails { std.os.Errno } { fail std.os.Errno 
 
 /// Walks one starting point, and ends the process after the last.
 pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> Expression needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
-    let r: Run = Run { expression: e, utf8, root_len: root.len }
+    let opens: bool = true
+    for t in e.terms { if t.what is .Prune { opens = false } }
+    let manner: textlib.Manner = MANNER
+    // Few levels are mostly done before other threads would be awake.
+    if e.max_depth <= SHALLOW {
+        manner.alone_ns = 1000000
+        manner.few_ns = 2000000
+    }
+    e.narrow(e.root, mut manner.keep)
+    let r: Run = Run { expression: e, utf8, root_len: root.len, opens, manner }
     if r.expression.is_serial() {
         // Before the next starting point is even looked at.
         let waiting: Pending = std.mem.replace(mut r.expression.pending, Pending.new())
@@ -113,7 +162,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     if v.quit { finish(mut o) }
     if v.kind != textlib.DT_DIR || v.pruned || r.expression.max_depth == 0 { return move r.expression }
 
-    let w: textlib.Walker = textlib.Walker.new(MANNER, std.mem.replace(mut o, textlib.Out.empty()))
+    let w: textlib.Walker = textlib.Walker.new(r.manner, std.mem.replace(mut o, textlib.Out.empty()))
     w.path.push_bytes(root)
     w.enter(1, false, v.id())
     v = Visit.new(root.len)
@@ -127,7 +176,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         return move r.expression
     }
     let threads: u64 = textlib.helpers(1, true) + 1
-    let crew: textlib.Crew = textlib.Crew.new(MANNER, threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
+    let crew: textlib.Crew = textlib.Crew.new(r.manner, threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { r.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)
@@ -139,7 +188,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
 priv fn Run.work(r: Run, i: u64, mine: std.sync.Mutex<Option<textlib.Walker>>, crew: textlib.Crew, last: bool) needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let first: Option<textlib.Walker> = if i == 0 { mine.with { mut m => std.mem.replace(mut m, .None) } } else { .None }
     let start: bool = first is .Some(_)
-    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(MANNER, textlib.Out.held()) }
+    let w: textlib.Walker = match move first { .Some(f) => f, .None => textlib.Walker.new(r.manner, textlib.Out.held()) }
     if !start {
         textlib.own_files()
         if !crew.next(mut w) { return }

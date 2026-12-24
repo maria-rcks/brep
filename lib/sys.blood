@@ -44,6 +44,36 @@ pub shareable extern service Sys {
     fn filter_add(@ptr mut filter: [u8], @ptr line: [u8], size: u64, shift: u32) = "core_filter_add";
     @target(os = "linux")
     fn filter_next(@ptr filter: [u8], @ptr data: [u8], size: u64, shift: u32, mut span: Span) = "core_filter_next";
+    /// From scan.c: a plan for [[nothing_in]], and whether a block holds nothing it looks for.
+    @target(os = "linux")
+    fn plan_size() -> u64 = "core_plan_size";
+    @target(os = "linux")
+    fn plan_add(@ptr mut plan: [u8], @ptr sets: [u8], places: u64) = "core_plan_add";
+    @target(os = "linux")
+    fn plan_ready(@ptr mut plan: [u8], @ptr often: [u16]) = "core_plan_ready";
+    @target(os = "linux")
+    fn nothing_in(@ptr plan: [u8], @ptr data: [u8], size: u64) -> i32 = "core_nothing";
+    @target(os = "linux")
+    fn count_nothing(@ptr plan: [u8], @ptr data: [u8], size: u64, mut lines: u64) -> i32 = "core_nothing_in";
+    /// From files.c: opens or looks at a name in an open folder. The descriptor or 0, or the negated error.
+    @target(os = "linux")
+    fn open_in(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_in";
+    @target(os = "linux")
+    fn open_near(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_near";
+    @target(os = "linux")
+    fn relax() = "core_relax";
+    @target(os = "linux")
+    fn blocks_read() -> i64 = "core_blocks_read";
+    /// From warm.c: has a file or folder loaded into memory, once `warm_go` follows.
+    @target(os = "linux")
+    fn warm_add(@ptr path: [u8], size: u64, folder: i32) = "core_warm_add";
+    @target(os = "linux")
+    fn warm_go() = "core_warm_go";
+    /// Whether some thread has begun with that.
+    @target(os = "linux")
+    fn warm_begun() -> i32 = "core_warm_begun";
+    @target(os = "linux")
+    fn close_number(fd: i32) = "core_close";
     @target(os = "linux")
     fn ask(@ptr text: [u8], size: i64) -> i32 = "core_ask";
     @target(os = "linux")
@@ -107,13 +137,15 @@ pub fn own_files() needs { Sys } {
 /// three, and cost much. On a busy machine one parked thread holds up the whole answer, so then this
 /// is 0.
 pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    if have <= 1 && is_cramped() { return 0 }
     let cores: u64 = std.tasks.Tasks.width()
-    let busy: u64 = running_now() ?? cores / 2
-    let idle: u64 = if cores > busy { cores - busy } else { 0 }
+    if cores <= 1 || (have <= 1 && is_cramped()) { return 0 }
     let most: u64 = if !only_folders { cores } else if cores / 2 > 3 { cores / 2 } else { 3 }
     let files: u64 = helpers_by_files()
     if files < most { most = files }
+    // Asking how busy the machine is takes longer than reading a folder.
+    if have > most { return 0 }
+    let busy: u64 = running_now() ?? cores / 2
+    let idle: u64 = if cores > busy { cores - busy } else { 0 }
     let more: u64 = if idle < most { idle } else { most }
     // Itself is no helper, and the ones it has are not idle.
     if have <= 1 {
@@ -122,11 +154,25 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
     } else if most + 1 > have && more > 0 { if more < most + 1 - have { more } else { most + 1 - have } } else { 0 }
 }
 
+/// Whether this process read something from the disk since [[blocks_read]] was `before`.
+pub fn reads_disk(before: i64) -> bool needs { Sys } { std.os.target() is .Linux && (Sys.warm_begun() != 0 || Sys.blocks_read() > before) }
+
+pub fn blocks_read() -> i64 needs { Sys } { if std.os.target() is .Linux { Sys.blocks_read() } else { 0 } }
+
 /// Starting a thread and giving it memory costs as much as reading a few files.
 pub const FIRST_HELPERS: u64 = 3
 
-/// A thread has at most this many files open at a time: two for a long path, and one to read.
+/// A thread has at most this many files open at a time besides [[folders_to_hold]]: two for a long path,
+/// and one to read.
 priv const FILES_EACH: u64 = 3
+
+/// How many folders a thread keeps open, to reach what is in them without going through their whole path.
+/// None where few files may be open.
+pub fn folders_to_hold() -> u64 needs { Sys } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let l: Limit = Limit { now: 0, most: 0 }
+    if Sys.getrlimit(7, mut l) == 0 && l.now >= 1024 { 8 } else { 0 }
+}
 
 /// How many helpers `ulimit -n` leaves files for, after the three standard ones. Where [[own_files]]
 /// is forbidden, as in many containers, all threads share them.
@@ -134,7 +180,7 @@ priv fn helpers_by_files() -> u64 needs { Sys } {
     if !(std.os.target() is .Linux) { return MANY }
     let l: Limit = Limit { now: 0, most: 0 }
     if Sys.getrlimit(7, mut l) != 0 || l.now > MANY { return MANY }
-    let threads: u64 = if l.now > 3 { (l.now - 3) / FILES_EACH } else { 0 }
+    let threads: u64 = if l.now > 3 { (l.now - 3) / (FILES_EACH + folders_to_hold()) } else { 0 }
     if threads > 1 { threads - 1 } else { 0 }
 }
 

@@ -54,3 +54,14 @@ priv fn matches_name(rule: NameRule, name: [u8], by_tail: bool) -> bool {
     }
     false
 }
+
+/// The files a folder's listing needs for these rules: regular ones, and with a lone `--include=*TEXT`
+/// only those that end so.
+pub fn NameRules.keep(r: NameRules) -> textlib.Keep {
+    let k: textlib.Keep = textlib.Keep { kind: textlib.DT_REG }
+    if r.rules.len() == 1 && r.rules[0].include {
+        let g: textlib.Glob = textlib.Glob.new(r.rules[0].text)
+        if g.kind is .Suffix { k.ending(g.text[1..]) }
+    }
+    k
+}
