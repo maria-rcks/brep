@@ -358,7 +358,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
                 let rest: u64 = if z > s.offset { z - s.offset + 1 } else { PIECE - (s.offset - start) % PIECE }
                 // Small files get small buffers: clearing memory is most of the cost of reading them.
                 let pieces: u64 = (rest + PIECE - 1) / PIECE
-                if rest < PIECE { rest } else if s.first_only || c.tight { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
+                if rest < PIECE { rest } else if s.first_only || c.tight || (c.count && m.text is .Some(_)) { PIECE } else if pieces * PIECE < BIG_READ { pieces * PIECE } else { BIG_READ }
             }
             .None => if waiting_for_size { if s.buf.len() > LONG_READ && !s.first_only { LONG_READ } else { FIRST_READ } } else { PIECE - filled },
         }

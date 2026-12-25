@@ -20,8 +20,9 @@ priv struct Given {
     context: i64 = -1
     colour: Colour = .Never
     operands: Vec<std.bytes.Bytes>
-    /// Files to read patterns from, once all options are known.
+    /// Pending -f files, read before the next shared stream or after parsing.
     sources: Vec<std.bytes.Bytes>
+    standalone: bool = false
     /// Numbers of the pipes that patterns were read from. A second read finds nothing more there.
     emptied: Vec<i32>
 }
@@ -52,12 +53,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
         }
         if a[1] == '-' { read_long(mut g, mut c, mut rules, args, a, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
     }
-    for name in move std.mem.take(mut g.sources) {
-        let text: std.bytes.Bytes = g.read_file(name, false, args)?
-        if text.len() == 0 { continue }
-        if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
-        g.pattern(text)?
-    }
+    for name in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, args)? }
     settle(move g, move c, move rules, args)?
 }
 
@@ -82,19 +78,18 @@ priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
 /// put back in its place.
 priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, args: Vec<std.bytes.Bytes>) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let input: bool = std.bytes.eq(name, b"-")
-    let number: Option<i32> = if input { .Some(0) } else { open_number(name) }
-    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
-    // Opening some things waits, or counts as reading. Only what is open already can be put back.
-    if number is .Some(n) {
-        for x in g.emptied { if x == n { return std.bytes.Bytes.new() } }
-        let _ = std.os.Libc.fstat(n, mut st) catch { std.os.Errno { .. } => fail Defer {} }
-    } else { st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} } }
-    // A plain file opened by its name starts anew each time.
-    let onto: Option<i32> = if !input && (std.sys.stat_mode(st).to_u32() & 0xF000u32) == 0x8000u32 { .None } else {
-        // A later option can still force handoff. Leave one-shot exclusion lists
-        // untouched, even when opening a FIFO would already wake its writer.
-        if exclusions || number is .None { textlib.try_original("grep", args) }
-        if exclusions { .None } else { number }
+    let onto: Option<i32> = .None
+    if !exclusions && !g.standalone {
+        let number: Option<i32> = if input { .Some(0) } else { open_number(name) }
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        if number is .Some(n) {
+            for x in g.emptied { if x == n { return std.bytes.Bytes.new() } }
+            let _ = std.os.Libc.fstat(n, mut st) catch { std.os.Errno { .. } => fail Defer {} }
+        } else { st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} } }
+        if input || (std.sys.stat_mode(st).to_u32() & 0xF000u32) != 0x8000u32 {
+            if number is .None { textlib.try_original("grep", args) }
+            onto = number
+        }
     }
     let fd: i32 = 0
     if !input { fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} } }
@@ -119,6 +114,10 @@ priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, args: Vec<st
         g.emptied.push(n)
     }
     if !fine { fail Defer {} }
+    if !exclusions && text.len() > 0 {
+        if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
+        g.pattern(text)?
+    }
     text
 }
 
@@ -276,7 +275,17 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
             r.files_named.add(v, false)?
         }
         "exclude-from" => {
-            // Insert these rules here, in order with --include and --exclude.
+            // GNU reopens the list for named operands. A stream is then at EOF.
+            let reopen: bool = if std.bytes.eq(v, b"-") { false } else {
+                let st: std.sys.CStat = textlib.stat_target(v) catch { std.os.Errno { .. } => fail Defer {} }
+                (std.sys.stat_mode(st).to_u32() & 0xF000u32) == 0x8000u32
+            }
+            if !reopen {
+                // Hand off before -f can drain a shared pipe. Without an original,
+                // read earlier pattern files first and leave the stream at EOF.
+                if !g.standalone { textlib.try_original("grep", args); g.standalone = true }
+                for name in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, args)? }
+            }
             let text: std.bytes.Bytes = g.read_file(v, true, args)?
             if std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { fail Defer {} }
             let at: u64 = 0
@@ -286,7 +295,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
                 while to > at && (text.byte(to - 1) == ' ' || (text.byte(to - 1) >= 9u8 && text.byte(to - 1) <= 13u8)) { to -= 1 }
                 if to > at {
                     r.files.add(text.view_range(at, to), false)?
-                    r.files_named.add(text.view_range(at, to), false)?
+                    if reopen { r.files_named.add(text.view_range(at, to), false)? }
                 }
                 at = end + 1
             }
