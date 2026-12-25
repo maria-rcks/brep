@@ -5,6 +5,12 @@ import random; r=random.Random(2); w=['w%d'%r.randrange(10**7) for _ in range(30
 ls -la big | awk '{print "list of", $5, "bytes"}'; n=0 bad=0
 c() { n=$((n+1)); local a b; a=$(G=$R; eval "$1" 2>&1; echo "=$?"); b=$(G=$O; eval "$1" 2>&1; echo "=$?"); [ "$(sed "s#^$R:#grep:#;s#/fd/[0-9]*#/fd/N#" <<< "$a")" = "$(sed "s#^$O:#grep:#;s#/fd/[0-9]*#/fd/N#" <<< "$b")" ] || { bad=$((bad+1)); echo "DIFF $1"; diff <(echo "$a") <(echo "$b") | head -5 | cut -c1-150; }; }
 g() { (exec -a grep $G "$@"); }
+# A pipe must reach the original intact, even when a later option needs it.
+c "g --exclude=t baz t <&-"
+c "g --include=t --exclude-from=p baz t <&-"
+c "g --exclude-from=p --include=t baz t"
+c "g -rlE --exclude-from=<(echo t) '(\\bbaz\\b)\\1?' ."
+c "echo t | g -rl --exclude-from=/dev/stdin -P 'baz' ."
 for x in "" "-w "; do # -w goes to the original
   c "cat big | g $x-Fxf - all | md5sum"; c "cat big | g $x-Fxf /dev/stdin all | md5sum"; c "g $x-Fxf <(cat big) all | md5sum"; c "g $x-Ff <(head -c 1100000 big) all | md5sum"
   c "(echo foo; sleep .3; echo bar) | g $x-f - t"; c "g $x-f <(echo foo; sleep .3; echo bar) t"; c "cat p | g $x-f - - "; c "cat p | g $x-f - t -"; c "cat p | g $x-f /dev/stdin t -"; c "cat p | g $x-f - -f - t"; c "cat p | g $x-f /dev/stdin -f - t -"; c "cat p | g $x-f - -f /dev/stdin t"

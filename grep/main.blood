@@ -41,6 +41,7 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
         s.name.clear()
         let input: bool = std.bytes.eq(name, b"-")
         if input { s.name.push_str("(standard input)") } else { s.name.push_bytes(name) }
+        s.input = input
         s.show_name = c.with_name ?? false
         if input {
             let _ = s.open_file(c, p.matching, mut o, p.rules, 0, true)

@@ -81,8 +81,6 @@ pub shareable extern service Sys {
     /// original, and -1 when it fails.
     @target(os = "linux")
     fn ask_original(@ptr argv: [u64], @ptr data: [u8], size: i64) -> i32 = "core_ask_original";
-    @target(os = "linux")
-    fn has_original() -> i32 = "core_has_original";
     /// From scan.c: whether there is a letter whose other case has another length.
     @target(os = "linux")
     fn has_uneven(@ptr data: [u8], size: u64) -> i32 = "core_has_uneven";

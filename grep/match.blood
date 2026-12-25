@@ -311,6 +311,46 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys, std.os.Libc } {
     if m.is_uneven(data) { return m.lines(mut w, data, .None).len() }
     if m.every && m.lines is .None { return std.bytes.count_byte(data, '\n') }
+    // A single literal cannot span lines. Count directly even in blocks too
+    // small for the engine, without collecting hits or building a matcher.
+    if m.text is .Some(text) {
+        let size: u64 = text.len()
+        let at: u64 = 0
+        let total: u64 = 0
+        if size >= 5 && size <= 8 && data.len >= 256 {
+            // Compare the first and last four bytes at 32 possible starts together.
+            let end: u64 = size - 4
+            let carry: u64 = 0
+            while at + 32 + size - 1 <= data.len {
+                let first: simd<u8, 32> = std.simd.u8x32.load(data, at)
+                let lo: simd<bool, 32> = (first == text[0])
+                    & (std.simd.u8x32.load(data, at + 1) == text[1])
+                    & (std.simd.u8x32.load(data, at + 2) == text[2])
+                    & (std.simd.u8x32.load(data, at + 3) == text[3])
+                let hi: simd<bool, 32> = (std.simd.u8x32.load(data, at + end) == text[end])
+                    & (std.simd.u8x32.load(data, at + end + 1) == text[end + 1])
+                    & (std.simd.u8x32.load(data, at + end + 2) == text[end + 2])
+                    & (std.simd.u8x32.load(data, at + end + 3) == text[end + 3])
+                let hits: u64 = (lo & hi).bitmask().to_u64()
+                let breaks: u64 = (first == '\n').bitmask().to_u64()
+                // A match borrows until the next newline. Only the first on
+                // each line sets its own bit. Carry the borrow across blocks.
+                let bits: u64 = breaks.wrapping_sub(hits + carry)
+                total += (bits & hits).popcount()
+                carry = bits >> 63
+                at += 32
+                // With few matches, probing just two bytes is cheaper.
+                if at == 1024 && total < 2 { break }
+            }
+            if carry != 0 { at = std.bytes.find_byte(data, at, data.len, '\n') + 1 }
+            if at >= data.len { return total }
+        }
+        let (k1, k2) = if size > 1 { std.bytes.find_pair_offsets(text) } else { (0u64, 0u64) }
+        let probe: bgrep.LitScanProbe = bgrep.LitScanProbe {
+            has_pair: k1 != k2, k1, k2, c1: text[k1], c2: text[k2], m1: 0u8, m2: 0u8,
+        }
+        return total + bgrep.count_literal_lines_simd(data[at..], text, probe)
+    }
     if m.lines is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
     if choice is .Exact { return m.lines(mut w, data, .None).len() }

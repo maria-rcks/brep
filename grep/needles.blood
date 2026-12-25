@@ -192,7 +192,7 @@ priv fn Tree.places(t: Tree, n: Node, fold: bool, mut out: Vec<Place>) -> bool {
     if set.neg || set.classes != 0u32 { return false }
     for i in 0..set.hi.len() { if set.hi[i] >= 128u32 { return false } }
     for c: u32 in 0u32..128u32 {
-        if !ascii_in_set(set, c) { continue }
+        if c == 10u32 || !ascii_in_set(set, c) { continue }
         p.add(c)
         if fold {
             if (c | 32u32) is 105u32 | 115u32 { return false }

@@ -64,7 +64,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
         o = std.mem.replace(mut w.out, textlib.Out.empty())
         return
     }
-    m.build()
+    if !(c.count && c.most == std.u64.MAX && m.text is .Some(_)) { m.build() }
     let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
     let crew: textlib.Crew = textlib.Crew.new(w, threads, c.group, .None)

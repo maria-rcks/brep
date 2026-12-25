@@ -78,6 +78,8 @@ pub struct Search {
     /// Offset in the file of `buf[have]`.
     offset: u64
     after_last: u64
+    /// Standard input was requested. A named file can also open as fd 0.
+    input: bool
     /// Whether a large file may be left to [[Hunt.parts]], and the size of the one that was.
     may_split: bool
     large: u64
@@ -91,7 +93,7 @@ pub fn Search.new() -> Search {
     Search {
         buf: std.bytes.Bytes.new(), hits: [], have: 0, work: MatchWork.new(), name: std.bytes.Bytes.new(), show_name: false,
         last_out: .None, pending: 0, left: 0, lines: 0, counted_to: 0, quiet: false, first_only: false, bad_text: false,
-        offset: 0, after_last: 0, may_split: false, large: 0, ahead: 0, nothing: false,
+        offset: 0, after_last: 0, input: false, may_split: false, large: 0, ahead: 0, nothing: false,
     }
 }
 
@@ -401,7 +403,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             got = (s.have - fresh).to_i64()
         }
         // Standard input stays where the original leaves it, for whoever reads on.
-        if regular && fd != 0 && got > 0 && got.to_u64() < want && !ended && later == 0 {
+        if regular && !s.input && got > 0 && got.to_u64() < want && !ended && later == 0 {
             let more: i64 = read_some(fd, mut s.buf.slice_mut(s.have, fresh + want))
             if more > 0 { s.ahead = more.to_u64() } else if more < 0 {
                 later = more
@@ -617,7 +619,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     }
     let kind: FileType = type_of(st)
     if !named && kind is .Device { return .Searched }
-    if named && fd != 0 && !(c.implied_root && kind is .Folder) {
+    if named && !s.input && !(c.implied_root && kind is .Folder) {
         if (if kind is .Folder { r.folders_named } else { r.files_named }).skips(s.name, true) { return .Searched }
     }
     if named && kind is .Folder && c.recursive { return .Folder }
@@ -637,12 +639,12 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     }
     let start: u64 = 0
     let seekable: bool = true
-    if fd == 0 {
+    if s.input {
         let here: i64 = textlib.Sys.seek(0, 0, 1)
         if here < 0 { seekable = false } else { start = here.to_u64() }
     }
     let size: Option<u64> = if kind is .Regular && std.sys.stat_size(st) > 0 { .Some(std.sys.stat_size(st).to_u64()) } else { .None }
-    if fd != 0 && s.leaves(fd, size) { return .Searched }
+    if !s.input && s.leaves(fd, size) { return .Searched }
     let r: Outcome = s.run(c, m, mut o, fd, size, false, start)
     if o.quit { return .Searched }
     if c.count {
@@ -653,7 +655,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     }
     if r.selected > 0 { o.matched = true }
     if c.listing is .None {
-        if fd == 0 { s.leave_input(c, mut o, r, seekable) }
+        if s.input { s.leave_input(c, mut o, r, seekable) }
     } else if (r.selected > 0) == (c.listing is .Matching) {
         c.put_name(mut o.data, s.name, '\n')
         o.room()

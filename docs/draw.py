@@ -13,6 +13,8 @@ TITLES = {
     'source tree, few hits, one core': 'A rare name in the tree, on one core', 'source tree, a|b': 'Either of two names in the tree', 'source tree, a|b, any case': 'The same, upper or lower case', 'source tree, many hits': 'A common word in the tree',
     'source tree, no fixed text': 'A pattern without any fixed text in the tree', 'source tree, text past ASCII': 'A word with an umlaut in the tree', 'source tree, Unicode word': 'A pattern for words with an umlaut', 'source tree, some files': 'Only in header files',
     'one large file, few hits': 'Search a large log', 'one large file, many hits': 'A common word in a large log', 'one large file, a|b': 'Either of two words in a large log', 'one large file, parts of lines': 'Only the matching parts, from a large log',
+    'one 80 KB file, count lines': 'Count matching lines in a file',
+    'one large file, count lines': 'Count matching lines in a large log', 'one large file, count lines on one core': 'Count matching lines on one core',
     'find: 40 files': 'Find in a folder of 40 files', 'find: 24,000 files by name': 'Find among thousands of files', 'find: source tree by name': 'Find files by name in a source tree', 'find: part of it, cold': 'The same in one folder, not read since the start',
     'find: source tree by name, one core': 'Find by name on one core', 'find: source tree, all files': 'List every file of the tree', 'find: source tree, by size': 'Find large files', 'find: two levels': 'List folders two levels deep'}
 CHART = ['one small file', '40 files', 'source tree, few hits', 'one large file, few hits', 'find: 40 files', 'find: source tree by name']
