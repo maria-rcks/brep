@@ -81,10 +81,12 @@ pub fn compile(c: Options) -> Pattern fails { Unsupported } {
             needle = std.bytes.of_str(info.required_literals[0].text)
         }
         let pair: regex.FastLitPair = regex.fast_lit_pair_new(needle)
-        parsed.clear_lazy()
+        // Only a presence check can ignore how a repetition chooses its end.
+        let need_spans: bool = c.only || c.mode is .Matches
+        if !need_spans { parsed.clear_lazy() }
         let how: regex.CompileOptions = regex.CompileOptions { word: c.word, budget: .Runtime }
         let later: Option<regex.Matcher> = .None
-        if (c.only || c.mode is .Matches) && std.bytes.find(source, 0, source.len, b"\\A") < source.len {
+        if need_spans && std.bytes.find(source, 0, source.len, b"\\A") < source.len {
             later = .Some(regex.Matcher.from_parsed(regex.parse_runtime(later_pattern(source)?)?, how)?)
         }
         let re: regex.Matcher = regex.Matcher.from_parsed(parsed, how)?
@@ -242,6 +244,7 @@ priv fn File.scan(mut f: File, c: Options, p: Pattern, mut o: textlib.Out, path:
         if c.mode is .Lines && f.binary is .Some(offset) {
             if label.len > 0 { o.data.push_bytes(label); o.data.push_str(": ") }
             o.data.push_str("binary file matches (found \"\\0\" byte around offset $offset)\n")
+            o.room()
             return true
         }
         if groups {
@@ -258,7 +261,15 @@ priv fn File.scan(mut f: File, c: Options, p: Pattern, mut o: textlib.Out, path:
     false
 }
 
-pub fn search(c: Options, p: Pattern, mut o: textlib.Out, mut buf: std.bytes.Bytes, path: [u8], named: bool, fd: i32) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+pub fn search(c: Options, p: Pattern, mut o: textlib.Out, mut buf: std.bytes.Bytes, path: [u8], named: bool, fd: i32, output: Option<(u64, u64)>) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    // Redirected stdin can alias regular stdout just like an opened path.
+    if output is .Some(id) {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let _ = std.os.Libc.fstat(fd, mut st) catch {
+            std.os.Errno { code } => { trouble(c, mut o, path, code); return }
+        }
+        if id.0 == std.sys.stat_dev(st) && id.1 == std.sys.stat_ino(st) { return }
+    }
     let label: [u8] = if c.names ?? (!named || c.paths.len() > 1) { path } else { b"" }
     let f: File = File {}
     let have: u64 = 0

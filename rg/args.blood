@@ -240,10 +240,10 @@ pub fn options(args: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Env, std.o
     // ripgrep applies all --iglob rules after all -g rules, preserving
     // argument order within each group.
     for g in move insensitive { c.globs.push(g) }
+    // ripgrep folds discovered ignore files only. Explicit rules stay case-sensitive.
     if ignore_files {
         for path in extra { parse_rules(mut c.extra, read_list(path, false)?, 0, 0)? }
     }
-    if c.fold_ignore { for j in 0..c.extra.len() { c.extra[j].fold = true } }
     if c.invert && c.mode is .Matches { c.mode = .Count }
     else if c.only && c.mode is .Count { c.mode = .Matches }
     if c.mode is .Lines && !c.quiet { c.before = before ?? both; c.after = after ?? both }

@@ -34,7 +34,7 @@ pub fn main() -> u8 {
             o.end()
             if o.quit { 0u8 } else if o.failed { 2u8 } else if o.matched { 0u8 } else { 1u8 }
         } catch {
-            Unsupported { why } => { std.os.write_stderr("rg: $why\n"); 2u8 }
+            Unsupported { why } => { o.end(); std.os.write_stderr("rg: $why\n"); 2u8 }
         }
     }
 }
@@ -63,7 +63,7 @@ priv fn run(c: Options, p: Pattern, mut o: textlib.Out) needs { std.os.Libc, tex
         if o.quit { break }
         if std.bytes.eq(path, b"-") {
             if c.mode is .Files { print_path(c, mut o, b"<stdin>") }
-            else { search(c, p, mut o, mut w.buf, b"<stdin>", true, 0)? }
+            else { search(c, p, mut o, mut w.buf, b"<stdin>", true, 0, w.output)? }
             continue
         }
         let status: std.sys.CStat = textlib.stat_target(path) catch {
@@ -92,12 +92,7 @@ priv fn Walk.file(mut w: Walk, c: Options, p: Pattern, mut o: textlib.Out, paren
     if c.mode is .Files { print_path(c, mut o, w.path); return }
     let fd: i32 = textlib.Sys.open_in(parent, name, name.len, if named { 0x80000 } else { 0xA0800 })
     if fd < 0 { trouble(c, mut o, w.path, 0 - fd); return }
-    if w.output is .Some(id) {
-        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
-        let _ = std.os.Libc.fstat(fd, mut st) catch { std.os.Errno { .. } => 0 }
-        if id.0 == std.sys.stat_dev(st) && id.1 == std.sys.stat_ino(st) { textlib.Sys.close_number(fd); return }
-    }
-    search(c, p, mut o, mut w.buf, w.path, named, fd) catch {
+    search(c, p, mut o, mut w.buf, w.path, named, fd, w.output) catch {
         Unsupported { why } => { textlib.Sys.close_number(fd); fail Unsupported { why } }
     }
     textlib.Sys.close_number(fd)
