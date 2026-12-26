@@ -89,6 +89,10 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn reader_gone() -> i32 = "core_reader_gone";
     @target(os = "linux")
+    fn pipe2(mut pair: std.sys.PipePair, flags: i32) -> i32 = "pipe2";
+    @target(os = "linux")
+    fn dup2(fd: i32, onto: i32) -> i32 = "dup2";
+    @target(os = "linux")
     fn memory() -> i32 = "core_memory";
     @target(os = "linux")
     fn put_back(memory: i32, onto: i32, @ptr data: [u8], size: i64, at_end: i32) -> i32 = "core_put_back";

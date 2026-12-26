@@ -21,19 +21,21 @@ priv struct Given {
     colour: Colour = .Never
     operands: Vec<std.bytes.Bytes>
     /// Pending -f files, read before the next shared stream or after parsing.
-    sources: Vec<std.bytes.Bytes>
+    sources: Vec<(u64, std.bytes.Bytes)>
     standalone: bool = false
-    /// Numbers of the pipes that patterns were read from. A second read finds nothing more there.
-    emptied: Vec<i32>
+    /// Keep the bytes until we know whether the original will need them.
+    streams: Vec<Stream>
 }
 
-pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv struct Stream { fd: i32, arg: u64, prefix: u64, input: bool, pipe: bool, data: std.bytes.Bytes }
+
+pub fn read_args(mut args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     for name in ["POSIXLY_CORRECT", "GREP_OPTIONS"] {
         if textlib.is_set(name) { fail Defer {} }
     }
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
-    let g: Given = Given { patterns: [], operands: [], sources: [], emptied: [] }
+    let g: Given = Given { patterns: [], operands: [], sources: [], streams: [] }
     let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8, sorts: locale.sorts }
     let rules: Rules = Rules { files: NameRules.new(utf8, locale.sorts), folders: NameRules.new(utf8, locale.sorts), files_named: NameRules.new(utf8, locale.sorts), folders_named: NameRules.new(utf8, locale.sorts) }
     let i: u64 = 0
@@ -51,10 +53,14 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
             }
             break
         }
-        if a[1] == '-' { read_long(mut g, mut c, mut rules, args, a, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
+        if a[1] == '-' { read_long(mut g, mut c, mut rules, mut args, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
     }
-    for name in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, args)? }
-    settle(move g, move c, move rules, args)?
+    try {
+        for (arg, name) in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, arg, mut args)? }
+        settle(mut g, move c, move rules, mut args)?
+    } catch {
+        Defer { .. } => { if g.streams.len() > 0 { g.hand_over(mut args) }; fail Defer {} },
+    }
 }
 
 priv fn number(v: [u8]) -> u64 fails { Defer } {
@@ -74,30 +80,26 @@ priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
 
 /// Read the patterns for -f or --exclude-from.
 ///
-/// The call may still go to the original, which reads the file again. So what comes out of a pipe is
-/// put back in its place.
-priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, args: Vec<std.bytes.Bytes>) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Defer } {
+/// A pipe stays at EOF, even if a later operand opens it by another name.
+priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, arg: u64, mut args: Vec<std.bytes.Bytes>) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let input: bool = std.bytes.eq(name, b"-")
     let onto: Option<i32> = .None
+    let pipe: bool = false
     if !exclusions && !g.standalone {
         let number: Option<i32> = if input { .Some(0) } else { open_number(name) }
         let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
         if number is .Some(n) {
-            for x in g.emptied { if x == n { return std.bytes.Bytes.new() } }
             let _ = std.os.Libc.fstat(n, mut st) catch { std.os.Errno { .. } => fail Defer {} }
         } else { st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} } }
-        if input || (std.sys.stat_mode(st).to_u32() & 0xF000u32) != 0x8000u32 {
-            if number is .None { textlib.try_original("grep", args) }
+        let mode: u32 = std.sys.stat_mode(st).to_u32() & 0xF000u32
+        pipe = mode == 0x1000u32
+        if input || mode != 0x8000u32 {
+            if number is .None { g.hand_over(mut args) }
             onto = number
         }
     }
     let fd: i32 = 0
     if !input { fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} } }
-    let memory: i32 = -1
-    if onto is .Some(_) {
-        memory = textlib.Sys.memory()
-        if memory < 0 { fail Defer {} }
-    }
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     let fine: bool = true
     while true {
@@ -108,17 +110,22 @@ priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, args: Vec<st
         if got <= 0 { fine = got == 0; break }
     }
     if !input { std.os.close_quiet(std.os.from_raw(fd)) }
+    if exclusions {
+        if !fine { fail Defer {} }
+        return text
+    }
+    if fine && text.len() > 0 {
+        let end: u64 = text.len()
+        if text.byte(end - 1) == '\n' { end -= 1 }
+        g.pattern(text.view_range(0, end)) catch { Defer { .. } => { fine = false } }
+    }
     if onto is .Some(n) {
-        // Without its input the original would give a wrong answer.
-        if textlib.Sys.put_back(memory, n, text.view_of(), text.len().to_i64(), if input { 0 } else { 1 }) == 0 { textlib.Sys.exit_now(2) }
-        g.emptied.push(n)
+        if text.len() == 0 && fine { return std.bytes.Bytes.new() }
+        let prefix: u64 = args[arg].len() - name.len
+        g.streams.push(Stream { fd: n, arg, prefix, input, pipe, data: move text })
     }
     if !fine { fail Defer {} }
-    if !exclusions && text.len() > 0 {
-        if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
-        g.pattern(text)?
-    }
-    text
+    std.bytes.Bytes.new()
 }
 
 /// The number in `/dev/fd/N` and its like.
@@ -158,16 +165,16 @@ priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a:
                 v.push_bytes(args[i])
                 i += 1
             }
-            take_value(mut g, mut c, b, v)?
+            take_value(mut g, mut c, b, v, i - 1)?
             return
         }
         take_flag(mut g, mut c, b)?
     }
 }
 
-priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8]) fails { Defer } {
+priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8], arg: u64) fails { Defer } {
     if b == 'e' { g.pattern(v)?; return }
-    if b == 'f' { g.have_pattern = true; g.sources.push(std.bytes.Bytes.from_vec(v.to_vec())); return }
+    if b == 'f' { g.have_pattern = true; g.sources.push((arg, std.bytes.Bytes.from_vec(v.to_vec()))); return }
     let n: u64 = number(v)?
     if b == 'A' { c.after = n.to_i64() }
     else if b == 'B' { c.before = n.to_i64() }
@@ -201,7 +208,8 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else { fail Defer {} }
 }
 
-priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, mut args: Vec<std.bytes.Bytes>, mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    let a: [u8] = args[i - 1].view_of()
     let eq: u64 = std.bytes.find_byte(a, 2, a.len, '=')
     let name: str = std.bytes.to_str(a[2..eq]) catch { std.Malformed { .. } => fail Defer {} }
     let has_value: bool = eq < a.len
@@ -260,12 +268,12 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         i += 1
     }
     match name {
-        "after-context" => take_value(mut g, mut c, 'A', v)?,
-        "before-context" => take_value(mut g, mut c, 'B', v)?,
-        "context" => take_value(mut g, mut c, 'C', v)?,
-        "max-count" => take_value(mut g, mut c, 'm', v)?,
-        "regexp" => take_value(mut g, mut c, 'e', v)?,
-        "file" => take_value(mut g, mut c, 'f', v)?,
+        "after-context" => take_value(mut g, mut c, 'A', v, i - 1)?,
+        "before-context" => take_value(mut g, mut c, 'B', v, i - 1)?,
+        "context" => take_value(mut g, mut c, 'C', v, i - 1)?,
+        "max-count" => take_value(mut g, mut c, 'm', v, i - 1)?,
+        "regexp" => take_value(mut g, mut c, 'e', v, i - 1)?,
+        "file" => take_value(mut g, mut c, 'f', v, i - 1)?,
         "include" => {
             r.files.add(v, true)?
             r.files_named.add(v, true)?
@@ -284,9 +292,9 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
                 // Hand off before -f can drain a shared pipe. Without an original,
                 // read earlier pattern files first and leave the stream at EOF.
                 if !g.standalone { textlib.try_original("grep", args); g.standalone = true }
-                for name in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, args)? }
+                for (arg, name) in move std.mem.take(mut g.sources) { let _ = g.read_file(name, false, arg, mut args)? }
             }
-            let text: std.bytes.Bytes = g.read_file(v, true, args)?
+            let text: std.bytes.Bytes = g.read_file(v, true, 0, mut args)?
             if std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { fail Defer {} }
             let at: u64 = 0
             while at < text.len() {
@@ -310,10 +318,51 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
     }
 }
 
-/// From here on the call stays with us. Input that patterns were read from is at its end, also for a
-/// file named `-`.
-priv fn Given.leave_input(g: Given) needs { textlib.Sys } {
-    for x in g.emptied { if x == 0 { let _ = textlib.Sys.seek(0, 0, 2) } }
+/// Only prepare a replay when handing over. Opening a memory file by name
+/// starts at byte zero even after a seek. When the descriptor is also an
+/// operand, replay through a pipe so GNU sees EOF on the second open.
+priv fn Given.hand_over(mut g: Given, mut args: Vec<std.bytes.Bytes>) needs { std.os.Libc, textlib.Sys } {
+    let rewound: bool = false
+    let restore: Vec<(i32, i32)> = []
+    for s in move std.mem.take(mut g.streams) {
+        if s.data.len() == 0 { continue }
+        let onto: i32 = s.fd
+        let shared: bool = false
+        for path in g.operands {
+            if open_number(path) is .Some(n) { if n == s.fd { shared = true; break } }
+        }
+        if shared {
+            onto = textlib.Sys.copy_number(s.fd)
+            if onto < 0 { textlib.Sys.exit_now(2) }
+            let pair: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
+            if s.pipe && s.data.len() <= 0x7FFFFFFF && textlib.Sys.pipe2(mut pair, 0x80800) == 0 {
+                // F_SETPIPE_SZ. Never wait for a reader that hasn't started.
+                let room: i32 = std.os.Libc.fcntl(pair.write, 1031, s.data.len().to_i32()) catch { std.os.Errno { .. } => -1 }
+                let wrote: i64 = if room < s.data.len().to_i32() { -1 } else {
+                    std.os.Libc.write(pair.write, s.data.view_of()) catch { std.os.Errno { .. } => -1 }
+                }
+                std.sys.close_raw(pair.write)
+                let ready: bool = wrote == s.data.len().to_i64() && textlib.Sys.dup2(pair.read, s.fd) == s.fd
+                std.sys.close_raw(pair.read)
+                if ready { restore.push((onto, s.fd)); continue }
+            }
+            // Too large for a pipe, or seekable stdin. Change only the -f
+            // argument, leaving the operand on the original descriptor.
+            args[s.arg].truncate(s.prefix)
+            args[s.arg].push_str("/proc/self/fd/${onto}")
+        }
+        if onto == 0 && s.input { rewound = true }
+        let memory: i32 = textlib.Sys.memory()
+        if memory < 0 || textlib.Sys.put_back(memory, onto, s.data.view_of(), s.data.len().to_i64(), if s.input { 0 } else { 1 }) == 0 { textlib.Sys.exit_now(2) }
+    }
+    textlib.try_original("grep", args)
+    // With no original we may continue here, for example with many patterns.
+    for (saved, fd) in restore {
+        if textlib.Sys.dup2(saved, fd) < 0 { textlib.Sys.exit_now(2) }
+        std.sys.close_raw(saved)
+    }
+    if rewound { let _ = textlib.Sys.seek(0, 0, 2) }
+    g.standalone = true
 }
 
 /// From this many whole lines on, a table is quicker than looking for each.
@@ -326,7 +375,7 @@ priv const MANY_PATTERNS: u64 = 8
 priv const MANY_IN_FOLDERS: u64 = 64
 
 /// How the options act on each other, as in GNU grep's `main`.
-priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn settle(mut g: Given, move c: Settings, move rules: Rules, mut args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let from: u64 = 0
     if !g.have_pattern {
         if g.operands.len() == 0 { fail Defer {} }
@@ -393,7 +442,6 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
     if (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
         for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
         let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
-        g.leave_input()
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
@@ -403,7 +451,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
     // The original is much quicker with many. In folders it has only one thread, so there it takes more.
     // Without it we answer all the same.
     let many: u64 = if c.recursive { MANY_IN_FOLDERS } else if tree.all_literal { if g.fold { MANY_FOLDED } else { MANY_TEXTS } } else { MANY_PATTERNS }
-    if tree.patterns > many { textlib.try_original("grep", args) }
+    if tree.patterns > many && !g.standalone { g.hand_over(mut args) }
     // glibc carries over what it learned from other lines, and then finds other text.
     if (spans || g.whole_line) && c.utf8 && tree.edges && tree.patterns > 1 { fail Defer {} }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
@@ -415,6 +463,5 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules, args: Vec<std
         if g.whole_line { matching.asks.push("-x") }
         for p in g.patterns { matching.asks.push("-e"); matching.asks.push(p.clone()) }
     }
-    g.leave_input()
     Plan { settings: c, matching, rules, files }
 }

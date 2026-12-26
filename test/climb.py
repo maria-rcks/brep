@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""climb.py OUT [ROW...]: times grep and find beside the best alternatives, in turn, on one machine.
+"""climb.py [--second] OUT [ROW...]: times grep and find beside the best alternatives, in turn, on one machine.
 
 Every row runs the same search with each tool, output read through a pipe, and checks stdout and exit status
 against GNU on every timed run (allowing other tools to print files out of order). Writes OUT.json and OUT.md.
@@ -7,14 +7,18 @@ against GNU on every timed run (allowing other tools to print files out of order
   BIN     folder with ours as `grep` and `find`; OLD, a second one to compare with, is optional
   OPP     folder with what opponents.sh fetches; missing opponents are skipped. GNU, git and BusyBox use /usr/bin
   TREES   folder with the trees `linux` and `node2`; made-up files go to TREES/made
-  SECOND  set to 1 for the second set of inputs: another tree, other sizes and 4 cores
+  SECOND  set to 1 or pass --second for the second set of inputs, another tree, other sizes and 4 cores
   COMMIT  what was built, for the record
   TIMES   that many times the usual runs, and without the opponents: to compare OLD and BIN closely
 """
 import collections, datetime, json, os, platform, random, re, shutil, statistics, subprocess, sys, tempfile, time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs'))
+from draw import NAMES, WORKLOADS, verdict, workload
+
 OPP, TREES, BIN = os.environ['OPP'], os.environ['TREES'], os.environ['BIN']
-OLD, SECOND, TIMES = os.environ.get('OLD'), bool(os.environ.get('SECOND')), int(os.environ.get('TIMES', '1'))
+OLD, SECOND, TIMES = os.environ.get('OLD'), os.environ.get('SECOND') == '1' or '--second' in sys.argv[1:], int(os.environ.get('TIMES', '1'))
+WORK = WORKLOADS[SECOND]
 MADE = f'{TREES}/made{2 if SECOND else ""}'
 TREE = 'node2' if SECOND else 'linux'
 ENV = {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/bin', 'HOME': '/tmp'}
@@ -30,11 +34,11 @@ def make():
     if os.path.exists(f'{MADE}/done'): return
     shutil.rmtree(MADE, ignore_errors=True)
     os.makedirs(f'{MADE}/few'); os.makedirs(f'{MADE}/many')
-    k = 3 if SECOND else 1
+    k = WORK['scale']
     open(f'{MADE}/small.ts', 'w').write(text(14 * k, 1) + 'needle_here\n')
     open(f'{MADE}/mid.ts', 'w').write(text(1200 * k, 2) + 'needle_here\n')
-    for i in range(40 * k): open(f'{MADE}/few/f{i}.ts', 'w').write(text(5 + i, 100 + i) + ('needle_here\n' if i == 7 else ''))
-    for i in range(24000 // k):
+    for i in range(WORK['few']): open(f'{MADE}/few/f{i}.ts', 'w').write(text(5 + i, 100 + i) + ('needle_here\n' if i == 7 else ''))
+    for i in range(WORK['many']):
         d = f'{MADE}/many/d{i % 300}' + ('/sub' if i % 2 else ''); os.makedirs(d, exist_ok=True)
         open(f'{d}/f{i}.{"tsx" if i % 5 == 0 else "ts"}', 'w').write(text(20 * k, 1000 + i) + ('needle_here\n' if i % 9000 == 5 else ''))
     block = text(200000, 7)
@@ -90,8 +94,8 @@ def files(args, fd, where, **k):
 
 
 T = TREE
-P = dict(few='raw_copy_from_user', two='raw_copy_from_user|schedule_timeout_idle', shape='[A-Z]{5}[0-9]{4}_[a-z]+', many='return', uni='Müller', cls=r'\bM\w+ller\b', inc='*.h', name='*.c', part='linux/fs') if not SECOND else \
-    dict(few='NodeMainInstance', two='NodeMainInstance|uv_fs_poll_getpath', shape='[A-Z]{4}[0-9]{3}_[A-Z]+', many='const', uni='naïve', cls=r'\bna\w+ve\b', inc='*.cc', name='*.js', part='node2/deps/v8/src')
+P = dict(few='raw_copy_from_user', two='raw_copy_from_user|schedule_timeout_idle', shape='[A-Z]{5}[0-9]{4}_[a-z]+', many='return', uni='Müller', cls=r'\bM\w+ller\b', name='*.c', part='linux/fs') if not SECOND else \
+    dict(few='NodeMainInstance', two='NodeMainInstance|uv_fs_poll_getpath', shape='[A-Z]{4}[0-9]{3}_[A-Z]+', many='const', uni='naïve', cls=r'\bna\w+ve\b', name='*.js', part='node2/deps/v8/src')
 ROWS = collections.OrderedDict([
     ('one small file', lambda: search('n', 'needle_here', ['small.ts'], cwd=MADE, runs=200)),
     ('one 80 KB file, count lines', lambda: search('c', 'const', ['mid.ts'], cwd=MADE, runs=60)),
@@ -109,7 +113,7 @@ ROWS = collections.OrderedDict([
     ('source tree, no fixed text', lambda: search('rnE', P['shape'], [T], runs=7)),
     ('source tree, text past ASCII', lambda: search('rn', P['uni'], [T], runs=7)),
     ('source tree, Unicode word', lambda: search('rnE', P['cls'], [T], runs=5)),
-    ('source tree, some files', lambda: search('rn', P['few'], [T], runs=40, include=P['inc'])),
+    ('source tree, some files', lambda: search('rn', P['few'], [T], runs=40, include=WORK['inc'])),
     ('one large file, few hits', lambda: search('n', 'needle_here', ['big.log'], cwd=MADE, runs=7)),
     ('one large file, many hits', lambda: search('n', 'await_9', ['big.log'], cwd=MADE, runs=5)),
     ('one large file, count lines', lambda: search('c', 'const', ['big.log'], cwd=MADE, runs=9)),
@@ -166,13 +170,14 @@ def answer(out, kind):
 
 
 def main():
-    out, only = sys.argv[1], sys.argv[2:]
+    out, *only = [arg for arg in sys.argv[1:] if arg != '--second']
     out = os.path.abspath(out)
     if SECOND: ALL.intersection_update({0, 1, 2, 3}); os.sched_setaffinity(0, ALL)
     make(); rows = {}; disk = {}
     cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')
-    for name, build in ROWS.items():
-        if only and not any(o in name for o in only): continue
+    for key, build in ROWS.items():
+        name = workload(key, SECOND)
+        if only and not any(o in name or o in key for o in only): continue
         row = build(); row['runs'] *= TIMES; cwd = row.get('cwd', TREES); os.chdir(cwd); first = {}
         cmds = {}
         for n, c in row['cmds'].items():
@@ -211,32 +216,20 @@ def main():
     if any(not row['ours']['same'] for row in rows.values()): sys.exit(1)
 
 
-NAMES = {'original': 'GNU', 'ggrep': 'GNU, newest', 'gfind': 'GNU, newest', 'rg': 'ripgrep'}
-
-
-def verdict(r):
-    """Ours against the fastest other with the same answer: its name, its time over ours, and in words."""
-    alt = {n: v['median'] for n, v in r.items() if n not in ('ours', 'old') and v['same']}
-    b = min(alt, key=alt.get); k = alt[b] / r['ours']['median']
-    return b, k, 'WRONG ANSWER' if not r['ours']['order'] else 'level' if 1 / 1.03 <= k <= 1.03 else f'{k:.1f}x faster' if k >= 1.05 else f'{k:.2f}x faster' if k > 1 else f'{1 / k:.1f}x slower' if k <= 1 / 1.05 else f'{1 / k:.2f}x slower'
-
-
 def table(out, rows, disk):
     """Median ms and peak MiB of every tool. In brackets where its answer differs from the original's."""
     f = lambda x: f'{x:.2f}' if x < 100 else f'{x:.0f}'; m = lambda x: f'{x:.1f}' if x < 10 else f'{x:.0f}'; L = []; count = collections.Counter()
     for kind, sizes in disk.items():
-        mine = {n: r for n, r in rows.items() if n.startswith('find') == (kind == 'find')}
+        mine = {n.replace('|', r'\|'): r for n, r in rows.items() if n.startswith('find') == (kind == 'find')}
         tools = ['ours'] + [n for n in sizes if n != 'ours']
-        if SECOND:
-            mine = {n.replace('24,000', '8,000').replace('40 files', '120 files').replace('80 KB', '220 KB'): r for n, r in mine.items()}
-        L += [f'### {kind}', '', '| ms | ' + ' | '.join(NAMES.get(t, 'brep' if t == 'ours' else t) for t in tools) + ' | against the best other |', '|---' * (len(tools) + 2) + '|']
+        L += [f'### {kind}', '', '| ms | ' + ' | '.join(NAMES.get(t, t) for t in tools) + ' | against the best other |', '|---' * (len(tools) + 2) + '|']
         for name, r in mine.items():
-            b, k, words = verdict(r); count['faster' if 'faster' in words else words if words in ('level', 'WRONG ANSWER') else 'slower'] += 1
-            L.append(f'| {name} | ' + ' | '.join('' if t not in r else f(r[t]['median']) if r[t]['same'] else f"({f(r[t]['median'])})" for t in tools) + f' | {words} ({NAMES.get(b, b)}) |')
-        L += ['', '| peak MiB | ' + ' | '.join(NAMES.get(t, 'brep' if t == 'ours' else t) for t in tools) + ' |', '|---' * (len(tools) + 1) + '|']
+            result, words, other = verdict(r); count[result] += 1
+            L.append(f'| {name} | ' + ' | '.join('' if t not in r else f(r[t]['median']) if r[t]['same'] else f"({f(r[t]['median'])})" for t in tools) + f' | {words} ({other}) |')
+        L += ['', '| peak MiB | ' + ' | '.join(NAMES.get(t, t) for t in tools) + ' |', '|---' * (len(tools) + 1) + '|']
         for name, r in mine.items(): L.append(f'| {name} | ' + ' | '.join('' if t not in r else m(r[t]['mb']) for t in tools) + ' |')
         L += ['| program on disk (MB) | ' + ' | '.join(m(sizes[t] / 1e6) for t in tools) + ' |', '']
-    L.append(f"Fastest of all in {count['faster']} of {sum(count.values())} rows, level in {count['level']}, behind in {count['slower']}." + (f" WRONG in {count['WRONG ANSWER']}." if count['WRONG ANSWER'] else ''))
+    L.append(f"Fastest of all in {count['fastest']} of {sum(count.values())} rows, tied in {count['tied']}, behind in {count['behind']}." + (f" WRONG in {count['wrong']}." if count['wrong'] else ''))
     open(out + '.md', 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 
 

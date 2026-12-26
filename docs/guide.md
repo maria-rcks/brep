@@ -10,7 +10,7 @@ Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five se
 
 ## Known faults
 
-- With `-f -` or `-f <(...)`, `/dev/stdin` as a file to search shows the patterns, and a folder as standard input gives no error.
+- With `-f -`, a folder as standard input can give no error.
 - `-f -` on a non-blocking pipe that is still open can take the patterns that have arrived for all of them.
 
 ## Build

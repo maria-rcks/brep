@@ -6,7 +6,7 @@ pub const VERSION: str = "brep grep 0.1.0"
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
-        let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
+        let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(mut args)?) } catch { Defer { .. } => .None } }
         match move plan {
             .Some(p) => p.run(),
             .None => without_us(args),
