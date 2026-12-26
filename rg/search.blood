@@ -1,0 +1,326 @@
+/// Search complete lines. The partial line at the end of a read waits for the next.
+namespace brg
+
+pub struct Pattern {
+    literal: Vec<u8> = []
+    pair: regex.FastLitPair = regex.FastLitPair {}
+    re: Option<regex.Matcher> = .None
+    later: Option<regex.Matcher> = .None
+}
+
+/// Selection checks a line on its own. Span extraction also sees whether
+/// the line starts the file. On subsequent lines \A can never hold.
+priv fn later_pattern(source: str) -> str fails { Unsupported } {
+    let data: [u8] = source
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len {
+        if data[at] == '\\' && at + 1 < data.len {
+            if data[at + 1] == 'A' { out.push_str("(?:\\b\\B)") }
+            else { out.push_bytes(data[at..at + 2]) }
+            at += 2
+        } else { out.push_byte(data[at]); at += 1 }
+    }
+    out.to_str() catch { std.Malformed { .. } => fail Unsupported { why: "invalid UTF-8" } }
+}
+
+/// A required literal can skip whole lines even for a regex. Any candidate
+/// from the regex prefilter still needs to be checked against its own line.
+priv fn Pattern.candidate(p: Pattern, data: [u8], at: u64) -> u64 {
+    let m: u64 = p.literal.len()
+    if m == 0 {
+        if p.re is .Some(re) { return re.next_candidate(data, at, data.len) }
+        return at
+    }
+    if m > data.len - at { return data.len }
+    let stop: u64 = data.len - m + 1
+    let pos: u64 = regex.fast_lit_find_from(data, at, stop, p.literal, p.pair)
+    if pos == stop { data.len } else { pos }
+}
+
+pub fn compile(c: Options) -> Pattern fails { Unsupported } {
+    if c.mode is .Files { return Pattern {} }
+    let expr: std.bytes.Bytes = std.bytes.Bytes.new()
+    let literal: bool = c.patterns.len() == 1 && !c.fold && !c.smart && !c.word && !c.whole
+    if c.whole { expr.push_str("^(?:") }
+    for i in 0..c.patterns.len() {
+        let p: [u8] = c.patterns[i].view_of()
+        if !std.bytes.is_valid_utf8(p) { fail Unsupported { why: "patterns must be UTF-8" } }
+        if i > 0 { expr.push_byte('|') }
+        if c.patterns.len() > 1 { expr.push_str("(?:") }
+        for b in p {
+            if b == '\n' { fail Unsupported { why: "multiline patterns are unsupported" } }
+            if b == 0 && !c.text { fail Unsupported { why: "binary pattern unsupported" } }
+            let meta: [u8] = b"\\.*+?[](){}^$|"
+            if std.bytes.find_byte(meta, 0, meta.len, b) < meta.len {
+                if c.fixed { expr.push_byte('\\') } else { literal = false }
+            }
+            expr.push_byte(b)
+        }
+        if c.patterns.len() > 1 { expr.push_byte(')') }
+    }
+    if literal && (expr.len() > 0 || (!c.only && !(c.mode is .Matches))) {
+        let needle: [u8] = c.patterns[0].view_of()
+        return Pattern { literal: needle.to_vec(), pair: regex.fast_lit_pair_new(needle) }
+    }
+    if c.whole { expr.push_str(")$") }
+    let source: str = expr.to_str() catch { std.Malformed { .. } => fail Unsupported { why: "invalid UTF-8" } }
+    try {
+        let parsed: regex.Parsed = regex.parse_runtime(source)?
+        let info: regex.PatternInfo = parsed.info()
+        if info.has_lookaround || info.literal_newline_at is .Some(_) || (!c.text && info.literal_nul_at is .Some(_)) {
+            fail Unsupported { why: "lookaround, newline or binary pattern unsupported" }
+        }
+        if c.fold || (c.smart && !info.has_upper_literal) {
+            source = "(?i)$source"
+            parsed = regex.parse_runtime(source)?
+            info = parsed.info()
+        }
+        let needle: Vec<u8> = []
+        // The required runs form a disjunction. No single arm is mandatory.
+        if info.required_literals.len() == 1 && !info.required_literals[0].fold {
+            needle = std.bytes.of_str(info.required_literals[0].text)
+        }
+        let pair: regex.FastLitPair = regex.fast_lit_pair_new(needle)
+        // Only a presence check can ignore how a repetition chooses its end.
+        let need_spans: bool = c.only || c.mode is .Matches
+        if !need_spans { parsed.clear_lazy() }
+        let how: regex.CompileOptions = regex.CompileOptions { word: c.word, budget: .Runtime }
+        let later: Option<regex.Matcher> = .None
+        if need_spans && std.bytes.find(source, 0, source.len, b"\\A") < source.len {
+            later = .Some(regex.Matcher.from_parsed(regex.parse_runtime(later_pattern(source)?)?, how)?)
+        }
+        let re: regex.Matcher = regex.Matcher.from_parsed(parsed, how)?
+        Pattern { literal: needle, pair, re: .Some(re), later }
+    } catch { regex.Refused { why, .. } => fail Unsupported { why }, _ => ? }
+}
+
+pub fn trouble(c: Options, mut o: textlib.Out, path: [u8], code: i32) needs { std.os.Libc, textlib.Sys } {
+    o.failed = true
+    if c.silent { return }
+    let msg: std.bytes.Bytes = std.bytes.Bytes.new()
+    msg.push_str("rg: ")
+    msg.push_bytes(path)
+    msg.push_str(": ")
+    if c.serial {
+        msg.push_str("IO error for operation on ")
+        msg.push_bytes(path)
+        msg.push_str(": ")
+    }
+    textlib.push_error_text(mut msg, code)
+    msg.push_str(" (os error $code)\n")
+    o.message(msg, true)
+}
+
+pub fn print_path(c: Options, mut o: textlib.Out, path: [u8]) needs { std.os.Libc, textlib.Sys } {
+    o.matched = true
+    if c.quiet { o.quit = true; return }
+    o.data.push_bytes(path)
+    o.data.push_byte(if c.null { 0u8 } else { '\n' })
+    o.room()
+}
+
+priv fn prefix(c: Options, mut o: textlib.Out, path: [u8], line: u64, sep: u8) {
+    if path.len > 0 {
+        o.data.push_bytes(path)
+        o.data.push_byte(if c.null { 0u8 } else { sep })
+    }
+    if line > 0 && (c.number ?? false) { o.data.push_u64(line); o.data.push_byte(sep) }
+}
+
+priv struct File {
+    lines: u64 = 0
+    selected: u64 = 0
+    matches: u64 = 0
+    binary: Option<u64> = .None
+    history: Vec<std.bytes.Bytes> = []
+    next: u64 = 0
+    last: u64 = 0
+    following: u64 = 0
+}
+
+/// Hold just the most recent -B unprinted lines, including across reads.
+priv fn File.remember(mut f: File, c: Options, line: [u8]) {
+    if c.before == 0 { return }
+    if f.history.len() < c.before { f.history.push(std.bytes.Bytes.new()) }
+    f.history[f.next].clear()
+    f.history[f.next].push_bytes(line)
+    f.next = (f.next + 1) % c.before
+}
+
+priv fn emit(c: Options, mut o: textlib.Out, label: [u8], line: u64, sep: u8, data: [u8]) needs { std.os.Libc, textlib.Sys } {
+    prefix(c, mut o, label, line, sep)
+    o.data.push_bytes(data)
+    o.data.push_byte('\n')
+    o.room()
+}
+
+/// Match spans follow alternative order. With -v the matching lines can
+/// still be printed as context, while selected lines have no spans.
+priv fn spans(c: Options, p: Pattern, mut o: textlib.Out, label: [u8], number: u64, sep: u8, line: [u8], eof: bool) -> u64 needs { std.os.Libc, textlib.Sys } {
+    let n: u64 = 0
+    if p.re is .Some(re) {
+        let found: buf<regex.Span> = if number > 1 && p.later is .Some(other) {
+            regex.pike_find_all_bytes_raw(other, line)
+        } else { regex.pike_find_all_bytes_raw(re, line) }
+        n = found.len()
+        if eof && n > 0 && found.get(n - 1).lo == line.len { n -= 1 }
+        if c.mode is .Lines {
+            for i in 0..n {
+                let m: regex.Span = found.get(i)
+                emit(c, mut o, label, number, sep, line[m.lo..m.hi])
+            }
+        }
+    } else {
+        let at: u64 = 0
+        while at < line.len {
+            let hit: u64 = p.candidate(line, at)
+            if hit == line.len { break }
+            n += 1
+            if c.mode is .Lines { emit(c, mut o, label, number, sep, p.literal) }
+            at = hit + p.literal.len()
+        }
+    }
+    if n == 0 && c.mode is .Lines { emit(c, mut o, label, number, sep, line) }
+    n
+}
+
+priv fn context(c: Options, p: Pattern, mut o: textlib.Out, label: [u8], number: u64, data: [u8], eof: bool) needs { std.os.Libc, textlib.Sys } {
+    if c.only && c.invert { let _ = spans(c, p, mut o, label, number, '-', data, eof) }
+    else { emit(c, mut o, label, number, '-', data) }
+}
+
+priv fn File.group(mut f: File, c: Options, p: Pattern, mut o: textlib.Out, label: [u8]) needs { std.os.Libc, textlib.Sys } {
+    let from: u64 = f.lines - f.history.len()
+    if o.used && (f.last == 0 || f.last + 1 < from) { o.data.push_str("--\n") }
+    o.used = true
+    for i in 0..f.history.len() {
+        let index: u64 = (f.next + i) % f.history.len()
+        context(c, p, mut o, label, from + i, f.history[index], false)
+    }
+    f.history.clear()
+    f.next = 0
+    f.last = f.lines
+    f.following = c.after
+}
+
+priv fn File.scan(mut f: File, c: Options, p: Pattern, mut o: textlib.Out, path: [u8], label: [u8], data: [u8]) -> bool needs { std.os.Libc, textlib.Sys } {
+    let groups: bool = c.before > 0 || c.after > 0
+    let count_lines: bool = (c.number ?? false) || p.later is .Some(_)
+    let at: u64 = 0
+    while at < data.len {
+        if !groups && !c.invert {
+            let hit: u64 = p.candidate(data, at)
+            if hit == data.len {
+                if count_lines { f.lines += std.bytes.count_byte(data[at..], '\n') }
+                break
+            }
+            let before: [u8] = data[at..hit]
+            if count_lines { f.lines += std.bytes.count_byte(before, '\n') }
+            if p.re is .None && !(c.mode is .Lines) && !(c.mode is .Matches) { at = hit }
+            else if std.bytes.rfind_byte(before, '\n') is .Some(last) { at += last + 1 }
+        }
+        let end: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        let line: [u8] = data[at..end]
+        at = end + 1
+        f.lines += 1
+        let hit: bool = match p.re {
+            .Some(re) => regex.is_match_bytes(re, line),
+            .None => (!groups && !c.invert) || p.literal.len() == 0 || p.candidate(line, 0) < line.len,
+        }
+        if hit == c.invert {
+            if f.following > 0 {
+                context(c, p, mut o, label, f.lines, line, end == data.len)
+                f.last = f.lines
+                f.following -= 1
+                if f.following == 0 && f.selected >= c.max { return true }
+            } else if groups { f.remember(c, line) }
+            continue
+        }
+        if c.mode is .Without && !c.quiet { return true }
+        f.selected += 1
+        o.matched = true
+        if c.quiet { o.quit = true; return true }
+        if c.mode is .Names { print_path(c, mut o, path); return true }
+        if c.mode is .Lines && f.binary is .Some(offset) {
+            if label.len > 0 { o.data.push_bytes(label); o.data.push_str(": ") }
+            o.data.push_str("binary file matches (found \"\\0\" byte around offset $offset)\n")
+            o.room()
+            return true
+        }
+        if groups {
+            // Matches inside the trailing context keep their normal separator
+            // but no longer extend the group once -m has been reached.
+            if f.selected > c.max { f.following -= 1 }
+            else { f.group(c, p, mut o, label) }
+        }
+        if !c.invert && (c.mode is .Matches || (c.mode is .Lines && c.only)) {
+            f.matches += spans(c, p, mut o, label, f.lines, ':', line, end == data.len)
+        } else if c.mode is .Lines { emit(c, mut o, label, f.lines, ':', line) }
+        if f.selected >= c.max && f.following == 0 { return true }
+    }
+    false
+}
+
+pub fn search(c: Options, p: Pattern, mut o: textlib.Out, mut buf: std.bytes.Bytes, path: [u8], named: bool, fd: i32, output: Option<(u64, u64)>) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    // Redirected stdin can alias regular stdout just like an opened path.
+    if output is .Some(id) {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let _ = std.os.Libc.fstat(fd, mut st) catch {
+            std.os.Errno { code } => { trouble(c, mut o, path, code); return }
+        }
+        if id.0 == std.sys.stat_dev(st) && id.1 == std.sys.stat_ino(st) { return }
+    }
+    let label: [u8] = if c.names ?? (!named || c.paths.len() > 1) { path } else { b"" }
+    let f: File = File {}
+    let have: u64 = 0
+    let total: u64 = 0
+    while true {
+        if have == buf.len() { buf.resize(2 * have, 0) }
+        let got: i64 = std.os.Libc.read(fd, mut buf.slice_mut(have, buf.len())) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                trouble(c, mut o, path, code)
+                return
+            }
+        }
+        let n: u64 = have + got.to_u64()
+        let start: u64 = 0
+        if total == have && n >= 2 {
+            if std.bytes.starts_with(buf.view_range(0, n), b"\xEF\xBB\xBF") { start = 3 }
+            if (buf.byte(0) == 255u8 && buf.byte(1) == 254u8) || (buf.byte(0) == 254u8 && buf.byte(1) == 255u8) {
+                fail Unsupported { why: "UTF-16 input is unsupported" }
+            }
+        }
+        if !c.text {
+            let nul: u64 = std.bytes.find_byte(buf, have, n, 0)
+            if nul < n {
+                if !named && !c.binary {
+                    if c.mode is .Without && !c.quiet { o.matched = true }
+                    return
+                }
+                if f.binary is .None { f.binary = .Some(total + nul - have) }
+                // ripgrep retains NUL in explicit files and converts it to a
+                // line break when streaming stdin or walking a directory.
+                if !named || fd == 0 {
+                    for j in nul..n { if buf.byte(j) == 0 { buf.set(j, '\n') } }
+                }
+            }
+        }
+        total += got.to_u64()
+        let end: u64 = if got == 0 { n } else { match std.bytes.rfind_byte(buf.view_range(have, n), '\n') { .Some(i) => have + i + 1, .None => start } }
+        if f.scan(c, p, mut o, path, label, buf.view_range(start, end)) { break }
+        if got == 0 {
+            if c.mode is .Without && !c.quiet { print_path(c, mut o, path) }
+            break
+        }
+        have = n - end
+        if have > 0 && end > 0 { buf.copy_within(0, end, have) }
+    }
+    if (c.mode is .Count || c.mode is .Matches) && !c.quiet && (f.selected > 0 || c.zero) {
+        prefix(c, mut o, label, 0, ':')
+        o.data.push_u64(if c.mode is .Count { f.selected } else { f.matches })
+        o.data.push_byte('\n')
+        o.room()
+    }
+}

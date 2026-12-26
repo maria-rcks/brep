@@ -1,0 +1,235 @@
+/// Each ignore file applies to paths below its own directory. Later rules win
+/// within a source, with .rgignore above .ignore above Git's exclusions.
+namespace brg
+
+pub struct Rule {
+    parts: Vec<textlib.Glob> = []
+    base: u64
+    rank: u8
+    include: bool
+    folder: bool
+    path: bool
+    fold: bool = false
+}
+
+/// Expand one brace group at a time, keeping all arms at this flag's position.
+pub fn add_glob(mut globs: Vec<Rule>, raw: [u8], fold: bool) fails { Unsupported } {
+    let open: u64 = 0
+    while open < raw.len {
+        if raw[open] == '\\' { open += 2; continue }
+        if raw[open] == '{' { break }
+        if raw[open] == '}' { fail Unsupported { why: "unmatched closing brace" } }
+        open += 1
+    }
+    if open >= raw.len {
+        let g: Rule = rule(raw, 0, 0, true)?
+        g.fold = fold
+        globs.push(g)
+        return
+    }
+    let end: u64 = std.bytes.find_byte(raw, open + 1, raw.len, '}')
+    if end == raw.len || std.bytes.find_byte(raw, open + 1, end, '{') < end {
+        fail Unsupported { why: "unclosed or nested glob alternatives" }
+    }
+    if std.bytes.count_byte(raw, '{') > 16 { fail Unsupported { why: "too many brace groups" } }
+    let from: u64 = open + 1
+    while from <= end {
+        if globs.len() >= 4096 { fail Unsupported { why: "too many expanded globs" } }
+        let to: u64 = std.bytes.find_byte(raw, from, end, ',')
+        let arm: std.bytes.Bytes = std.bytes.Bytes.new()
+        arm.push_bytes(raw[..open])
+        arm.push_bytes(raw[from..to])
+        arm.push_bytes(raw[end + 1..])
+        add_glob(mut globs, arm, fold)?
+        from = to + 1
+    }
+}
+
+priv fn rule(raw: [u8], base: u64, rank: u8, cli: bool) -> Rule fails { Unsupported } {
+    let neg: bool = raw.len > 0 && raw[0] == '!'
+    let from: u64 = if neg { 1 } else { 0 }
+    let folder: bool = raw.len > from && raw[raw.len - 1] == '/'
+    let end: u64 = if folder { raw.len - 1 } else { raw.len }
+    let path: bool = std.bytes.find_byte(raw, from, end, '/') < end
+    let r: Rule = Rule { base, rank, include: cli != neg, folder, path }
+    if from < end && raw[from] == '/' { from += 1 }
+    while from < end {
+        let to: u64 = std.bytes.find_byte(raw, from, end, '/')
+        let component: [u8] = raw[from..to]
+        let text: std.bytes.Bytes = std.bytes.Bytes.new()
+        let j: u64 = 0
+        while j < component.len {
+            let b: u8 = component[j]
+            j += 1
+            if b == '\\' {
+                if j == component.len { fail Unsupported { why: "dangling glob escape" } }
+                let ch: u8 = component[j]
+                j += 1
+                if ch == '*' || ch == '?' || ch == '[' {
+                    text.push_byte('['); text.push_byte(ch); text.push_byte(']')
+                } else { text.push_byte(ch) }
+            } else if b == '[' {
+                let close: u64 = std.bytes.find_byte(component, j, component.len, ']')
+                if close == component.len && cli { fail Unsupported { why: "unclosed glob class" } }
+                if close < component.len { text.push_bytes(component[j - 1..close + 1]); j = close + 1 }
+                else { text.push_byte(b) }
+            } else { text.push_byte(b) }
+        }
+        r.parts.push(textlib.Glob.new(text))
+        from = to + 1
+    }
+    if r.parts.len() == 0 { fail Unsupported { why: "empty glob" } }
+    r
+}
+
+/// A standalone ** retries at successive component boundaries. Other stars
+/// never consume a slash. Only the most recent ** needs to be retried.
+priv fn Rule.matches(r: Rule, path: [u8], name: [u8], dir: bool) -> bool {
+    if r.folder && !dir { return false }
+    if !r.path { return r.parts[0].matches(name, r.fold, false) }
+    let at: u64 = r.base
+    let i: u64 = 0
+    let star: u64 = 0
+    let retry: u64 = 0
+    while at < path.len {
+        let end: u64 = std.bytes.find_byte(path, at, path.len, '/')
+        if i < r.parts.len() {
+            if std.bytes.eq(r.parts[i].text, b"**") {
+                i += 1
+                if i == r.parts.len() { return true }
+                star = i
+                retry = end + 1
+                continue
+            }
+            if r.parts[i].matches(path[at..end], r.fold, false) {
+                i += 1
+                at = end + 1
+                if at < path.len || i == r.parts.len() { continue }
+            }
+        }
+        if star == 0 || retry >= path.len { return false }
+        at = retry
+        retry = std.bytes.find_byte(path, at, path.len, '/') + 1
+        i = star
+    }
+    i == r.parts.len()
+}
+
+pub fn keep(c: Options, rules: Vec<Rule>, scope: Scope, abs: [u8], path: [u8], name: [u8], dir: bool) -> bool {
+    let restricted: bool = false
+    let i: u64 = c.globs.len()
+    while i > 0 {
+        i -= 1
+        let g: view Rule = c.globs[i]
+        if g.matches(path, name, dir) { return g.include }
+        restricted = restricted || g.include
+    }
+    if restricted && !dir { return false }
+    let best: u8 = 0
+    let yes: bool = c.hidden || name[0] != '.'
+    for r in c.extra {
+        if r.matches(path, name, dir) { yes = r.include }
+    }
+    for j in 0..rules.len() {
+        let r: view Rule = rules[j]
+        if j < scope.start && r.rank <= 2u8 { continue }
+        if r.rank >= best && r.matches(abs, name, dir) { best = r.rank; yes = r.include }
+    }
+    yes
+}
+
+priv fn contents(fd: i32, close: bool) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        let n: u64 = data.len()
+        data.resize(n + 8192, 0)
+        let got: i64 = std.os.Libc.read(fd, mut data.slice_mut(n, n + 8192)) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { data.truncate(n); continue }
+                if close { textlib.Sys.close_number(fd) }
+                fail Unsupported { why: "cannot read pattern or ignore file" }
+            }
+        }
+        data.truncate(n + got.to_u64())
+        if got == 0 { break }
+    }
+    if close { textlib.Sys.close_number(fd) }
+    data
+}
+
+pub fn read_list(path: [u8], patterns: bool) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    if patterns && std.bytes.eq(path, b"-") { return contents(0, false)? }
+    let fd: i32 = textlib.Sys.open_in(-100, path, path.len, 0x80000)
+    if fd < 0 {
+        let msg: std.bytes.Bytes = std.bytes.Bytes.new()
+        msg.push_bytes(path)
+        msg.push_str(": ")
+        textlib.push_error_text(mut msg, 0 - fd)
+        msg.push_str(" (os error ${0 - fd})")
+        let why: str = msg.to_str() catch { std.Malformed { .. } => "cannot open pattern or ignore file" }
+        if patterns { fail Unsupported { why } }
+        std.os.write_stderr("rg: $why\n")
+        return std.bytes.Bytes.new()
+    }
+    contents(fd, true)?
+}
+
+priv fn load(mut rules: Vec<Rule>, dir: i32, name: [u8], base: u64, rank: u8) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    let fd: i32 = textlib.Sys.open_in(dir, name, name.len, 0xA0800)
+    if fd == -2 || fd == -20 || fd == -40 { return }
+    if fd < 0 { fail Unsupported { why: "cannot read exclusions, use --no-ignore to bypass them" } }
+    parse_rules(mut rules, contents(fd, true)?, base, rank)?
+}
+
+pub fn parse_rules(mut rules: Vec<Rule>, data: std.bytes.Bytes, base: u64, rank: u8) fails { Unsupported } {
+    let at: u64 = 0
+    while at < data.len() {
+        let end: u64 = std.bytes.find_byte(data, at, data.len(), '\n')
+        let from: u64 = at
+        at = end + 1
+        if end > from && data.byte(end - 1) == '\r' { end -= 1 }
+        while end > from && data.byte(end - 1) == ' ' && (end == from + 1 || data.byte(end - 2) != '\\') { end -= 1 }
+        if end > from && data.byte(from) != '#' {
+            let line: [u8] = data.view_range(from, end)
+            if std.bytes.eq(line, b"/") || std.bytes.eq(line, b"!") { continue }
+            rules.push(rule(line, base, rank, false)?)
+        }
+    }
+}
+
+/// A nested repository starts a new Git rule stack. Dot rules remain inherited.
+@derive(Copy)
+pub struct Scope { git: bool = false, start: u64 = 0 }
+
+/// Parents are not listed. In a directory we already listed, avoid opening
+/// ignore files known to be absent.
+@derive(Copy)
+pub struct Sources { git: bool = true, vcs: bool = true, dot: bool = true, rg: bool = true }
+
+pub fn sources(list: textlib.Listing) -> Sources {
+    if list.error != 0 { return Sources {} }
+    let found: Sources = Sources { git: false, vcs: false, dot: false, rg: false }
+    for entry in list.entries {
+        if list.names.byte(entry.from.to_u64()) != '.' { continue }
+        let name: [u8] = list.name(entry)
+        if std.bytes.eq(name, b".git") { found.git = true }
+        else if std.bytes.eq(name, b".gitignore") { found.vcs = true }
+        else if std.bytes.eq(name, b".ignore") { found.dot = true }
+        else if std.bytes.eq(name, b".rgignore") { found.rg = true }
+    }
+    found
+}
+
+pub fn exclusions(c: Options, mut rules: Vec<Rule>, dir: i32, base: u64, inherited: Scope, found: Sources) -> Scope needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    let scope: Scope = inherited
+    let saved: u64 = rules.len()
+    if found.git && c.vcs && (textlib.kind_of(dir, b".git") catch { std.os.Errno { .. } => 0u8 }) != 0 {
+        scope = Scope { git: true, start: saved }
+        if c.exclude { load(mut rules, dir, b".git/info/exclude", base, 1u8)? }
+    }
+    if found.vcs && c.vcs && (scope.git || !c.require_git) { load(mut rules, dir, b".gitignore", base, 2u8)? }
+    if found.dot && c.dot { load(mut rules, dir, b".ignore", base, 3u8)? }
+    if found.rg && c.dot { load(mut rules, dir, b".rgignore", base, 4u8)? }
+    if c.fold_ignore { for j in saved..rules.len() { rules[j].fold = true } }
+    scope
+}
