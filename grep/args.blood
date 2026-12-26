@@ -328,8 +328,11 @@ priv fn Given.hand_over(mut g: Given, mut args: Vec<std.bytes.Bytes>) needs { st
         if s.data.len() == 0 { continue }
         let onto: i32 = s.fd
         let shared: bool = false
+        // An operand can be a symlink or another spelling of /dev/stdin.
         for path in g.operands {
-            if open_number(path) is .Some(n) { if n == s.fd { shared = true; break } }
+            if std.bytes.eq(path, b"-") { continue }
+            let st: std.sys.CStat = textlib.stat_target(path) catch { std.os.Errno { .. } => continue }
+            if textlib.FolderId.of(st).is_open_as(s.fd) { shared = true; break }
         }
         if shared {
             onto = textlib.Sys.copy_number(s.fd)
