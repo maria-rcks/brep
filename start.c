@@ -1,6 +1,6 @@
 /* The first code of the static binary, built for any x86-64. The rest needs AVX2 and its companions,
    so on a processor without them the original runs instead, with every word and variable unchanged. The
-   way to the original is here too, for all processors. The build sets TOOL to "grep" or "find". */
+   way to the original is here too, for all processors. The build sets TOOL and disables handover for rg. */
 typedef unsigned long ul;
 
 static long call3(long n, const void *a, const void *b, const void *c) {
@@ -17,6 +17,7 @@ __attribute__((used, section(".note.blood-tool"), aligned(4))) static const stru
 extern void core_start(void);
 extern char **environ;
 
+#ifndef NATIVE_ONLY
 static int same(const char *a, const char *b, long n) {
   for (long i = 0; i < n; i++) if (a[i] != b[i]) return 0;
   return 1;
@@ -104,6 +105,7 @@ static void hand_over(char **argv, char **envp) {
   }
 }
 void core_hand_over(char **argv) { hand_over(argv, environ); }
+#endif
 
 static void cpuid(unsigned leaf, unsigned *b, unsigned *c) {
   unsigned a = leaf, d;
@@ -141,7 +143,11 @@ __attribute__((used)) char *core_gate(ul *sp) {
   char **envp = (char **)(sp + 1) + sp[0] + 1;
   ul *aux = (ul *)envp;
   while (*aux) aux++;
-  for (aux++; aux[0]; aux += 2) if (aux[0] == 31) started_as = (const char *)aux[1];
+  for (aux++; aux[0]; aux += 2) {
+#ifndef NATIVE_ONLY
+    if (aux[0] == 31) started_as = (const char *)aux[1];
+#endif
+  }
   if (fast_enough()) {
     char *top = own_stack();
     ul size = (ul)(aux + 2 - sp), *to = (ul *)((ul)(top - size * 8) & ~15ul);
@@ -149,8 +155,12 @@ __attribute__((used)) char *core_gate(ul *sp) {
     for (ul i = 0; i < size; i++) __asm__ volatile("movq %1, %0" : "=m"(to[i]) : "r"(sp[i]));
     return (char *)to;
   }
+#ifdef NATIVE_ONLY
+  static const char no[] = TOOL ": this processor lacks AVX2\n";
+#else
   hand_over((char **)(sp + 1), envp);
   static const char no[] = TOOL ": this processor lacks AVX2, and there is no original to run instead\n";
+#endif
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
   call3(231, (void *)127, 0, 0);
   return 0;

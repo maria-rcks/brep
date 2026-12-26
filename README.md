@@ -5,6 +5,8 @@
 
 GNU `grep` and `find` for Linux, rewritten in [Blood](https://blood-lang.org): the same options, output, order and exit codes, in less time.
 
+Also included is a [native subset of ripgrep](docs/guide.md#rg) for searching code, built on the same Blood matching engine as grep. It never hands a call to another program.
+
 **Don't rely on `find -delete`, `-exec`, `-execdir` or `-ok` where there is no original.** There brep runs them itself, and an independent check of that isn't finished.
 
 ## How much faster
@@ -23,10 +25,10 @@ The [earlier 56-test run](https://github.com/maria-rcks/brep/blob/cb7618b163a9f5
 ## Build
 
 ```sh
-./build        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes grep and find
+./build        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes grep, find and rg
 ```
 
-Put them in a folder that comes first on `PATH`, and leave the originals in `/usr/bin`.
+Put grep and find in a folder that comes first on `PATH`, and leave the originals in `/usr/bin`.
 
 [In detail](docs/guide.md)
 

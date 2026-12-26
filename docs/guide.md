@@ -21,18 +21,61 @@ They are fixed in the next version.
 You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
 
 ```sh
-./build        # makes dist/linux-x86_64/grep and find
+./build        # makes grep, find and rg in dist/linux-x86_64
 ```
 
-Put them in a folder that comes first on `PATH`. The originals have to stay in `/usr/bin`. It runs on x86-64 and is checked against GNU grep 3.11 and findutils 4.10 on Debian 13. Early work.
+Put grep and find in a folder that comes first on `PATH`. The originals have to stay in `/usr/bin`. It runs on x86-64 and is checked against GNU grep 3.11 and findutils 4.10 on Debian 13. Early work.
 
 ## What it answers itself
 
 - **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
 - **find:** `-name -iname -path -ipath -type -size -mtime -mmin -maxdepth -mindepth -prune -print -print0 -printf -quit` with `!`, `-o`, `-a` and parentheses.
 
-Everything else, such as `grep -P`, `grep -w` and `find -exec`, goes to the original before anything is read or written. Without an original, brep says so and ends with 127. [The full list, and the known differences](how-it-works.md#what-the-originals-still-answer).
+Other grep and find calls, such as `grep -P`, `grep -w` and `find -exec`, go to the original before anything is read or written. Without an original, brep says so and ends with 127. [The full list, and the known differences](how-it-works.md#what-the-originals-still-answer).
 
 **Don't rely on `find -delete`, `-exec`, `-execdir` or `-ok` where there is no original yet.** There brep runs them itself, which is new, and an independent check isn't finished. With the original in `/usr/bin`, that one gets these calls.
 
 GNU's own tests give the same results as with the originals. With `test/suites.sh` that is 92 passed and 33 skipped for grep, most of them for lack of other locales, and 507 passed and 2 skipped for findutils. Random calls and patterns, over half a million on this version, gave no difference.
+
+## rg
+
+`ONLY=rg ./build` makes a static `dist/linux-x86_64/rg`. It uses the pinned Blood
+`bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
+without AVX2 the program reports the requirement and exits 127.
+
+```sh
+rg -n --no-heading 'fn (search|read)' grep lib
+rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
+rg --files --hidden -g '!.git' -g '*.md'
+```
+
+With no path, a search reads piped or redirected input. Otherwise it searches the
+current directory. `--files` lists paths even when input is piped. A named `-`
+means standard input. An implicit directory search prints `src/app.ts` where
+an explicit `.` prints `./src/app.ts`. Directory order can vary. Use `--sort path`
+for sorted output.
+
+Walks skip hidden paths, symlinks and ignored files by default. Rules include
+`.ignore`, `.rgignore` and, in a repository, `.gitignore` and `.git/info/exclude`.
+`--hidden` includes dotfiles, including `.git`. `--no-ignore` disables ignore rules.
+`-uu` does both. Explicit files are searched even if hidden or ignored.
+Binary files can appear in `--files` even when a search skips their contents.
+
+When piped, matches have a path prefix except for a single file or stdin. Use
+`-H` or `-I` to override that. A terminal defaults to headings and line numbers.
+`--no-heading` puts paths on matching lines. `-n` adds line numbers. Common flags
+include `-i -S -w -v -F -e -l -c -q -o -m -A -B -C -g -t -d -0` and `--color=never`.
+
+Exit status is 0 for a match or listed path, 1 for none, 2 for a usage, pattern
+or I/O error. With `-q`, a match wins over an error. An implicit search that
+found no files to search reports an error. An explicit empty directory returns 1.
+
+This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
+`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`, `--iglob`,
+`--no-require-git`, reverse or time sorting, look-around and combining context with `-m`.
+If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
+Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
+with a first NUL beyond 64 KiB can give different binary notices and context.
+
+Run `uv run --no-project test/rg.py` to compare against `/usr/bin/rg`.
+Set `RIPGREP` to an absolute path to test against another ripgrep.

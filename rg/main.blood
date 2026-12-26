@@ -1,0 +1,157 @@
+/// Native rg for Linux. The pinned bgrep package supplies the parser, matcher,
+/// ignore-aware walk and renderer. This entry point never invokes another program.
+namespace breprg
+
+priv const HELP: str = "Usage: rg [OPTIONS] PATTERN [PATH ...]
+       rg [OPTIONS] -e PATTERN ... [PATH ...]
+       rg --files [OPTIONS] [PATH ...]
+
+Search recursively, skipping hidden and ignored files by default.
+  -n, --line-number       Show line numbers
+      --no-heading        Print a path on each line when showing paths
+  -H, -I                  Show or hide paths
+  -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
+  -l, -c, -q, -o          Matching files, counts, quiet, matching text only
+  -m NUM, -C NUM          Limit matches per file, show context
+  -g GLOB, -t TYPE        Filter by glob or file type
+      --hidden            Include hidden paths
+      --no-ignore         Disable ignore rules
+  -0, --null              Terminate paths with NUL
+
+brep implements a subset of ripgrep. Unsupported options exit 2."
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        try {
+            bgrep.check_argv_utf8_cli(args.view_of(), std.os.target_os())?
+            let opts: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
+            if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
+                return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
+            }
+            if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
+            search(move opts)?
+        } catch {
+            bgrep.Fault.Help => info(HELP),
+            bgrep.Fault.Version => info("brep rg (bgrep ${bgrep.VERSION_TRIPLE})"),
+            bgrep.Fault.TypeList => error("unsupported: --type-list"),
+            bgrep.Fault.Usage { msg } => if msg == bgrep.USAGE_LINE {
+                error("expected a pattern or --files, see rg --help")
+            } else { error(msg) },
+            regex.Refused { why, .. } => error("regex: $why"),
+            std.os.Errno { code } => error((std.os.Errno { code }).message()),
+            NotFound { .. } => error("empty context window"),
+        }
+    }
+}
+
+priv fn info(line: str) -> u8 needs { std.os.Libc, std.sys.Stdio } {
+    try { std.os.write_raw_all(1, "$line\n")?; 0 } catch { std.os.Errno { code } => error((std.os.Errno { code }).message()) }
+}
+
+priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
+    let detail: str = if msg.starts_with("bgrep: ") { msg[7..msg.len] } else { msg }
+    std.sys.Stdio.eprintln("rg: $detail")
+    2
+}
+
+/// Reject requests that would need a different driver, external tools, or
+/// combinations with known differences in the match count.
+priv fn unsupported(o: bgrep.Options) -> Option<str> {
+    if o.pattern_files.len() > 0 { return .Some("-f/--file") }
+    if o.search_zip { return .Some("-z/--search-zip") }
+    if o.json || o.stats { return .Some("--json or --stats") }
+    if o.cache is .Some(_) { return .Some("--cache or --no-cache") }
+    if o.sorts_by_time() || o.sort_mode is .PathRev { return .Some("only --sort path is supported for sorting") }
+    if !(o.engine is .Default) { return .Some("PCRE2 or automatic engine selection") }
+    if o.multiline || o.null_data { return .Some("multiline or NUL-delimited input") }
+    if o.replace is .Some(_) { return .Some("-r/--replace") }
+    if o.follow { return .Some("-L/--follow") }
+    if o.no_require_git { return .Some("--no-require-git") }
+    if o.binary { return .Some("--binary or -uuu") }
+    if o.limit is .Some(_) && (o.before > 0 || o.after > 0) { return .Some("context with --max-count") }
+    for glob in o.globs {
+        if glob.case_insensitive { return .Some("case-insensitive globs") }
+    }
+    .None
+}
+
+priv fn search(move o: bgrep.Options) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys }
+    fails { std.os.Errno, regex.Refused, NotFound }
+{
+    let files: bool = o.mode is .Files
+    if !files && bgrep.budget_spent(o.limit) { return 1 }
+    // Blood accepts single-symbol negative lookahead. Check the parse tree so
+    // literal text in -F patterns and character classes stays searchable.
+    if !files && !o.fixed {
+        for pattern in o.patterns {
+            if pattern.contains("(?!") {
+                let parsed: regex.Parsed = if o.no_unicode { regex.parse_runtime_bytes(pattern)? } else { regex.parse_runtime(pattern)? }
+                if parsed.info().has_lookaround { return error("look-around is unsupported") }
+            }
+        }
+    }
+    let engine: bgrep.Engine = bgrep.Engine.new(o)?
+    let color: bool = bgrep.color_on(o)
+    let mode: bgrep.SinkMode = bgrep.sink_mode_for(o)
+    let implicit_stdin: bool = o.implicit_root && !files && bgrep.stdin_is_readable()
+    let single: bool = o.roots.len() == 1
+    let stdin_only: bool = implicit_stdin || (single && !files && std.bytes.eq(o.roots[0].view_of(), b"-"))
+    let single_file: bool = stdin_only || (single && !o.implicit_root && try {
+        (bgrep.stat_root_mode_bytes(o.roots[0].view_of())? & 0xF000u16) != 0x4000u16
+    } catch { std.os.Errno { .. } => false })
+    bgrep.apply_output_defaults(mut o, bgrep.OutputEnv { stdout_tty: std.sys.Stdio.is_tty(1), single_file, sole_stdin: stdin_only })
+    o.walk_mmap = !(o.mmap is .Never)
+    o.mmap = bgrep.mmap_for_run(o, std.os.target_os())
+
+    let totals: bgrep.Totals = bgrep.Totals {}
+    let status: bgrep.RunResult = bgrep.RunResult { quiet: o.quiet }
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    let sink: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ctx: bgrep.Ctx = bgrep.Ctx.new(o.before, o.after)
+    let prefix: bgrep.RootPrefix = if o.implicit_root { .StripDot } else { .Keep }
+    let workers: u64 = bgrep.par_threads(o.threads)
+    for root in o.roots {
+        let path: [u8] = root.view_of()
+        if implicit_stdin || std.bytes.eq(path, b"-") {
+            if files {
+                if !o.quiet { bgrep.push_path(mut sink, b"<stdin>", o, color) }
+                status.matched = true
+            } else {
+                let hit: bgrep.FileHit = bgrep.search_stdin(o, engine, color, mut scratch, mut sink, mut ctx, mode)?
+                if bgrep.record_hit(mut totals, hit) { status.matched = true }
+            }
+        } else {
+            let kind: u16 = try { bgrep.stat_root_mode_bytes(path)? & 0xF000u16 } catch {
+                std.os.Errno { code } => {
+                    status.had_error = true
+                    if !o.no_messages { let _ = error(bgrep.fmt_errno_msg(path, code)) }
+                    continue
+                },
+            }
+            if kind == 0x4000u16 {
+                let walk_opts: walk.Options = bgrep.walk_opts([bgrep.path_lossy(path)], o, bgrep.gitignore_policy(o))
+                let result: bgrep.ParDirOutcome = bgrep.par_search_dir(
+                    path, prefix, walk_opts.global_ignore, walk_opts.excludes.view_of(), o, engine,
+                    color, workers, mode, mut totals, mut sink, mut ctx,
+                )?
+                if result.had_error { status.had_error = true }
+                if result.matched { status.matched = true }
+            } else if files {
+                if !o.quiet { bgrep.push_path(mut sink, path, o, color) }
+                status.matched = true
+            } else if bgrep.search_one_seq(path, o, engine, color, .Explicit, mut totals, mut status, mut scratch, mut sink, mut ctx, mode)? {
+                status.matched = true
+            }
+        }
+        if o.quiet && status.matched { break }
+        if bgrep.should_flush(mode, sink.len()) { bgrep.flush(mut sink)? }
+    }
+    bgrep.flush(mut sink)?
+    if o.implicit_root && !implicit_stdin && !files && totals.searches == 0 {
+        if !o.no_messages { return error("no files were searched, check --hidden and --no-ignore") }
+        return 2
+    }
+    bgrep.exit_code_for(status)
+}

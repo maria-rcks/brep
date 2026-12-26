@@ -1,9 +1,10 @@
-# Testing grep and find
+# Testing grep, find and rg
 
 Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh Ubuntu VM into one with Blood 0.0.22 and a Debian 13 root in `/srv/deb`, which holds the original tools at the versions to match, with `wrap.c` in front of them to count calls handed over.
 
 | File | What it does |
 |---|---|
+| `rg.py` | compare the native rg to ripgrep on a small source tree, stdin and error cases |
 | `fuzz.py` | random calls to both programs, comparing output, errors and exit code |
 | `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
 | `put-back.sh` | `-f` with large lists, slow, shared and repeated pipes, and no room to keep what was read |
