@@ -15,7 +15,17 @@ TITLES = {
     'one large file, few hits': 'Search a large log', 'one large file, many hits': 'A common word in a large log', 'one large file, a|b': 'Either of two words in a large log', 'one large file, parts of lines': 'Only the matching parts, from a large log',
     'find: 40 files': 'Find in a folder of 40 files', 'find: 24,000 files by name': 'Find among thousands of files', 'find: source tree by name': 'Find files by name in a source tree', 'find: part of it, cold': 'The same in one folder, not read since the start',
     'find: source tree by name, one core': 'Find by name on one core', 'find: source tree, all files': 'List every file of the tree', 'find: source tree, by size': 'Find large files', 'find: two levels': 'List folders two levels deep'}
+SECOND_TITLES = {
+    'one 80 KB file, a|b': 'Two words in a 220 KB file',
+    '80 KB through a pipe': '220 KB through a pipe',
+    '40 files': 'Search a folder of 120 files',
+    'find: 40 files': 'Find in a folder of 120 files',
+}
 CHART = ['one small file', '40 files', 'source tree, few hits', 'one large file, few hits', 'find: 40 files', 'find: source tree by name']
+
+
+def title(name, second=False):
+    return SECOND_TITLES.get(name, TITLES[name]) if second else TITLES[name]
 
 
 def others(r): return {n: v['median'] for n, v in r.items() if n not in ('ours', 'old') and v['same']}
@@ -35,9 +45,9 @@ def tables(run):
         L += [f'| {kind}, ms | {head} | against the best other |', '|---' * (len(tools) + 2) + '|']
         for name, r in mine.items():
             _, w, b = verdict(r); best = min(v['median'] for v in r.values() if v['same'])
-            L.append(f'| {TITLES[name]} | ' + ' | '.join('' if t not in r else f"({f(r[t]['median'])})" if not r[t]['same'] else f"**{f(r[t]['median'])}**" if r[t]['median'] == best else f(r[t]['median']) for t in tools) + f' | {w}, {b} |')
+            L.append(f'| {title(name, run.get("second"))} | ' + ' | '.join('' if t not in r else f"({f(r[t]['median'])})" if not r[t]['same'] else f"**{f(r[t]['median'])}**" if r[t]['median'] == best else f(r[t]['median']) for t in tools) + f' | {w}, {b} |')
         L += ['', f'| {kind}, memory in MB | {head} |', '|---' * (len(tools) + 1) + '|']
-        for name, r in mine.items(): L.append(f'| {TITLES[name]} | ' + ' | '.join('' if t not in r else m(r[t]['mb']) for t in tools) + ' |')
+        for name, r in mine.items(): L.append(f'| {title(name, run.get("second"))} | ' + ' | '.join('' if t not in r else m(r[t]['mb']) for t in tools) + ' |')
         L += ['| the program on disk | ' + ' | '.join(m(sizes[t] / 1e6) for t in tools) + ' |', '']
     return '\n'.join(L)
 
@@ -49,7 +59,7 @@ def put(path, mark, text):
 
 
 def main():
-    if len(sys.argv) > 2: json.dump([json.load(open(p)) for p in sys.argv[1:3]], open(f'{DOCS}/numbers.json', 'w'), indent=1)
+    if len(sys.argv) > 1: json.dump([json.load(open(p)) for p in sys.argv[1:3]], open(f'{DOCS}/numbers.json', 'w'), indent=1)
     runs = json.load(open(f'{DOCS}/numbers.json'))
     for run in runs:
         for name, r in run['rows'].items(): assert r['ours']['order'], f'wrong answer: {name}'
@@ -57,7 +67,7 @@ def main():
     for name in CHART:
         r = runs[0]['rows'][name]; both = [n for n in ('original', 'ggrep', 'gfind') if n in r]
         bars = {NAMES.get(n, n): v for n, v in others(r).items() if n not in both}
-        bars |= {'brep': r['ours']['median'], 'GNU': min(r[n]['median'] for n in both)}; tests.append((TITLES[name], 'ms', bars))
+        bars |= {'brep': r['ours']['median'], 'GNU': min(r[n]['median'] for n in both)}; tests.append((title(name, runs[0].get('second')), 'ms', bars))
     for mode, svg in races('brep', tests).items(): open(f'{DOCS}/numbers-{mode}.svg', 'w').write(svg)
     count = collections.Counter(verdict(r)[0] for run in runs for r in run['rows'].values()); n = sum(count.values())
     line = f"Fastest in {count['fastest']} of {n} tests, tied in {count['tied']}, behind in {count['behind']}."
@@ -68,7 +78,8 @@ def main():
 </picture>''')
     readme = open(f'{DOCS}/../README.md').read(); new = re.sub(r'Fastest in \d+ of \d+ tests, tied in \d+, behind in \d+\.', line, readme); assert line in new, 'the README lacks the count'
     open(f'{DOCS}/../README.md', 'w').write(new)
-    put(f'{DOCS}/numbers.md', 'count', line); put(f'{DOCS}/numbers.md', 'first', tables(runs[0])); put(f'{DOCS}/numbers.md', 'second', tables(runs[1]))
+    put(f'{DOCS}/numbers.md', 'count', line); put(f'{DOCS}/numbers.md', 'first', tables(runs[0]))
+    if len(runs) > 1: put(f'{DOCS}/numbers.md', 'second', tables(runs[1]))
     print(line); [print(f'  {v[0]}: {n}, {v[1]}, {v[2]}') for run in runs for n, r in run['rows'].items() for v in [verdict(r)] if v[0] != 'fastest']
 
 

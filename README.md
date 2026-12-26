@@ -12,11 +12,13 @@ GNU `grep` and `find` for Linux, rewritten in [Blood](https://blood-lang.org): t
 <!-- picture -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Search one small file: brep 1.1 ms, krep 1.5 ms, GNU 1.9 ms, bgrep 2.4 ms, ripgrep 3.4 ms, ugrep 5.2 ms, git grep 9.0 ms, sift 14 ms. Search a folder of 40 files: brep 1.4 ms, GNU 2.1 ms, frg 3.3 ms, krep 4.3 ms, bgrep 6.3 ms, ugrep 9.6 ms, git grep 10 ms, ripgrep 10 ms, ag 11 ms, sift 11 ms. A rare name in a whole source tree: brep 80 ms, bgrep 176 ms, ripgrep 215 ms, ugrep 243 ms, sift 515 ms, krep 787 ms, GNU 1.3 s, git grep 1.5 s, ag 1.7 s, frg 2.0 s. Search a large log: brep 39 ms, bgrep 91 ms, ripgrep 109 ms, ugrep 226 ms, krep 252 ms, GNU 845 ms, sift 866 ms, git grep 1.4 s. Find in a folder of 40 files: brep 0.8 ms, bfd 1.7 ms, GNU 1.9 ms, uutils 1.9 ms, bfs 5.3 ms, fdf 8.6 ms, fd 8.6 ms. Find files by name in a source tree: brep 12 ms, bfd 14 ms, fdf 15 ms, fd 32 ms, bfs 65 ms, GNU 111 ms, uutils 192 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Search one small file: brep 0.9 ms, GNU 1.8 ms, ripgrep 3.3 ms, git grep 4.2 ms. Search a folder of 120 files: brep 1.8 ms, GNU 3.0 ms, git grep 5.0 ms, ripgrep 6.9 ms. A rare name in a whole source tree: brep 122 ms, ripgrep 168 ms, git grep 421 ms, GNU 654 ms. Search a large log: brep 22 ms, ripgrep 47 ms, GNU 213 ms, git grep 254 ms. Find in a folder of 120 files: brep 0.4 ms, bfd 1.1 ms, GNU 1.1 ms, bfs 2.0 ms, fd 3.4 ms. Find files by name in a source tree: brep 9.5 ms, bfd 10 ms, bfs 27 ms, fd 47 ms, GNU 47 ms." width="760">
 </picture>
 <!-- /picture -->
 
-Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five searches and behind bfd in three, all of them in the smaller tree on 4 cores. brep prints in GNU's order, and those two don't. [All numbers](docs/numbers.md)
+Fastest in 28 of 28 tests, tied in 0, behind in 0. Measured on 4 cores on a Node.js source tree and generated files against GNU grep 3.11, GNU findutils 4.9/4.10, ripgrep 14.1, git grep, bfd, bfs and fd, with exact GNU output and order on every test. Finding files by name in the source tree is close to bfd (9.5 ms vs 10.0 ms, right on the 5% tie line), and high-match searches trade memory for ordered output (111 MB peak). Other tools from earlier runs (bgrep, ugrep, ag, krep, sift, frg, uutils find, fdf) were not installed on this host. [All numbers](docs/numbers.md)
+
+The [earlier 56-test run](https://github.com/maria-rcks/brep/blob/cb7618b163a9f531acb6522353d2e9a981e78ac7/docs/numbers.md) included more rivals and a second tree. It had 39 wins, 9 ties and 8 losses, five to bgrep and three to bfd. The smaller field here excludes bgrep.
 
 ## Build
 
