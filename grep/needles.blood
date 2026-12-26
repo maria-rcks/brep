@@ -124,9 +124,9 @@ pub fn next_line_with(data: [u8], from: u64, needles: [Needle], mut seen: [u64; 
 
 /// The bytes that may stand at one place.
 @derive(Copy)
-priv struct Place { a: u64, b: u64, c: u64, d: u64 }
+pub struct Place { a: u64, b: u64, c: u64, d: u64 }
 
-priv const NOWHERE: Place = Place { a: 0, b: 0, c: 0, d: 0 }
+pub const NOWHERE: Place = Place { a: 0, b: 0, c: 0, d: 0 }
 
 priv fn Place.add(mut p: Place, byte: u32) {
     let bit: u64 = 1u64 << (byte.to_u64() % 64)
@@ -275,23 +275,12 @@ priv fn Tree.shapes(t: Tree, root: u32, fold: bool, depth: u64) -> (Vec<Shape>, 
     if chance < RARE { (found, chance) } else { ([], 1.0) }
 }
 
-/// What scan.c needs to tell quickly that there is no match, or nothing when it couldn't.
-pub fn Tree.plan(t: Tree, fold: bool) -> std.bytes.Bytes needs { textlib.Sys } {
-    let plan: std.bytes.Bytes = std.bytes.Bytes.new()
-    if !(std.os.target() is .Linux) { return plan }
+/// What scan.blood needs to tell quickly that there is no match, or nothing when it couldn't.
+pub fn Tree.plan(t: Tree, fold: bool) -> Option<ScanPlan> {
     let (shapes, _chance) = t.shapes(t.root, fold, 0)
-    if shapes.len() == 0 { return plan }
-    plan.resize(textlib.Sys.plan_size(), 0)
-    for s in shapes {
-        let sets: std.bytes.Bytes = std.bytes.Bytes.new()
-        for p in s.places {
-            sets.push_u64_le(p.a)
-            sets.push_u64_le(p.b)
-            sets.push_u64_le(p.c)
-            sets.push_u64_le(p.d)
-        }
-        textlib.Sys.plan_add(mut plan, sets, s.places.len())
-    }
-    textlib.Sys.plan_ready(mut plan, regex.BYTE_FREQ)
-    plan
+    if shapes.len() == 0 { return .None }
+    let plan: ScanPlan = ScanPlan.new()
+    for s in shapes { plan.add(s.places) }
+    plan.ready(regex.BYTE_FREQ)
+    .Some(plan)
 }

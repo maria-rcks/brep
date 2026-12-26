@@ -2,7 +2,7 @@
 namespace gnugrep
 
 /// Lines to look for. `slots` holds one more than an index into `ends`, or 0.
-/// `filter` tells most other lines apart without looking them up: see lines.c.
+/// `filter` tells most other lines apart without looking them up.
 pub struct Lines { text: std.bytes.Bytes, ends: Vec<(u32, u32)>, slots: Vec<u32>, filter: std.bytes.Bytes, shift: u32 }
 
 /// Bytes for the lengths, and the least for the rest, which fits the processor's nearest cache.
@@ -29,8 +29,27 @@ priv fn hash(d: [u8]) -> u64 {
     h
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn head(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = std.bytes.load_u64_le(d, at)
+    if n < 8 { v & ((1u64 << (n * 8)) - 1) } else { v }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mix(v: u64, shift: u32) -> u32 { ((v * SPREAD) >> shift.to_u64()).to_u32() }
+
+@overflow(wrap)
+priv fn filter_add(mut filter: [u8], d: [u8], at: u64, n: u64, shift: u32) {
+    let b: u32 = mix(head(d, at, n), shift)
+    filter[if n < 255 { n } else { 255 }] = 1u8
+    let idx: u64 = LENGTHS + (b >> 3u32).to_u64()
+    filter[idx] = filter[idx] | (1u8 << (b & 7u32).to_u8())
+}
+
 /// All lines in `texts`. Without any, nothing matches.
-pub fn Lines.new(texts: [str]) -> Lines needs { textlib.Sys } {
+pub fn Lines.new(texts: [str]) -> Lines {
     let l: Lines = Lines { text: std.bytes.Bytes.new(), ends: [], slots: [], filter: std.bytes.Bytes.new(), shift: 48u32 }
     let n: u64 = 0
     for t in texts { n += std.bytes.count_byte(std.bytes.of_str(t), '\n') + 1 }
@@ -53,7 +72,9 @@ pub fn Lines.new(texts: [str]) -> Lines needs { textlib.Sys } {
     let room: u64 = LEAST_FILTER
     while room < l.ends.len() && room < 1048576 { room *= 2; l.shift -= 1u32 }
     l.filter = std.bytes.Bytes.zeroed(LENGTHS + room)
-    for (from, to) in l.ends { textlib.Sys.filter_add(mut l.filter.slice_mut(0, LENGTHS + room), l.text.view_range(from.to_u64(), l.text.len()), (to - from).to_u64(), l.shift) }
+    let text_view: [u8] = l.text.view_of()
+    let fslice: [u8] = l.filter.slice_mut(0, LENGTHS + room)
+    for (from, to) in l.ends { filter_add(mut fslice, text_view, from.to_u64(), (to - from).to_u64(), l.shift) }
     l
 }
 
@@ -81,16 +102,56 @@ priv fn Lines.add(mut l: Lines, line: [u8]) {
 pub fn Lines.holds(l: Lines, line: [u8]) -> bool { l.ends.len() > 0 && l.slots[l.place(line)] != 0u32 }
 
 /// Adds the lines of `data` that are in the table, each with its newline, to `out`.
-pub fn Lines.find(l: Lines, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys } {
+@overflow(wrap)
+pub fn Lines.find(l: Lines, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
     if l.ends.len() == 0 { return }
-    let s: textlib.Span = textlib.Span { from: 0, to: 0 }
-    while true {
-        textlib.Sys.filter_next(l.filter, data, data.len, l.shift, mut s)
-        if s.from >= data.len { return }
-        if l.holds(data[s.from..s.to]) {
-            out.push(Hit { from: s.from, to: s.to + 1 })
-            if most is .Some(k) { if out.len() >= k { return } }
+    let filter: [u8] = l.filter.view_of()
+    let n: u64 = data.len
+    let shift: u32 = l.shift
+    let from: u64 = 0
+    let at: u64 = 0
+    let nl: simd<u8, 32> = std.simd.u8x32.splat('\n')
+    while at + 32 <= n {
+        let chunk: simd<u8, 32> = std.simd.u8x32.load_slice(data, at)
+        let m: u32 = std.simd.boolx32.bitmask(chunk == nl)
+        while m != 0u32 {
+            let e: u64 = at + m.trailing_zeros().to_u64()
+            m = m & (m - 1u32)
+            let len: u64 = e - from
+            if filter[if len < 255 { len } else { 255 }] != 0u8 {
+                let pass: bool = if from + 8 > n {
+                    true
+                } else {
+                    let b: u32 = mix(head(data, from, len), shift)
+                    ((filter[LENGTHS + (b >> 3u32).to_u64()] >> (b & 7u32).to_u8()) & 1u8) != 0u8
+                }
+                if pass && l.holds(data[from..e]) {
+                    out.push(Hit { from, to: e + 1 })
+                    if most is .Some(k) { if out.len() >= k { return } }
+                }
+            }
+            from = e + 1
         }
-        s.from = s.to + 1
+        at += 32
+    }
+    while at < n {
+        if data[at] == '\n' {
+            let e: u64 = at
+            let len: u64 = e - from
+            if filter[if len < 255 { len } else { 255 }] != 0u8 {
+                let pass: bool = if from + 8 > n {
+                    true
+                } else {
+                    let b: u32 = mix(head(data, from, len), shift)
+                    ((filter[LENGTHS + (b >> 3u32).to_u64()] >> (b & 7u32).to_u8()) & 1u8) != 0u8
+                }
+                if pass && l.holds(data[from..e]) {
+                    out.push(Hit { from, to: e + 1 })
+                    if most is .Some(k) { if out.len() >= k { return } }
+                }
+            }
+            from = e + 1
+        }
+        at += 1
     }
 }

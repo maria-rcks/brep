@@ -155,6 +155,7 @@ pub struct Walker {
     listed: u64
     /// The files come from the disk, so that it pays to have them loaded ahead.
     cold: bool
+    no_openat2: bool
 }
 
 pub fn Walker.new(m: Manner, move out: Out) -> Walker needs { Sys } {
@@ -162,7 +163,7 @@ pub fn Walker.new(m: Manner, move out: Out) -> Walker needs { Sys } {
     Walker {
         manner: m, levels: [], used: 0, trail: [], path: std.bytes.Bytes.new(), name_from: 0, depth: 0, note: 0,
         trouble: 0, id: 0, after: END, out, spare: Out.held(), steps: 0, file: .None,
-        root: GONE, below: 0, own_root: false, holding: 0, most_held: if most > 0 { most } else { 1 }, ahead: GONE, near: false, spare_lists: [], blocks: blocks_read(), entered: 0, since: std.perf.now_ns(), listed: 0, cold: false,
+        root: GONE, below: 0, own_root: false, holding: 0, most_held: if most > 0 { most } else { 1 }, ahead: GONE, near: false, spare_lists: [], blocks: blocks_read(), entered: 0, since: std.perf.now_ns(), listed: 0, cold: false, no_openat2: false,
     }
 }
 
@@ -182,7 +183,7 @@ pub fn Walker.loops_to(mut w: Walker, id: FolderId, depth: u64) -> Option<u64> n
                 let raw: i32 = w.open_below(end, PLACE_FLAGS)
                 if raw < 0 { continue }
                 w.trail[i].id = FolderId.of_open(raw)
-                Sys.close_number(raw)
+                close_number(raw)
             }
         }
         if w.trail[i].id == id { found = .Some(i) }
@@ -213,10 +214,10 @@ priv const PLACE_FLAGS: i32 = 0x2B0000
 /// Opens what the first `end` bytes of `path` lead to from the starting folder, through no link.
 pub fn Walker.open_below(mut w: Walker, end: u64, flags: i32) -> i32 needs { Sys } {
     if w.root < 0 { return w.root }
-    let raw: i32 = Sys.open_below(w.root, w.path.view_range(w.below, end), end - w.below, flags)
+    let raw: i32 = open_below(w.root, w.path.view_range(w.below, end), flags, mut w.no_openat2)
     if raw != TOO_MANY || w.holding == 0 { return raw }
     while w.holding > 0 { w.let_go() }
-    Sys.open_below(w.root, w.path.view_range(w.below, end), end - w.below, flags)
+    open_below(w.root, w.path.view_range(w.below, end), flags, mut w.no_openat2)
 }
 
 /// Closes a folder that is held: the one furthest up, which is needed last.
@@ -228,7 +229,7 @@ priv fn Walker.let_go(mut w: Walker) needs { Sys } {
         if w.levels[i].folder >= 0 && w.levels[i].folder != w.root { seen += 1 }
     }
     if seen > 0 {
-        Sys.close_number(w.levels[i].folder)
+        close_number(w.levels[i].folder)
         w.levels[i].folder = UNTRIED
     }
     w.holding = if seen > 0 { seen - 1 } else { 0 }
@@ -246,19 +247,19 @@ pub fn Walker.open_ahead(mut w: Walker) needs { std.os.Libc, Sys } {
     if place < 0 { return }
     let size: u64 = w.path.len() - w.name_from
     if !w.trail[w.levels[w.used - 1].depth - 1].apart {
-        w.ahead = Sys.open_near(place, w.path.view_range(w.name_from, w.path.len()), size, FOLDER_FLAGS)
+        w.ahead = open_near(place, w.path.view_range(w.name_from, w.path.len()), FOLDER_FLAGS)
         if w.ahead >= 0 {
             w.near = true
             return
         }
     }
-    w.ahead = Sys.open_in(place, w.path.view_range(w.name_from, w.path.len()), size, FOLDER_FLAGS)
+    w.ahead = open_in(place, w.path.view_range(w.name_from, w.path.len()), FOLDER_FLAGS)
     if w.ahead == TOO_MANY { w.ahead = w.open_below(w.path.len(), FOLDER_FLAGS) }
 }
 
 /// Closes what [[Walker.open_ahead]] opened, when nobody goes in.
 pub fn Walker.stay_out(mut w: Walker) needs { Sys } {
-    if w.ahead >= 0 { Sys.close_number(w.ahead) }
+    if w.ahead >= 0 { close_number(w.ahead) }
     w.ahead = GONE
 }
 
@@ -266,7 +267,7 @@ pub fn Walker.stay_out(mut w: Walker) needs { Sys } {
 priv fn Walker.leave(mut w: Walker) needs { Sys } {
     w.used -= 1
     if w.levels[w.used].folder >= 0 && w.levels[w.used].folder != w.root {
-        Sys.close_number(w.levels[w.used].folder)
+        close_number(w.levels[w.used].folder)
         w.holding -= 1
     }
     w.levels[w.used].folder = UNTRIED
@@ -274,7 +275,7 @@ priv fn Walker.leave(mut w: Walker) needs { Sys } {
 
 /// Closes the starting folder after a walk on one thread.
 pub fn Walker.close_root(mut w: Walker) needs { Sys } {
-    if w.root >= 0 { Sys.close_number(w.root) }
+    if w.root >= 0 { close_number(w.root) }
     w.root = GONE
 }
 
@@ -480,7 +481,7 @@ pub fn Crew.leave(c: Crew, mut w: Walker) { c.desk.with { mut d => d.out = .Some
 
 /// The real output, once all threads are done.
 pub fn Crew.close(move c: Crew) -> Out needs { Sys } {
-    if c.root >= 0 { Sys.close_number(c.root) }
+    if c.root >= 0 { close_number(c.root) }
     let Crew { jobs, desk, rest, .. } = move c
     std.sync.Channel.release(move jobs)
     let _ = std.sync.Mutex.into_inner(move rest)
@@ -711,7 +712,7 @@ pub fn Crew.next(c: Crew, mut w: Walker) -> bool needs { Sys } {
     let found: Option<Job> = c.begin()
     let looks: u64 = 0
     while found is .None && looks < LOOKS && std.os.target() is .Linux {
-        Sys.relax()
+        relax()
         looks += 1
         if c.stocked.load(.Relaxed) { found = c.begin() }
     }

@@ -13,7 +13,7 @@ pub struct Asked { lines: Vec<std.bytes.Bytes>, spans: Vec<Vec<Hit>>, at: u64 }
 pub fn Asked.new() -> Asked { Asked { lines: [], spans: [], at: 0 } }
 
 /// Whether `data` holds something for the original.
-pub fn Matching.is_uneven(m: Matching, data: [u8]) -> bool needs { textlib.Sys } { m.asks.len() > 0 && std.os.target() is .Linux && textlib.Sys.has_uneven(data, data.len) != 0 }
+pub fn Matching.is_uneven(m: Matching, data: [u8]) -> bool { m.asks.len() > 0 && has_uneven(data) }
 
 /// What the original prints for `lines` with `options`. Without an original nobody can answer, and all ends.
 priv fn Matching.ask(m: Matching, options: [str], lines: std.bytes.Bytes) -> std.bytes.Bytes needs { textlib.Sys, std.os.Libc } {
@@ -25,7 +25,7 @@ priv fn Matching.ask(m: Matching, options: [str], lines: std.bytes.Bytes) -> std
             for w in options { argv.push(std.ffi.CStr.from_bytes(std.bytes.of_str(w))?.as_ptr()) }
             for w in m.asks { argv.push(std.ffi.CStr.from_bytes(std.bytes.of_str(w))?.as_ptr()) }
             argv.push(0)
-            fd = textlib.Sys.ask_original(argv, lines, lines.len().to_i64())
+            fd = textlib.ask_original(argv, lines.view_of())
         } catch { std.Malformed { .. } => {} }
     }
     if fd < 0 {
@@ -64,7 +64,7 @@ pub fn Matching.ask_lines(m: Matching, mut w: MatchWork, data: [u8], most: Optio
     let at: u64 = 0
     while at < data.len {
         let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
-        if textlib.Sys.has_uneven(data[at..nl], nl - at) != 0 {
+        if has_uneven(data[at..nl]) {
             odd.push(Hit { from: at, to: nl + 1 })
             batch.push_bytes(data[at..nl])
             batch.push_byte('\n')

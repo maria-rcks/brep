@@ -161,7 +161,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
             v.pending.batches[i].folder = folder
             v.pending.batches[i].owned = e.commands[i].in_folder
             if e.commands[i].in_folder && opened is .None {
-                let own: i32 = textlib.Sys.copy_number(folder)
+                let own: i32 = textlib.copy_number(folder)
                 if own < 0 {
                     // No number is left, so the program runs now, for this file alone.
                     v.pending.batches[i].owned = false
@@ -238,7 +238,7 @@ priv fn Expression.is_wanted(e: Expression, i: u64, mut v: Visit, mut o: textlib
     t.push_str(" > ? ")
     o.flush()
     // Without the question nobody can have answered it, and the original ends.
-    if textlib.Sys.ask(t.view_of(), t.len().to_i64()) == 0 {
+    if !textlib.ask_stderr(t.view_of()) {
         o.failed = true
         v.pending.give_back()
         finish(mut o)
@@ -262,9 +262,9 @@ pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { st
     provide { std.mem.Arena } {
         try {
             let name: std.ffi.CStr = std.ffi.CStr.from_bytes(v.path.view_range(from, v.path.len()))?
-            code = textlib.Sys.delete(folder, name, if v.kind == textlib.DT_DIR { 1 } else { 0 })
+            code = textlib.delete_in(folder, name, if v.kind == textlib.DT_DIR { 1 } else { 0 })
             // A folder took the file's place. It goes only if it is empty.
-            if code == IS_FOLDER && v.kind != textlib.DT_DIR { code = textlib.Sys.delete(folder, name, 1) }
+            if code == IS_FOLDER && v.kind != textlib.DT_DIR { code = textlib.delete_in(folder, name, 1) }
         } catch { std.Malformed { .. } => {} }
     }
     if code == 0 { return true }

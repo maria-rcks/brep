@@ -12,11 +12,6 @@ pub struct TimeSpec { sec: i64, nsec: i64 }
 @repr(C)
 pub struct Limit { now: u64, most: u64 }
 
-/// A line from `from` to `to`, for lines.c.
-@derive(Copy)
-@repr(C)
-pub struct Span { from: u64, to: u64 }
-
 /// How a program ended, as `wait` says it, or `why` it couldn't start.
 @derive(Copy)
 @repr(C)
@@ -38,62 +33,42 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn run(@ptr argv: [u64], folder: i32, no_input: i32, mut fate: Fate) = "core_run";
     @target(os = "linux")
-    fn copy_number(fd: i32) -> i32 = "core_copy_number";
+    fn c_fcntl(fd: i32, cmd: i32, arg: i32) -> i32 = "fcntl";
     @target(os = "linux")
-    fn delete(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 = "core_delete";
-    /// From run.c: a file in memory, and putting what was read from a pipe back in its place.
+    fn c_unlinkat(folder: i32, name: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
     @target(os = "linux")
-    fn filter_add(@ptr mut filter: [u8], @ptr line: [u8], size: u64, shift: u32) = "core_filter_add";
+    fn c_poll(mut fds: PollFd, nfds: u64, timeout: i32) -> i32 = "poll";
     @target(os = "linux")
-    fn filter_next(@ptr filter: [u8], @ptr data: [u8], size: u64, shift: u32, mut span: Span) = "core_filter_next";
-    /// From scan.c: a plan for [[nothing_in]], and whether a block holds nothing it looks for.
+    fn c_raise(sig: i32) -> i32 = "raise";
     @target(os = "linux")
-    fn plan_size() -> u64 = "core_plan_size";
+    fn c_openat(folder: i32, @ptr name: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "openat";
     @target(os = "linux")
-    fn plan_add(@ptr mut plan: [u8], @ptr sets: [u8], places: u64) = "core_plan_add";
+    fn c_openat2(nr: i64, folder: i32, @ptr name: [u8], how: OpenHow, size: u64) -> i64 fails { std.os.Errno } = "syscall";
     @target(os = "linux")
-    fn plan_ready(@ptr mut plan: [u8], @ptr often: [u16]) = "core_plan_ready";
+    fn c_close(fd: i32) -> i32 = "close";
     @target(os = "linux")
-    fn nothing_in(@ptr plan: [u8], @ptr data: [u8], size: u64) -> i32 = "core_nothing";
+    fn c_getrusage(who: i32, @ptr mut buf: [i64]) -> i32 = "getrusage";
     @target(os = "linux")
-    fn count_nothing(@ptr plan: [u8], @ptr data: [u8], size: u64, mut lines: u64) -> i32 = "core_nothing_in";
-    /// From files.c: opens or looks at a name in an open folder. The descriptor or 0, or the negated error.
+    fn c_memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
     @target(os = "linux")
-    fn open_in(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_in";
+    fn c_write(fd: i32, @ptr buf: [u8], count: u64) -> i64 fails { std.os.Errno } = "write";
     @target(os = "linux")
-    fn open_near(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_near";
+    fn c_signal(sig: i32, handler: u64) -> u64 = "signal";
     @target(os = "linux")
-    fn open_below(folder: i32, @ptr name: [u8], size: u64, flags: i32) -> i32 = "core_open_below";
+    fn c_fork() -> i32 fails { std.os.Errno } = "fork";
     @target(os = "linux")
-    fn relax() = "core_relax";
+    fn c_open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open";
     @target(os = "linux")
-    fn blocks_read() -> i64 = "core_blocks_read";
+    fn c_dup2(oldfd: i32, newfd: i32) -> i32 = "dup2";
+    @target(os = "linux")
+    fn c_waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     /// From warm.c: has a file or folder loaded into memory, once `warm_go` follows.
     @target(os = "linux")
     fn warm_add(@ptr path: [u8], size: u64, folder: i32) = "core_warm_add";
     @target(os = "linux")
     fn warm_go() = "core_warm_go";
     @target(os = "linux")
-    fn close_number(fd: i32) = "core_close";
-    @target(os = "linux")
-    fn ask(@ptr text: [u8], size: i64) -> i32 = "core_ask";
-    /// From ask.c: what the original prints when `data` is its input, as an open file. -2 when there is no
-    /// original, and -1 when it fails.
-    @target(os = "linux")
-    fn ask_original(@ptr argv: [u64], @ptr data: [u8], size: i64) -> i32 = "core_ask_original";
-    @target(os = "linux")
-    fn has_original() -> i32 = "core_has_original";
-    /// From scan.c: whether there is a letter whose other case has another length.
-    @target(os = "linux")
-    fn has_uneven(@ptr data: [u8], size: u64) -> i32 = "core_has_uneven";
-    @target(os = "linux")
     fn can_start() -> i32 = "core_can_start";
-    @target(os = "linux")
-    fn reader_gone() -> i32 = "core_reader_gone";
-    @target(os = "linux")
-    fn memory() -> i32 = "core_memory";
-    @target(os = "linux")
-    fn put_back(memory: i32, onto: i32, @ptr data: [u8], size: i64, at_end: i32) -> i32 = "core_put_back";
     @target(os = "linux")
     fn getrlimit(what: i32, mut limit: Limit) -> i32 = "getrlimit";
     @target(os = "linux")
@@ -165,7 +140,12 @@ pub fn helpers(have: u64, only_folders: bool) -> u64 needs { std.os.Libc, Sys, s
 }
 
 /// How much this process has read from the disk itself, and not from memory.
-pub fn blocks_read() -> i64 needs { Sys } { if std.os.target() is .Linux { Sys.blocks_read() } else { 0 } }
+pub fn blocks_read() -> i64 needs { Sys } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let use: [i64; 18] = [0i64; 18]
+    let _ = Sys.c_getrusage(0, mut use)
+    use[11]
+}
 
 /// Starting a thread and giving it memory costs as much as reading a few files.
 pub const FIRST_HELPERS: u64 = 3

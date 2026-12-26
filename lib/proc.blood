@@ -1,0 +1,69 @@
+/// Descriptor duplication, file deletion, memory files, pipe checks and stderr prompts.
+namespace textlib
+
+@derive(Copy)
+@repr(C)
+pub struct PollFd { fd: i32, events: i16, revents: i16 }
+
+priv const INTR: i32 = 4
+
+/// A second number for the open folder `fd`, for whoever needs it longer than the walk does.
+/// Less than 0 when there is none to be had.
+pub fn copy_number(fd: i32) -> i32 needs { Sys } { Sys.c_fcntl(fd, 1030, 3) }
+
+/// Deletes `name` in the open folder `folder`. 0, or why not.
+pub fn delete_in(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 needs { Sys } {
+    let _ = Sys.c_unlinkat(folder, name, if is_folder != 0 { 0x200 } else { 0 }) catch {
+        std.os.Errno { code } => return code
+    }
+    0
+}
+
+/// A file in memory, or -1.
+pub fn memory_fd() -> i32 needs { Sys } { Sys.c_memfd_create(c"patterns", 1u32) }
+
+/// Gives the number `onto`, a pipe that `data` was read from, to the file `memory` with the same content,
+/// for whoever reads it next. false if that failed.
+pub fn put_back(memory: i32, onto: i32, data: [u8], at_end: bool) -> bool needs { Sys } {
+    let was: u64 = Sys.c_signal(25, 1u64)
+    let at: u64 = 0
+    while at < data.len {
+        let n: i64 = Sys.c_write(memory, data[at..data.len], data.len - at) catch {
+            std.os.Errno { code } => {
+                if code == INTR { continue }
+                break
+            }
+        }
+        if n <= 0 { break }
+        at += n.to_u64()
+    }
+    let _ = Sys.c_signal(25, was)
+    let done: bool = at == data.len && Sys.seek(memory, 0, if at_end { 2 } else { 0 }) >= 0 && Sys.c_dup2(memory, onto) == onto
+    if memory != onto { let _ = Sys.c_close(memory) }
+    done
+}
+
+/// Whether standard output is a pipe that nobody reads any more. If that would end a program that writes,
+/// it ends this one.
+pub fn reader_gone() -> bool needs { Sys } {
+    let a: PollFd = PollFd { fd: 1, events: 0i16, revents: 0i16 }
+    if Sys.c_poll(mut a, 1u64, 0) != 1 || (a.revents & 8i16) == 0i16 { return false }
+    let _ = Sys.c_raise(13)
+    true
+}
+
+/// Asks for `-ok`. Whether the question could be written.
+pub fn ask_stderr(text: [u8]) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < text.len {
+        let n: i64 = Sys.c_write(2, text[at..text.len], text.len - at) catch {
+            std.os.Errno { code } => {
+                if code == INTR { continue }
+                return false
+            }
+        }
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}

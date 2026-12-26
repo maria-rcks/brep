@@ -230,7 +230,7 @@ pub fn Out.before_wait(mut o: Out) needs { std.os.Libc, Sys } {
 /// read it is gone.
 pub fn Out.settle_up(mut o: Out) needs { std.os.Libc, Sys } {
     o.flush()
-    if o.sent > 0 && Sys.reader_gone() != 0 { o.broke(32) }
+    if o.sent > 0 && reader_gone() { o.broke(32) }
 }
 
 /// The same before a program runs. Then the original only says at the end that something failed.

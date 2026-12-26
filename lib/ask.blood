@@ -1,0 +1,73 @@
+/// Has the original look at some lines, for grep/asked.blood.
+namespace textlib
+
+priv const MISSING: i32 = 113
+
+/// Runs the original with `data` as its standard input. Returns an open file with what it prints,
+/// from the start. -2 when there is no original, and -1 when it can't be started or fails.
+pub fn ask_original(argv: [u64], data: [u8]) -> i32 needs { Sys } {
+    let in_fd: i32 = Sys.c_memfd_create(c"lines", 1u32)
+    let out_fd: i32 = if in_fd < 0 { -1 } else { Sys.c_memfd_create(c"answer", 1u32) }
+    if out_fd < 0 {
+        if in_fd >= 0 { let _ = Sys.c_close(in_fd) }
+        return -1
+    }
+    let at: u64 = 0
+    while at < data.len {
+        let n: i64 = Sys.c_write(in_fd, data[at..data.len], data.len - at) catch {
+            std.os.Errno { code } => {
+                if code == 4 { continue }
+                break
+            }
+        }
+        if n <= 0 { break }
+        at += n.to_u64()
+    }
+    let status: i32 = -1
+    if at == data.len && Sys.seek(in_fd, 0, 0) == 0 {
+        let _ = Sys.c_signal(17, 0u64)
+        let child: i32 = Sys.c_fork() catch { std.os.Errno { .. } => -1 }
+        if child == 0 {
+            let null_fd: i32 = Sys.c_open(c"/dev/null", 2, 0u32)
+            if Sys.c_dup2(in_fd, 0) != 0 || Sys.c_dup2(out_fd, 1) != 1 || Sys.c_dup2(null_fd, 2) != 2 { Sys.exit_now(2) }
+            Sys.hand_over(argv)
+            Sys.exit_now(MISSING)
+        }
+        if child > 0 {
+            let st: i32 = 0
+            while true {
+                let w: i32 = Sys.c_waitpid(child, mut st, 0) catch {
+                    std.os.Errno { code } => {
+                        if code == 4 { continue }
+                        -1
+                    }
+                }
+                if w >= 0 { status = st }
+                break
+            }
+        }
+    }
+    let _ = Sys.c_close(in_fd)
+    let exited: bool = status != -1 && (status & 0x7f) == 0
+    let code: i32 = (status >> 8) & 0xff
+    if exited && code < 2 && Sys.seek(out_fd, 0, 0) == 0 { return out_fd }
+    let _ = Sys.c_close(out_fd)
+    if exited && code == MISSING { -2 } else { -1 }
+}
+
+pub fn has_original() -> bool needs { Sys } {
+    let fd: i32 = -1
+    provide { std.mem.Arena } {
+        try {
+            let argv: Vec<u64> = [
+                std.ffi.CStr.from_bytes(b"grep")?.as_ptr(),
+                std.ffi.CStr.from_bytes(b"-q")?.as_ptr(),
+                std.ffi.CStr.from_bytes(b"")?.as_ptr(),
+                0u64,
+            ]
+            fd = ask_original(argv, b"\n")
+        } catch { std.Malformed { .. } => {} }
+    }
+    if fd >= 0 { let _ = Sys.c_close(fd) }
+    fd != -2
+}

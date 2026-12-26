@@ -19,8 +19,8 @@ pub struct Matching {
     needles: Vec<Needle>
     /// Every match holds this too, unless it is empty.
     second: Vec<u8>
-    /// Tells quickly that a block holds no match, for scan.c. Empty when the pattern is no help.
-    plan: std.bytes.Bytes
+    /// Tells quickly that a block holds no match. None when the pattern is no help.
+    plan: Option<ScanPlan>
     /// Whole lines to look up instead of all that.
     lines: Option<Lines>
     /// The options and patterns to ask the original with about some lines, or nothing when it has no say.
@@ -89,7 +89,7 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     let needles: Vec<Needle> = tree.needles(fold)
     let second: Vec<u8> = tree.second(needles, fold)
     let every: bool = !whole_line && tree.nodes[tree.root.to_u64()].kind is .Empty
-    let plan: std.bytes.Bytes = tree.plan(fold)
+    let plan: Option<ScanPlan> = tree.plan(fold)
     Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, every, needles, second, plan, lines: .None, asks: [], spans: false }
 }
 
@@ -102,13 +102,15 @@ pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.S
 }
 
 /// Whether `data` surely holds neither a match nor a zero byte.
-pub fn Matching.nothing_in(m: Matching, data: [u8]) -> bool needs { textlib.Sys } {
-    m.plan.len() > 0 && m.lines is .None && textlib.Sys.nothing_in(m.plan, data, data.len) != 0 && !m.is_uneven(data)
+pub fn Matching.nothing_in(m: Matching, data: [u8]) -> bool {
+    if m.lines is .Some(_) { return false }
+    if m.plan is .Some(p) { p.nothing(data) && !m.is_uneven(data) } else { false }
 }
 
 /// The same, and then `lines` is how many newlines it has.
-pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool needs { textlib.Sys } {
-    m.plan.len() > 0 && m.lines is .None && textlib.Sys.count_nothing(m.plan, data, data.len, mut lines) != 0 && !m.is_uneven(data)
+pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool {
+    if m.lines is .Some(_) { return false }
+    if m.plan is .Some(p) { p.count_nothing(data, mut lines) && !m.is_uneven(data) } else { false }
 }
 
 /// Builds the engine now, for threads to share.

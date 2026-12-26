@@ -577,7 +577,7 @@ pub enum Found { Searched, Folder }
 /// is the error the folder couldn't be opened with.
 priv fn open_in(named: bool, folder: i32, name: [u8], path: [u8], flags: i32) -> i32 needs { std.os.Libc, textlib.Sys } fails { std.os.Errno } {
     if named { return textlib.open_path(path, flags)? }
-    let fd: i32 = if folder < 0 { folder } else { textlib.Sys.open_in(folder, name, name.len, flags) }
+    let fd: i32 = if folder < 0 { folder } else { textlib.open_in(folder, name, flags) }
     if fd < 0 { fail std.os.Errno { code: 0 - fd } }
     fd
 }

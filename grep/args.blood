@@ -87,14 +87,14 @@ priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.S
     // A plain file opened by its name starts anew each time.
     let onto: Option<i32> = if !input && (std.sys.stat_mode(st).to_u32() & 0xF000u32) == 0x8000u32 { .None } else {
         // A named pipe can be read once. Where no original waits for it, that is us.
-        if number is .None && (std.os.target() is .Linux && textlib.Sys.has_original() != 0) { fail Defer {} }
+        if number is .None && (std.os.target() is .Linux && textlib.has_original()) { fail Defer {} }
         number
     }
     let fd: i32 = 0
     if !input { fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} } }
     let memory: i32 = -1
     if onto is .Some(_) {
-        memory = textlib.Sys.memory()
+        memory = textlib.memory_fd()
         if memory < 0 { fail Defer {} }
     }
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -109,7 +109,7 @@ priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.S
     if !input { std.os.close_quiet(std.os.from_raw(fd)) }
     if onto is .Some(n) {
         // Without its input the original would give a wrong answer.
-        if textlib.Sys.put_back(memory, n, text.view_of(), text.len().to_i64(), if input { 0 } else { 1 }) == 0 { textlib.Sys.exit_now(2) }
+        if !textlib.put_back(memory, n, text.view_of(), !input) { textlib.Sys.exit_now(2) }
         g.emptied.push(n)
     }
     if !fine { fail Defer {} }
