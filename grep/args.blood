@@ -22,6 +22,7 @@ priv struct Given {
     operands: Vec<std.bytes.Bytes>
     /// Pending -f files, read before the next shared stream or after parsing.
     sources: Vec<(u64, std.bytes.Bytes)>
+    named_fds: Vec<i32> = []
     standalone: bool = false
     /// Keep the bytes until we know whether the original will need them.
     streams: Vec<Stream>
@@ -130,15 +131,18 @@ priv fn Given.read_file(mut g: Given, name: [u8], exclusions: bool, arg: u64, mu
 
 /// The number in `/dev/fd/N` and its like.
 priv fn open_number(name: [u8]) -> Option<i32> {
-    if std.bytes.eq(name, b"/dev/stdin") { return .Some(0) }
+    if name.len == 0 || name[0] != '/' { return .None }
+    let clean = std.bytes.Bytes.new()
+    for b in name {
+        if b == '/' && clean.len() > 0 && clean.byte(clean.len() - 1) == '/' { continue }
+        clean.push_byte(b)
+    }
+    if std.bytes.eq(clean, b"/dev/stdin") { return .Some(0) }
     for start in ["/dev/fd/", "/proc/self/fd/"] {
         let s: Vec<u8> = std.bytes.of_str(start)
-        if std.bytes.starts_with(name, s) {
-            let pos = s.len()
-            while pos < name.len && name[pos] == '/' { pos += 1 }
-            if pos == name.len || name.len - pos > 5 { return .None }
+        if std.bytes.starts_with(clean, s) && clean.len() > s.len() && clean.len() < s.len() + 6 {
             let n: i32 = 0
-            for b in name[pos..] { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
+            for b in clean.view_range(s.len(), clean.len()) { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
             return .Some(n)
         }
     }
@@ -177,7 +181,12 @@ priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a:
 
 priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8], arg: u64) fails { Defer } {
     if b == 'e' { g.pattern(v)?; return }
-    if b == 'f' { g.have_pattern = true; g.sources.push((arg, std.bytes.Bytes.from_vec(v.to_vec()))); return }
+    if b == 'f' {
+        if open_number(v) is .Some(n) { g.named_fds.push(n) }
+        g.have_pattern = true
+        g.sources.push((arg, std.bytes.Bytes.from_vec(v.to_vec())))
+        return
+    }
     let n: u64 = number(v)?
     if b == 'A' { c.after = n.to_i64() }
     else if b == 'B' { c.before = n.to_i64() }
@@ -286,6 +295,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, mut args: Vec<std
             r.files_named.add(v, false)?
         }
         "exclude-from" => {
+            if open_number(v) is .Some(n) { g.named_fds.push(n) }
             // GNU reopens the list for named operands. A stream is then at EOF.
             let reopen: bool = if std.bytes.eq(v, b"-") { false } else {
                 let st: std.sys.CStat = textlib.stat_target(v) catch { std.os.Errno { .. } => fail Defer {} }
@@ -340,13 +350,9 @@ priv fn Given.hand_over(mut g: Given, mut args: Vec<std.bytes.Bytes>) needs { st
         if shared {
             // A spare descriptor named by a later -f or operand must stay closed.
             let first: i32 = 3
-            let reserved: Vec<i32> = []
-            for arg in args {
-                let raw: [u8] = arg.view_of()
-                for j in 0..raw.len {
-                    if raw[j] != '/' { continue }
-                    if open_number(raw[j..]) is .Some(n) { reserved.push(n) }
-                }
+            let reserved = g.named_fds.clone()
+            for path in g.operands {
+                if open_number(path) is .Some(n) { reserved.push(n) }
             }
             while true {
                 onto = std.os.Libc.fcntl(s.fd, 1030, first) catch { std.os.Errno { .. } => -1 }
