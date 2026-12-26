@@ -21,12 +21,26 @@ Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five se
 ## Build
 
 ```sh
-./build        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes grep and find
+./build        # builds grep, find and rg with Blood 0.0.22, clang 16 or newer, lld and musl-dev
 ```
 
-Put them in a folder that comes first on `PATH`, and leave the originals in `/usr/bin`.
+For grep and find, put them in a folder that comes first on `PATH`, and leave the originals in `/usr/bin`.
 
 [In detail](docs/guide.md)
+
+## Experimental rg
+
+`ONLY=rg ./build` builds a standalone subset of ripgrep for Linux x86-64-v3. It uses Blood's regex package and brep's file and output routines. It never invokes ripgrep. The timings above cover grep and find only.
+
+```sh
+dist/linux-x86_64/rg --help
+dist/linux-x86_64/rg --files -g '*.blood' -g '!.blood/' .
+dist/linux-x86_64/rg -n -w 'Matcher' rg
+```
+
+An explicit file bypasses path filters. Directory walks skip hidden entries and respect local ignore rules. A matching command-line glob takes priority, including on directories. Within each group the last matching glob wins, and `--iglob` takes precedence over `-g`. A positive glob restricts files, while unmatched directories remain eligible for traversal. `--files` lists paths without inspecting their content.
+
+Search is serial with plain output. With no path, a pipe or regular file on stdin supplies the input, otherwise the search starts here. Use `-` for explicit stdin. Unsupported options exit with status 2. Limitations include 256 directory levels, ASCII glob folding, partial Git ignore syntax, no global Git excludes or worktree indirection, no config loading, UTF-16, PCRE2, multiline search or terminal styling. Binary detection is heuristic and can differ on late NUL bytes.
 
 ## License
 

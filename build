@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds grep and find for Linux x86-64 into dist/linux-x86_64: static, with full LTO.
+# Builds grep, find and rg for Linux x86-64 into dist/linux-x86_64: static, with full LTO.
 # ONLY=grep builds one of them, QUICK=1 leaves out LTO.
 # Needs Blood 0.0.22, clang 16 or newer, lld and musl-dev. Blood writes LLVM IR, clang and lld link it.
 set -eu
@@ -8,13 +8,18 @@ blood pkg fetch > /dev/null
 lto=-flto=full; [ -z "${QUICK:-}" ] || lto=
 m=${MUSL:-/usr/lib/x86_64-linux-musl}
 one() { # name, package
-  local out=$here/dist/linux-x86_64/$1 w cflags
+  local out=$here/dist/linux-x86_64/$1 w cflags gate= wrap=
   w=$(mktemp -d); rm -f "$out"
   (cd "$1" && blood build "$2.main" --emit ir -o "$w/ir")
   if grep -q '^native-src: ' "$w/ir/MANIFEST.txt"; then echo "build: $1 has C sources" >&2; exit 1; fi
   cflags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt" | sed 's/-fPIC/-fno-pic/')
   # The runtime's crash reporter costs seven system calls per start; the default signal action stays.
   sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
+  if [ "$1" = rg ]; then
+    gate=-DNATIVE_ONLY
+    # Favor size in the regex compiler, keeping full optimization for fast searches.
+    sed -i '/^define .*@blood\$regex_regex\./{ /@blood\$regex_regex\.fast_/!s/ align 64 #0 {/ optsize minsize align 16 #0 {/; }' "$w"/ir/*.ll
+  fi
   # Blood's own cache of blocks reads /proc/self/environ and maps 2 MiB before the first allocation.
   # heap.c does its work, so start with it settled as BLOOD_RT_NOCACHE=1 would leave it.
   grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "build: the runtime's thread state moved" >&2; exit 1; }
@@ -22,21 +27,24 @@ one() { # name, package
   mkdir "$w/o"
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags $lto"' "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   # What our own messages begin with, and the code for an error.
-  say="-DTOOL=\"$1\" -DFAILED=$([ "$1" = grep ] && echo 2 || echo 1)"
-  # Runs first and hands over to the original on a processor without AVX2.
-  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables -DTOOL="\"$1\"" start.c -o "$w/o/start.o"
+  say="-DTOOL=\"$1\" -DFAILED=$([ "$1" = find ] && echo 1 || echo 2)"
+  # On a processor without AVX2 only grep and find can hand over to the original.
+  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables $gate -DTOOL="\"$1\"" start.c -o "$w/o/start.o"
   # musl copies memory a word at a time, and its allocator has one lock for all threads.
   clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic copy.c -o "$w/o/copy.o"
   clang -c -O2 -march=x86-64-v3 -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free -fno-stack-protector -fno-pic $say heap.c -o "$w/o/heap.o"
-  clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-stack-protector -fno-pic $say run.c -o "$w/o/run.o"
   clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-stack-protector -fno-pic files.c -o "$w/o/files.o"
-  clang -c -O2 -march=x86-64-v3 -ffunction-sections -fno-stack-protector -fno-pic ask.c -o "$w/o/ask.o"
-  clang -c -O2 -march=x86-64-v3 -fno-stack-protector -fno-pic warm.c -o "$w/o/warm.o"
-  clang -c -O3 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic scan.c -o "$w/o/scan.o"
-  clang -c -O2 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic lines.c -o "$w/o/lines.o"
+  if [ "$1" != rg ]; then
+    wrap=-Wl,--wrap=pthread_create
+    clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-stack-protector -fno-pic $say run.c -o "$w/o/run.o"
+    clang -c -O2 -march=x86-64-v3 -ffunction-sections -fno-stack-protector -fno-pic ask.c -o "$w/o/ask.o"
+    clang -c -O2 -march=x86-64-v3 -fno-stack-protector -fno-pic warm.c -o "$w/o/warm.o"
+    clang -c -O3 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic scan.c -o "$w/o/scan.o"
+    clang -c -O2 -march=x86-64-v3 -fno-strict-aliasing -ffunction-sections -fno-stack-protector -fno-pic lines.c -o "$w/o/lines.o"
+  fi
   clang -O2 -march=x86-64-v3 $lto -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none \
-    -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,-e,core_start -Wl,--wrap=pthread_create "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
+    -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,-e,core_start $wrap "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
   head -c 1024 "$out" | grep -q blood-tool || { echo "build: $1 lacks its mark in the first 1024 bytes" >&2; exit 1; }
   rm -rf "$w"
 }
-for t in grep:gnugrep find:gnufind; do [ -n "${ONLY:-}" ] && [ "$ONLY" != "${t%%:*}" ] || one "${t%%:*}" "${t#*:}"; done
+for t in grep:gnugrep find:gnufind rg:brg; do [ -n "${ONLY:-}" ] && [ "$ONLY" != "${t%%:*}" ] || one "${t%%:*}" "${t#*:}"; done

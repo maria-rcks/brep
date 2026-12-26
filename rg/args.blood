@@ -1,0 +1,262 @@
+namespace brg
+
+pub struct Unsupported { why: str }
+
+@derive(Copy, Eq)
+pub enum Mode { Lines, Count, Matches, Names, Without, Files }
+
+pub struct Options {
+    mode: Mode = .Lines
+    patterns: Vec<std.bytes.Bytes> = []
+    paths: Vec<std.bytes.Bytes> = []
+    globs: Vec<Rule> = []
+    extra: Vec<Rule> = []
+    fixed: bool = false
+    fold: bool = false
+    smart: bool = false
+    word: bool = false
+    whole: bool = false
+    invert: bool = false
+    number: Option<bool> = .None
+    names: Option<bool> = .None
+    only: bool = false
+    quiet: bool = false
+    hidden: bool = false
+    ignore: bool = true
+    vcs: bool = true
+    exclude: bool = true
+    dot: bool = true
+    require_git: bool = true
+    fold_ignore: bool = false
+    size: u64 = std.u64.MAX
+    parents: bool = true
+    text: bool = false
+    binary: bool = false
+    null: bool = false
+    zero: bool = false
+    silent: bool = false
+    serial: bool = false
+    before: u64 = 0
+    after: u64 = 0
+    max: u64 = std.u64.MAX
+    depth: u64 = std.u64.MAX
+    here: bool = false
+}
+
+priv fn number(value: [u8]) -> u64 fails { Unsupported } {
+    if value.len == 0 { fail Unsupported { why: "expected a number" } }
+    let n: u64 = 0
+    for b in value {
+        if b < '0' || b > '9' || n > 1844674407370955161 || (n == 1844674407370955161 && b > '5') {
+            fail Unsupported { why: "invalid number" }
+        }
+        n = 10 * n + (b - '0').to_u64()
+    }
+    n
+}
+
+priv fn filesize(value: [u8]) -> u64 fails { Unsupported } {
+    if value.len == 0 { fail Unsupported { why: "expected a size" } }
+    let scale: u64 = match value[value.len - 1] {
+        'K' => 1024, 'M' => 1048576, 'G' => 1073741824, _ => return number(value)?,
+    }
+    let amount: u64 = number(value[..value.len - 1])?
+    if amount > std.u64.MAX / scale { fail Unsupported { why: "size is too large" } }
+    amount * scale
+}
+
+/// Long flags without a short spelling use codes below the printable range.
+priv const FILES: u8 = 1u8
+priv const HIDDEN: u8 = 2u8
+priv const NO_IGNORE: u8 = 3u8
+priv const NO_PARENT: u8 = 4u8
+priv const NO_HEADING: u8 = 5u8
+priv const NO_CONFIG: u8 = 6u8
+priv const SILENT: u8 = 7u8
+priv const COUNT_MATCHES: u8 = 8u8
+priv const ZERO: u8 = 9u8
+priv const COLOR: u8 = 10u8
+priv const WITHOUT: u8 = 11u8
+priv const NO_VCS: u8 = 12u8
+priv const NO_DOT: u8 = 13u8
+priv const NO_EXCLUDE: u8 = 14u8
+priv const NO_REQUIRE: u8 = 15u8
+priv const NO_HIDDEN: u8 = 16u8
+priv const IGLOB: u8 = 17u8
+priv const NO_GLOBAL: u8 = 18u8
+priv const BINARY: u8 = 19u8
+priv const IGNORE_FILE: u8 = 20u8
+priv const SIZE: u8 = 21u8
+priv const FOLD_GLOBS: u8 = 22u8
+priv const EXACT_GLOBS: u8 = 23u8
+priv const FOLD_IGNORE: u8 = 24u8
+priv const EXACT_IGNORE: u8 = 25u8
+priv const NO_FILES: u8 = 26u8
+priv const YES_FILES: u8 = 27u8
+priv const YES_IGNORE: u8 = 28u8
+priv const YES_PARENT: u8 = 29u8
+priv const YES_VCS: u8 = 30u8
+priv const YES_DOT: u8 = 31u8
+
+priv fn flag(name: str) -> u8 fails { Unsupported } {
+    match name {
+        "files" => FILES, "hidden" => HIDDEN, "no-ignore" => NO_IGNORE, "no-ignore-parent" => NO_PARENT,
+        "files-without-match" => WITHOUT, "threads" => 'j', "iglob" => IGLOB,
+        "binary" => BINARY, "ignore-file" => IGNORE_FILE, "file" => 'f',
+        "max-filesize" => SIZE, "glob-case-insensitive" => FOLD_GLOBS, "no-glob-case-insensitive" => EXACT_GLOBS,
+        "ignore-file-case-insensitive" => FOLD_IGNORE, "no-ignore-file-case-insensitive" => EXACT_IGNORE,
+        "no-ignore-files" => NO_FILES, "ignore-files" => YES_FILES, "ignore" => YES_IGNORE,
+        "ignore-parent" => YES_PARENT, "ignore-vcs" => YES_VCS, "ignore-dot" => YES_DOT,
+        "no-ignore-vcs" => NO_VCS, "no-ignore-dot" => NO_DOT, "no-ignore-exclude" => NO_EXCLUDE,
+        "no-require-git" => NO_REQUIRE, "no-hidden" => NO_HIDDEN, "no-ignore-global" => NO_GLOBAL,
+        "no-heading" => NO_HEADING, "no-config" => NO_CONFIG, "no-messages" => SILENT,
+        "count-matches" => COUNT_MATCHES, "include-zero" => ZERO, "color" => COLOR,
+        "after-context" => 'A', "before-context" => 'B', "context" => 'C',
+        "regexp" => 'e', "glob" => 'g', "max-count" => 'm', "max-depth" => 'd',
+        "line-number" => 'n', "no-line-number" => 'N', "with-filename" => 'H',
+        "no-filename" => 'I', "ignore-case" => 'i', "case-sensitive" => 's',
+        "smart-case" => 'S', "word-regexp" => 'w', "line-regexp" => 'x',
+        "fixed-strings" => 'F', "invert-match" => 'v', "only-matching" => 'o',
+        "count" => 'c', "files-with-matches" => 'l', "quiet" => 'q',
+        "text" => 'a', "null" => '0', "unrestricted" => 'u',
+        _ => fail Unsupported { why: "unsupported option (see rg --help)" },
+    }
+}
+
+pub fn options(args: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Unsupported } {
+    let c: Options = Options {}
+    let operands: Vec<std.bytes.Bytes> = []
+    let positional: bool = false
+    let configured: bool = textlib.is_set("RIPGREP_CONFIG_PATH")
+    let unrestricted: u64 = 0
+    let before: Option<u64> = .None
+    let after: Option<u64> = .None
+    let both: u64 = 0
+    let pattern_file: bool = false
+    let stdin_patterns: bool = false
+    let fold_globs: bool = false
+    let insensitive: Vec<Rule> = []
+    let ignore_files: bool = true
+    let extra: Vec<std.bytes.Bytes> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a: [u8] = args[i].view_of()
+        i += 1
+        if positional || a.len < 2 || a[0] != '-' { operands.push(args[i - 1].clone()); continue }
+        if std.bytes.eq(a, b"--") { positional = true; continue }
+        let long: bool = a[1] == '-'
+        let k: u64 = 1
+        while k < a.len {
+            let b: u8 = a[k]
+            k += 1
+            if long {
+                let end: u64 = std.bytes.find_byte(a, k, a.len, '=')
+                b = flag(std.bytes.to_str(a[k..end]) catch { std.Malformed { .. } => fail Unsupported { why: "invalid option name" } })?
+                k = end
+            } else if b == '.' { b = HIDDEN }
+            else if b < '0' { fail Unsupported { why: "invalid short option" } }
+            if b == 'e' || b == 'f' || b == IGNORE_FILE || b == 'g' || b == IGLOB || b == SIZE ||
+                b == 'j' || b == 'm' || b == 'd' || b == 'A' || b == 'B' || b == 'C' || b == COLOR {
+                let v: std.bytes.Bytes = std.bytes.Bytes.new()
+                if k < a.len {
+                    if a[k] == '=' { k += 1 }
+                    v.push_bytes(a[k..])
+                } else if i < args.len() {
+                    v.push_bytes(args[i])
+                    i += 1
+                } else { fail Unsupported { why: "missing option argument" } }
+                if b == 'e' { c.patterns.push(v) }
+                else if b == 'f' {
+                    pattern_file = true
+                    stdin_patterns = stdin_patterns || std.bytes.eq(v, b"-")
+                    let data: std.bytes.Bytes = read_list(v, true)?
+                    let from: u64 = 0
+                    while from < data.len() {
+                        let end: u64 = std.bytes.find_byte(data, from, data.len(), '\n')
+                        let to: u64 = if end > from && data.byte(end - 1) == '\r' { end - 1 } else { end }
+                        c.patterns.push(std.bytes.Bytes.from_vec(data.view_range(from, to).to_vec()))
+                        from = end + 1
+                    }
+                }
+                else if b == IGNORE_FILE { extra.push(v) }
+                else if b == SIZE { c.size = filesize(v)? }
+                else if b == 'g' { add_glob(mut c.globs, v, false)? }
+                else if b == IGLOB { add_glob(mut insensitive, v, true)? }
+                else if b == 'j' {
+                    let threads: u64 = number(v)?
+                    if threads > 1 { fail Unsupported { why: "only serial traversal is supported" } }
+                    c.serial = threads == 1
+                }
+                else if b == 'm' { c.max = number(v)? }
+                else if b == 'A' { after = .Some(number(v)?) }
+                else if b == 'B' { before = .Some(number(v)?) }
+                else if b == 'C' { both = number(v)? }
+                else if b == 'd' { c.depth = number(v)? }
+                else if !std.bytes.eq(v, b"never") && !std.bytes.eq(v, b"auto") { fail Unsupported { why: "color output is unsupported" } }
+                break
+            }
+            if long && k < a.len { fail Unsupported { why: "unexpected option argument" } }
+            if b == 'n' || b == 'N' { c.number = .Some(b == 'n') }
+            else if b == 'H' || b == 'I' { c.names = .Some(b == 'H') }
+            else if b == 'i' || b == 's' || b == 'S' { c.fold = b == 'i'; c.smart = b == 'S' }
+            else if b == 'F' { c.fixed = true }
+            else if b == 'w' || b == 'x' { c.word = b == 'w'; c.whole = b == 'x' }
+            else if b == 'v' { c.invert = true }
+            else if b == 'o' { c.only = true }
+            else if b == 'c' { c.mode = .Count }
+            else if b == 'l' { c.mode = .Names }
+            else if b == 'q' { c.quiet = true }
+            else if b == 'a' || b == BINARY { c.text = b == 'a'; c.binary = b == BINARY }
+            else if b == '0' { c.null = true }
+            else if b == 'u' {
+                unrestricted += 1
+                c.ignore = false
+                if unrestricted >= 2 { c.hidden = true }
+                if unrestricted >= 3 { c.binary = true; c.text = false }
+            }
+            else if b == FILES { c.mode = .Files }
+            else if b == WITHOUT { c.mode = .Without }
+            else if b == HIDDEN { c.hidden = true }
+            else if b == NO_HIDDEN { c.hidden = false }
+            else if b == NO_IGNORE || b == YES_IGNORE { c.ignore = b == YES_IGNORE }
+            else if b == NO_VCS || b == YES_VCS { c.vcs = b == YES_VCS }
+            else if b == NO_DOT || b == YES_DOT { c.dot = b == YES_DOT }
+            else if b == NO_FILES || b == YES_FILES { ignore_files = b == YES_FILES }
+            else if b == FOLD_GLOBS || b == EXACT_GLOBS { fold_globs = b == FOLD_GLOBS }
+            else if b == FOLD_IGNORE || b == EXACT_IGNORE { c.fold_ignore = b == FOLD_IGNORE }
+            else if b == NO_EXCLUDE { c.exclude = false }
+            else if b == NO_REQUIRE { c.require_git = false }
+            else if b == NO_PARENT || b == YES_PARENT { c.parents = b == YES_PARENT }
+            else if b == NO_HEADING || b == NO_GLOBAL {}
+            else if b == NO_CONFIG { configured = false }
+            else if b == SILENT { c.silent = true }
+            else if b == COUNT_MATCHES { c.mode = .Matches }
+            else if b == ZERO { c.zero = true }
+            else { fail Unsupported { why: "unsupported option (see rg --help)" } }
+        }
+    }
+    if configured { fail Unsupported { why: "configuration files are unsupported, pass --no-config" } }
+    if fold_globs { for j in 0..c.globs.len() { c.globs[j].fold = true } }
+    // ripgrep applies all --iglob rules after all -g rules, preserving
+    // argument order within each group.
+    for g in move insensitive { c.globs.push(g) }
+    if ignore_files {
+        for path in extra { parse_rules(mut c.extra, read_list(path, false)?, 0, 0)? }
+    }
+    if c.fold_ignore { for j in 0..c.extra.len() { c.extra[j].fold = true } }
+    if c.invert && c.mode is .Matches { c.mode = .Count }
+    else if c.only && c.mode is .Count { c.mode = .Matches }
+    if c.mode is .Lines && !c.quiet { c.before = before ?? both; c.after = after ?? both }
+    let need: bool = !(c.mode is .Files) && !pattern_file && c.patterns.len() == 0
+    if need && operands.len() == 0 { fail Unsupported { why: "missing pattern" } }
+    if need { c.patterns.push(operands[0].clone()) }
+    for j in (if need { 1u64 } else { 0u64 })..operands.len() { c.paths.push(operands[j].clone()) }
+    if c.paths.len() == 0 {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let _ = std.os.Libc.fstat(0, mut st) catch { std.os.Errno { .. } => 0 }
+        let kind: u32 = std.sys.stat_mode(st).to_u32() & 0xF000u32
+        c.here = c.mode is .Files || stdin_patterns || (kind != 0x1000u32 && kind != 0x8000u32 && kind != 0xC000u32)
+        c.paths.push(std.bytes.Bytes.from_vec(std.bytes.of_str(if c.here { "." } else { "-" })))
+    }
+    c
+}

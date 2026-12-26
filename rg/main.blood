@@ -1,0 +1,178 @@
+/// Recursive, line-oriented search for scripts. No command-line hand-off.
+namespace brg
+
+priv extern service Proc {
+    fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 = "readlink";
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, Proc } {
+        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: "rg: write error: ", at_end: "rg: write error", status: 2 })
+        if args.len() == 1 && (std.bytes.eq(args[0], b"--version") || std.bytes.eq(args[0], b"-V")) {
+            o.data.push_str("brep rg 0.1.0\n")
+            o.end()
+            return 0
+        }
+        if args.len() == 1 && (std.bytes.eq(args[0], b"--help") || std.bytes.eq(args[0], b"-h")) {
+            o.data.push_str("brep rg [OPTIONS] PATTERN [PATH ...]\n        rg --files [OPTIONS] [PATH ...]\n")
+            o.data.push_str("Search recursively or use - for stdin. Serial traversal and plain output only.\n")
+            o.data.push_str("Search   -e PATTERN -f FILE -F -i -s -S -w -x -v -a --binary -m NUM -A NUM -B NUM -C NUM\n")
+            o.data.push_str("Paths    -g GLOB --iglob GLOB -d DEPTH --hidden -u -uu -uuu -j1 --max-filesize SIZE\n")
+            o.data.push_str("         --glob-case-insensitive --ignore-file FILE --no-ignore-files --ignore-file-case-insensitive\n")
+            o.data.push_str("         --no-ignore --no-ignore-parent --no-ignore-vcs --no-ignore-dot --no-ignore-exclude --no-require-git\n")
+            o.data.push_str("Output   -n -N -H -I -o -c --count-matches --include-zero -l --files-without-match -q -0 --no-messages\n")
+            o.data.push_str("Use --no-config if RIPGREP_CONFIG_PATH is set. Global Git exclusions are not loaded.\n")
+            o.end()
+            return 0
+        }
+        try {
+            let c: Options = options(args)?
+            if c.patterns.len() == 0 && !(c.mode is .Files) { return 1 }
+            let p: Pattern = compile(c)?
+            if c.max > 0 || c.mode is .Files { run(c, p, mut o)? }
+            o.end()
+            if o.quit { 0u8 } else if o.failed { 2u8 } else if o.matched { 0u8 } else { 1u8 }
+        } catch {
+            Unsupported { why } => { std.os.write_stderr("rg: $why\n"); 2u8 }
+        }
+    }
+}
+
+priv struct Walk {
+    path: std.bytes.Bytes
+    absolute: std.bytes.Bytes
+    rules: Vec<Rule> = []
+    spare: Vec<textlib.Listing> = []
+    buf: std.bytes.Bytes
+    cwd: std.bytes.Bytes = std.bytes.Bytes.new()
+    output: Option<(u64, u64)> = .None
+}
+
+priv fn run(c: Options, p: Pattern, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys, Proc } fails { Unsupported } {
+    let w: Walk = Walk { path: std.bytes.Bytes.new(), absolute: std.bytes.Bytes.new(), buf: std.bytes.Bytes.zeroed(if c.mode is .Files { 0 } else { 65536 }) }
+    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    let _ = std.os.Libc.fstat(1, mut st) catch { std.os.Errno { .. } => 0 }
+    if std.sys.stat_mode(st).to_u32() & 0xF000u32 == 0x8000u32 { w.output = .Some((std.sys.stat_dev(st), std.sys.stat_ino(st))) }
+    if c.globs.len() > 0 || c.extra.len() > 0 {
+        w.cwd.resize(4096, 0)
+        let got: i64 = Proc.readlink(c"/proc/self/cwd", mut w.cwd.slice_mut(0, 4096))
+        if got > 0 && got < 4096 { w.cwd.truncate(got.to_u64()); slash(mut w.cwd) } else { w.cwd.clear() }
+    }
+    for path in c.paths {
+        if o.quit { break }
+        if std.bytes.eq(path, b"-") {
+            if c.mode is .Files { print_path(c, mut o, b"<stdin>") }
+            else { search(c, p, mut o, mut w.buf, b"<stdin>", true, 0)? }
+            continue
+        }
+        let status: std.sys.CStat = textlib.stat_target(path) catch {
+            std.os.Errno { code } => { trouble(c, mut o, path, code); continue }
+        }
+        w.path.clear()
+        if !c.here { w.path.push_bytes(path) }
+        if std.sys.stat_mode(status).to_u32() & 0xF000u32 != 0x4000u32 {
+            w.file(c, p, mut o, -100, path, true)?
+            continue
+        }
+        if c.depth == 0 { continue }
+        let dir: std.os.DirFd = textlib.open_folder(path, true) catch {
+            std.os.Errno { code } => { trouble(c, mut o, path, code); continue }
+        }
+        w.absolute.clear()
+        w.rules.clear()
+        let scope: Scope = Scope {}
+        if c.ignore && c.parents { scope = w.parents(c, dir.raw_fd()) catch { Unsupported { why } => { std.os.DirFd.close_quiet(move dir); fail Unsupported { why } } } }
+        w.folder(c, p, mut o, dir, 1, scope) catch { Unsupported { why } => { std.os.DirFd.close_quiet(move dir); fail Unsupported { why } } }
+        std.os.DirFd.close_quiet(move dir)
+    }
+}
+
+priv fn Walk.file(mut w: Walk, c: Options, p: Pattern, mut o: textlib.Out, parent: i32, name: [u8], named: bool) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    if c.mode is .Files { print_path(c, mut o, w.path); return }
+    let fd: i32 = textlib.Sys.open_in(parent, name, name.len, if named { 0x80000 } else { 0xA0800 })
+    if fd < 0 { trouble(c, mut o, w.path, 0 - fd); return }
+    if w.output is .Some(id) {
+        let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
+        let _ = std.os.Libc.fstat(fd, mut st) catch { std.os.Errno { .. } => 0 }
+        if id.0 == std.sys.stat_dev(st) && id.1 == std.sys.stat_ino(st) { textlib.Sys.close_number(fd); return }
+    }
+    search(c, p, mut o, mut w.buf, w.path, named, fd) catch {
+        Unsupported { why } => { textlib.Sys.close_number(fd); fail Unsupported { why } }
+    }
+    textlib.Sys.close_number(fd)
+}
+
+/// Resolve the root once so anchored parent rules also work for relative paths.
+priv fn Walk.parents(mut w: Walk, c: Options, fd: i32) -> Scope needs { std.os.Libc, textlib.Sys, Proc } fails { Unsupported } {
+    w.absolute.resize(4096, 0)
+    let n: i64 = provide { std.mem.Arena } {
+        let link: std.ffi.CStr = std.ffi.CStr.from_str("/proc/self/fd/$fd") catch { std.Malformed { .. } => fail Unsupported { why: "invalid descriptor path" } }
+        Proc.readlink(link, mut w.absolute.slice_mut(0, 4096))
+    }
+    if n <= 0 || n >= 4096 { fail Unsupported { why: "cannot resolve parents, pass --no-ignore-parent" } }
+    w.absolute.truncate(n.to_u64())
+    let scope: Scope = Scope {}
+    for i in 0..w.absolute.len() {
+        if w.absolute.byte(i) != '/' || w.absolute.len() == 1 { continue }
+        let end: u64 = if i == 0 { 1 } else { i }
+        let parent: i32 = textlib.Sys.open_in(-100, w.absolute.view_range(0, end), end, 0x290000)
+        if parent < 0 { fail Unsupported { why: "cannot open parent, pass --no-ignore-parent" } }
+        scope = exclusions(c, mut w.rules, parent, i + 1, scope, Sources {}) catch {
+            Unsupported { why } => { textlib.Sys.close_number(parent); fail Unsupported { why } }
+        }
+        textlib.Sys.close_number(parent)
+    }
+    scope
+}
+
+priv fn slash(mut path: std.bytes.Bytes) {
+    if path.len() > 0 && path.byte(path.len() - 1) != '/' { path.push_byte('/') }
+}
+
+priv fn Walk.folder(mut w: Walk, c: Options, p: Pattern, mut o: textlib.Out, dir: std.os.DirFd, depth: u64, inherited: Scope) needs { std.os.Libc, textlib.Sys } fails { Unsupported } {
+    if depth > 256 { fail Unsupported { why: "directory nesting exceeds 256 levels" } }
+    let saved: u64 = w.rules.len()
+    slash(mut w.path)
+    slash(mut w.absolute)
+    let base: u64 = w.path.len()
+    let abs: u64 = w.absolute.len()
+    let list: textlib.Listing = w.spare.pop() ?? textlib.Listing.new()
+    list.fill(dir, textlib.Keep { kind: textlib.DT_REG })
+    let scope: Scope = if c.ignore { exclusions(c, mut w.rules, dir.raw_fd(), abs, inherited, sources(list))? } else { inherited }
+    if list.error != 0 { trouble(c, mut o, w.path, list.error) }
+    for entry in list.entries {
+        if o.quit { break }
+        let name: [u8] = list.name(entry)
+        w.path.truncate(base)
+        w.path.push_bytes(name)
+        let kind: u8 = entry.kind
+        if kind == textlib.DT_UNKNOWN {
+            kind = textlib.kind_of(dir.raw_fd(), name) catch { std.os.Errno { code } => { trouble(c, mut o, w.path, code); continue } }
+        }
+        let folder: bool = kind == textlib.DT_DIR
+        if !folder && kind != textlib.DT_REG { continue }
+        if folder || w.rules.len() != 0 {
+            w.absolute.truncate(abs)
+            w.absolute.push_bytes(name)
+        }
+        let from: u64 = if std.bytes.starts_with(w.path, b"./") { 2 }
+            else if w.cwd.len() > 0 && std.bytes.starts_with(w.path, w.cwd) { w.cwd.len() } else { 0 }
+        if !keep(c, w.rules, scope, w.absolute, w.path.view_range(from, w.path.len()), name, folder) { continue }
+        if !folder {
+            if c.size != std.u64.MAX {
+                let info: std.sys.CStat = textlib.stat_in(dir.raw_fd(), name) catch {
+                    std.os.Errno { code } => { trouble(c, mut o, w.path, code); continue }
+                }
+                if std.sys.stat_size(info).to_u64() > c.size { continue }
+            }
+            w.file(c, p, mut o, dir.raw_fd(), name, false)?
+        } else if depth < c.depth {
+            let child: std.os.DirFd = dir.open_dir_at_nofollow_bytes(name) catch { std.os.Errno { code } => { trouble(c, mut o, w.path, code); continue } }
+            w.folder(c, p, mut o, child, depth + 1, scope) catch { Unsupported { why } => { std.os.DirFd.close_quiet(move child); fail Unsupported { why } } }
+            std.os.DirFd.close_quiet(move child)
+        }
+    }
+    w.spare.push(list)
+    w.rules.truncate(saved)
+}
