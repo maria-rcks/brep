@@ -50,6 +50,7 @@ pub fn compile(c: Options) -> Pattern fails { Unsupported } {
         if c.patterns.len() > 1 { expr.push_str("(?:") }
         for b in p {
             if b == '\n' { fail Unsupported { why: "multiline patterns are unsupported" } }
+            if b == 0 && !c.text { fail Unsupported { why: "binary pattern unsupported" } }
             let meta: [u8] = b"\\.*+?[](){}^$|"
             if std.bytes.find_byte(meta, 0, meta.len, b) < meta.len {
                 if c.fixed { expr.push_byte('\\') } else { literal = false }
