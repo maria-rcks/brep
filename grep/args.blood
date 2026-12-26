@@ -335,7 +335,16 @@ priv fn Given.hand_over(mut g: Given, mut args: Vec<std.bytes.Bytes>) needs { st
             if textlib.FolderId.of(st).is_open_as(s.fd) { shared = true; break }
         }
         if shared {
-            onto = textlib.Sys.copy_number(s.fd)
+            // A spare descriptor named by a later -f or operand must stay closed.
+            let first: i32 = 3
+            for arg in args {
+                let raw: [u8] = arg.view_of()
+                for j in 0..raw.len {
+                    if raw[j] != '/' { continue }
+                    if open_number(raw[j..]) is .Some(n) && n >= first { first = n + 1 }
+                }
+            }
+            onto = std.os.Libc.fcntl(s.fd, 1030, first) catch { std.os.Errno { .. } => -1 }
             if onto < 0 { textlib.Sys.exit_now(2) }
             let pair: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
             if s.pipe && s.data.len() <= 0x7FFFFFFF && textlib.Sys.pipe2(mut pair, 0x80800) == 0 {
