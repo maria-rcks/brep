@@ -41,10 +41,3 @@ int core_ask_original(char **argv, const char *data, long size) {
   close(out);
   return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == MISSING ? -2 : -1;
 }
-
-int core_has_original(void) {
-  char *argv[] = {"grep", "-q", "", 0};
-  int fd = core_ask_original(argv, "\n", 1);
-  if (fd >= 0) close(fd);
-  return fd != -2;
-}

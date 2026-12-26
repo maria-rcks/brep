@@ -67,7 +67,8 @@ pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32
 /// Reads and searches the next piece. False when the part is done.
 pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, mut p: PartRun) -> bool needs { std.os.Libc, textlib.Sys } {
     // Past its end only the last line is still read, but in whole pieces, for the zero bytes.
-    let most: u64 = if c.tight { PIECE } else { READ }
+    // Counts keep no output. Use a smaller buffer per thread, still in whole pieces.
+    let most: u64 = if c.tight { PIECE } else if c.count { 2 * PIECE } else { READ }
     let want: u64 = if p.at < p.to { if p.to - p.at < most { p.to - p.at } else { most } } else if s.have > READ { most } else { PIECE }
     if c.tight { s.make_room(s.have + want + 1, .Some(if p.size > p.at { p.size - p.at } else { PIECE })) }
     if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
@@ -100,7 +101,7 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     let nothing: bool = !at_end && !p.nul && !c.invert && fresh <= got && s.have > p.todo && m.count_nothing(s.buf.view_range(p.todo, s.have), mut newlines)
     if nothing { s.nothing = true }
     if !nothing && !p.nul && !c.text {
-        let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
+        let z: u64 = bgrep.find_nul_range(s.buf, fresh, s.have)
         if z < s.have {
             // The original had printed what it read before the piece that holds the zero.
             let clean: u64 = fresh + (z - fresh) / PIECE * PIECE

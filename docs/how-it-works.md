@@ -1,6 +1,6 @@
 # How it works
 
-Both programs read the command line first. Anything they don't cover, they hand to the original in `/usr/bin` before a byte is read or written, so the answer is always the original's. `BLOOD_TOOLS_OFF=1` hands over everything.
+Both programs read the command line first. They hand unsupported calls to the original in `/usr/bin`. `BLOOD_TOOLS_OFF=1` hands over everything.
 
 | Folder | Contents |
 |---|---|
@@ -18,6 +18,7 @@ Both programs read the command line first. Anything they don't cover, they hand 
 2. `needles.blood` finds text that every match must hold, one for each alternative. Lines without any are skipped at the speed of a plain search.
    They also give the shapes for `scan.c`: neighbouring places with the bytes that may stand there, such as five capitals and four digits. In one pass it looks for them and for zero bytes, and most files are done with that.
 3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` follows glibc to the letter where the others would differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
+   For an unlimited count of lines containing one literal, grep skips building the engine. For five to eight bytes it compares 32 starts at once and uses the newline positions to count a line only once. If fewer than two lines match in the first 1,024 starts, bgrep's literal counter handles the rest.
    `lines.blood` looks whole lines up in a table, for `-F -x` with eight patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
    Only a read of nothing ends a file, or an error, which is reported. A short read isn't the end: files in `/proc` come in pieces, and a disk may fail in the middle.
@@ -54,7 +55,9 @@ When the output can't be written any more, because the reader is gone or the dis
 
 ## The original, or none
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Only patterns from a pipe, as in `-f -` or `-f <(...)`, are read before that is known. A file in memory with the same content then takes the pipe's number, so the original finds them. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
+Grep reads regular `--exclude-from` lists in option order. It hands a pipe or standard input to the original before opening or consuming the list if possible. With no original, it reads those lists directly.
+
+Grep can read patterns from a pipe, as in `-f -` or `-f <(...)`, before it knows whether the pattern needs the original. For a search in Blood, the pipe stays empty. Only a handoff needs a copy. Normally a file in memory takes the pipe's number. When a search operand reopens that descriptor, grep uses a fresh pipe so the original can read the patterns just once. If they exceed pipe capacity, only the pattern option gets a separate file in memory. An error in those patterns can then name the replacement descriptor. If the original is missing, an unsupported grep call can end with 127 or 2. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
 
 ## What the originals still answer
 

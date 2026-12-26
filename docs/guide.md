@@ -10,10 +10,7 @@ Fastest in 39 of 56 tests, tied in 9, behind in 8. It is behind bgrep in five se
 
 ## Known faults
 
-They are fixed in the next version.
-
-- With standard input closed, `--include`, `--exclude` and `--exclude-dir` don't count for files named on the command line.
-- With `-f -` or `-f <(...)`, `/dev/stdin` as a file to search shows the patterns, and a folder as standard input gives no error.
+- With `-f -`, a folder as standard input can give no error.
 - `-f -` on a non-blocking pipe that is still open can take the patterns that have arrived for all of them.
 
 ## Build
@@ -28,10 +25,12 @@ Put them in a folder that comes first on `PATH`. The originals have to stay in `
 
 ## What it answers itself
 
-- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
+- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude`, `--exclude-from` with a regular file of supported globs, and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
 - **find:** `-name -iname -path -ipath -type -size -mtime -mmin -maxdepth -mindepth -prune -print -print0 -printf -quit` with `!`, `-o`, `-a` and parentheses.
 
-Everything else, such as `grep -P`, `grep -w` and `find -exec`, goes to the original before anything is read or written. Without an original, brep says so and ends with 127. [The full list, and the known differences](how-it-works.md#what-the-originals-still-answer).
+For `--exclude-from` on standard input or a pipe, grep gives the original the first chance to read it. Without an original, brep reads the list itself.
+
+Other requests such as `grep -P`, `grep -w` and `find -exec` go to the original. Without an original, brep may report an unsupported call or a usage error. [The full list, and the known differences](how-it-works.md#what-the-originals-still-answer).
 
 **Don't rely on `find -delete`, `-exec`, `-execdir` or `-ok` where there is no original yet.** There brep runs them itself, which is new, and an independent check isn't finished. With the original in `/usr/bin`, that one gets these calls.
 

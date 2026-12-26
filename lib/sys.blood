@@ -81,8 +81,6 @@ pub shareable extern service Sys {
     /// original, and -1 when it fails.
     @target(os = "linux")
     fn ask_original(@ptr argv: [u64], @ptr data: [u8], size: i64) -> i32 = "core_ask_original";
-    @target(os = "linux")
-    fn has_original() -> i32 = "core_has_original";
     /// From scan.c: whether there is a letter whose other case has another length.
     @target(os = "linux")
     fn has_uneven(@ptr data: [u8], size: u64) -> i32 = "core_has_uneven";
@@ -90,6 +88,10 @@ pub shareable extern service Sys {
     fn can_start() -> i32 = "core_can_start";
     @target(os = "linux")
     fn reader_gone() -> i32 = "core_reader_gone";
+    @target(os = "linux")
+    fn pipe2(mut pair: std.sys.PipePair, flags: i32) -> i32 = "pipe2";
+    @target(os = "linux")
+    fn dup2(fd: i32, onto: i32) -> i32 = "dup2";
     @target(os = "linux")
     fn memory() -> i32 = "core_memory";
     @target(os = "linux")
