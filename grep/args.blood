@@ -133,9 +133,12 @@ priv fn open_number(name: [u8]) -> Option<i32> {
     if std.bytes.eq(name, b"/dev/stdin") { return .Some(0) }
     for start in ["/dev/fd/", "/proc/self/fd/"] {
         let s: Vec<u8> = std.bytes.of_str(start)
-        if std.bytes.starts_with(name, s) && name.len > s.len() && name.len < s.len() + 6 {
+        if std.bytes.starts_with(name, s) {
+            let pos = s.len()
+            while pos < name.len && name[pos] == '/' { pos += 1 }
+            if pos == name.len || name.len - pos > 5 { return .None }
             let n: i32 = 0
-            for b in name[s.len()..] { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
+            for b in name[pos..] { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
             return .Some(n)
         }
     }
@@ -337,15 +340,21 @@ priv fn Given.hand_over(mut g: Given, mut args: Vec<std.bytes.Bytes>) needs { st
         if shared {
             // A spare descriptor named by a later -f or operand must stay closed.
             let first: i32 = 3
+            let reserved: Vec<i32> = []
             for arg in args {
                 let raw: [u8] = arg.view_of()
                 for j in 0..raw.len {
                     if raw[j] != '/' { continue }
-                    if open_number(raw[j..]) is .Some(n) && n >= first { first = n + 1 }
+                    if open_number(raw[j..]) is .Some(n) { reserved.push(n) }
                 }
             }
-            onto = std.os.Libc.fcntl(s.fd, 1030, first) catch { std.os.Errno { .. } => -1 }
-            if onto < 0 { textlib.Sys.exit_now(2) }
+            while true {
+                onto = std.os.Libc.fcntl(s.fd, 1030, first) catch { std.os.Errno { .. } => -1 }
+                if onto < 0 { textlib.Sys.exit_now(2) }
+                if !reserved.contains(onto) { break }
+                first = onto + 1
+                std.sys.close_raw(onto)
+            }
             let pair: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
             if s.pipe && s.data.len() <= 0x7FFFFFFF && textlib.Sys.pipe2(mut pair, 0x80800) == 0 {
                 // F_SETPIPE_SZ. Never wait for a reader that hasn't started.
