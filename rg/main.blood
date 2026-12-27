@@ -12,7 +12,8 @@ Search recursively, skipping hidden and ignored files by default.
   -H, -I                  Show or hide paths
   -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
   -l, -c, -q, -o          Matching files, counts, quiet, matching text only
-  -m NUM, -C NUM          Limit matches per file, show context
+  -m NUM                  Limit matching lines per file
+  -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
       --hidden            Include hidden paths
       --no-ignore         Disable ignore rules
@@ -55,8 +56,8 @@ priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-/// Reject requests that would need a different driver, external tools, or
-/// combinations with known differences in the match count.
+/// Reject requests that would need a different driver, external tools or
+/// unsupported search and filtering modes.
 priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.pattern_files.len() > 0 { return .Some("-f/--file") }
     if o.search_zip { return .Some("-z/--search-zip") }
@@ -69,7 +70,6 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.follow { return .Some("-L/--follow") }
     if o.no_require_git { return .Some("--no-require-git") }
     if o.binary { return .Some("--binary or -uuu") }
-    if o.limit is .Some(_) && (o.before > 0 || o.after > 0) { return .Some("context with --max-count") }
     for glob in o.globs {
         if glob.case_insensitive { return .Some("case-insensitive globs") }
     }

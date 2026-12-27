@@ -72,13 +72,20 @@ When piped, matches have a path prefix except for a single file or stdin. Use
 `--no-heading` puts paths on matching lines. `-n` adds line numbers. Common flags
 include `-i -S -w -v -F -e -l -c -q -o -m -A -B -C -g -t -d -0` and `--color=never`.
 
+Use `-m NUM` or `--max-count NUM` with `-B`, `-A` or `-C` to limit each file
+separately. For example, `rg -n -m1 -C2 hit src` shows up to two lines on
+each side of the first hit in each file. Another hit in the trailing lines
+keeps its match marker without extending the window. As in ripgrep 16,
+`-c` and `--count-matches` include those hits. Ripgrep 14 stops counting at
+the limit.
+
 Exit status is 0 for a match or listed path, 1 for none, 2 for a usage, pattern
 or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
 `-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`, `--iglob`,
-`--no-require-git`, reverse or time sorting, look-around and combining context with `-m`.
+`--no-require-git`, reverse or time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
 with a first NUL beyond 64 KiB can give different binary notices and context.

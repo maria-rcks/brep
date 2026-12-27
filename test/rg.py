@@ -143,7 +143,43 @@ with tempfile.TemporaryDirectory() as folder:
     for flags in [("--sortr", "path"), ("--stats",), ("-L",), ("-uuu",),
                   ("--iglob", "*.TS"), ("--no-require-git",), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
-                  ("-f", "src/app.ts"), ("-m1", "-C2"), ("--sort", "modified")]:
+                  ("-f", "src/app.ts"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
+
+    compare("-m1", "-C2", "--sort", "path", "needle", ".")
+    # Each file gets its own limit. A match in the trailing window keeps
+    # its match marker without extending the window another time.
+    adjacent = b"start\nhit\nhit hit\ntail\noutside\nhit\n"
+    spaced = b"head\nhit\none\ntwo\nthree\nfour\nhit\nlast"
+    context = root / "repo/context"
+    context.mkdir()
+    (context / "a").write_bytes(adjacent)
+    (context / "b").write_bytes(spaced)
+    for flags in [("-m1", "-A2"), ("-B1", "-m", "1"), ("-m1", "-C2"),
+                  ("--max-count=1", "--context", "2"), ("-m1", "-C2", "-A0"),
+                  ("-m2", "-B1", "-A1"), ("-m1", "-C2", "-o")]:
+        compare("-n", *flags, "hit", "context/a")
+        compare("-n", *flags, "hit", stdin=adjacent)
+    compare("-n", "-m2", "-C1", "hit", "context/b")
+    compare("-n", "-m1", "-C2", "hit", "context/a", "context/b")
+    compare("-n", "-m1", "-C2", "--sort", "path", "^hit", "context")
+    compare("-n", "-m1", "-A2", "hit", "-", stdin=b"hit\nlast")
+    compare("-n", "-m1", "-A2", "hit", stdin=b"x" * 65531 + b"\nhit\nhit\ntail\noutside\n")
+    compare("-c", "-m1", "-B2", "hit", "context/a", "context/b")
+    compare("-c", "-m1", "-C2", "hit", "context/b")
+    compare("-q", "-m1", "-C2", "hit", "context/a")
+    compare("-m0", "-C2", "hit", "context/a")
+    compare("-m1", "-C2", "absent", "context/a")
+    compare("-m1", "-C2", "hit", "missing", "context/a")
+    reject("--json", "-m1", "-C2", "hit", "context/a")
+    reject("-m", "bad", "-A2", "hit", "context/a")
+
+    # ripgrep 16 counts matches in trailing context. 14 stops counting at -m.
+    for flag, expected in [("-c", b"2\n"), ("--count-matches", b"3\n")]:
+        args = [flag, "-m1", "-C2", "hit"]
+        p = subprocess.run([ours, *args], cwd=root / "repo", env=clean,
+                           input=adjacent, capture_output=True, timeout=5)
+        assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), (args, p)
+        checks += 1
 
 print(f"{checks} checks passed against {version.decode()}")
