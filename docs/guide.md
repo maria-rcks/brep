@@ -43,7 +43,7 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
 With Blood 0.0.22, the stripped x86-64 build without LTO
-(`ONLY=rg QUICK=1 ./build`) measured 3,689,416 bytes.
+(`ONLY=rg QUICK=1 ./build`) measured 3,713,672 bytes.
 
 ```sh
 rg -n --no-heading 'fn (search|read)' grep lib
@@ -52,14 +52,21 @@ rg -n -f patterns.txt src
 printf '%s\n' 'Engine.new(' 'Ctx.new(' | rg -F -f - grep lib
 rg --files --hidden -g '!.git' -g '*.md'
 rg --files --no-require-git extracted/
+rg --files --sortr path -g '*.blood' grep lib
 rg --files --glob-case-insensitive -g '*.ts' -g '!*.generated.ts'
 ```
 
 With no path, a search reads piped or redirected input. Otherwise it searches the
 current directory. `--files` lists paths even when input is piped. A named `-`
 means standard input. An implicit directory search prints `src/app.ts` where
-an explicit `.` prints `./src/app.ts`. Directory order can vary. Use `--sort path`
-for sorted output.
+an explicit `.` prints `./src/app.ts`. Directory order can vary by default.
+
+`--sort path` walks each input in ascending order and keeps explicit inputs in
+command-line order. `--sortr path` orders paths from all inputs together in
+descending order, comparing one path component at a time. With multiple inputs
+the reverse sort buffers the filtered filenames before searching. Overlapping
+inputs can produce duplicates. Both modes keep matching lines in file order.
+The last sort option wins.
 
 `-f FILE` or `--file FILE` reads one UTF-8 pattern per line. LF and CRLF
 both work, and the last line needn't end in a newline. The patterns are
@@ -134,7 +141,7 @@ found no files to search reports an error. An explicit empty directory returns 1
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`,
 `-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
-reverse or time sorting and look-around.
+time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
 with a first NUL beyond 64 KiB can give different binary notices and context.

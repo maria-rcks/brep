@@ -1,0 +1,95 @@
+/// A single directory uses bgrep's reverse walk. With multiple inputs rg
+/// orders the combined file list, including overlaps and explicit files.
+namespace breprg
+
+priv struct OrderedPath {
+    path: std.bytes.Bytes,
+    key: std.bytes.Bytes,
+    origin: bgrep.PathOrigin,
+}
+
+/// Compare Linux path components as ripgrep does. A NUL sorts before any
+/// filename byte, so a/b follows a- in descending order. Only a leading
+/// dot is significant. Leave the original bytes alone for display and I/O.
+priv fn order_key(path: [u8]) -> std.bytes.Bytes {
+    // Component order is root, current directory, parent, normal name.
+    let key: std.bytes.Bytes = std.bytes.Bytes.with_capacity(path.len + 2)
+    let i: u64 = 0
+    if path.len > 0 && path[0] == '/' { key.push_byte(1) }
+    while i < path.len {
+        let end: u64 = std.bytes.find_byte(path, i, path.len, '/')
+        let part: [u8] = path[i..end]
+        if std.bytes.eq(part, b".") {
+            if i == 0 { key.push_byte(2) }
+        } else if std.bytes.eq(part, b"..") {
+            key.push_byte(3)
+        } else if part.len > 0 {
+            key.push_byte(4)
+            key.push_bytes(part)
+            key.push_byte(0)
+        }
+        i = end + 1
+    }
+    key
+}
+
+priv fn root_is_dir(path: [u8], mut status: bgrep.RunResult, silent: bool) -> Option<bool>
+    needs { std.sys.Stdio, std.os.Libc }
+{
+    try { .Some((bgrep.stat_root_mode_bytes(path)? & 0xF000u16) == 0x4000u16) } catch {
+        std.os.Errno { code } => {
+            status.had_error = true
+            if !silent { let _ = error(bgrep.fmt_errno_msg(path, code)) }
+            .None
+        },
+    }
+}
+
+priv fn reverse_paths(o: bgrep.Options, mut status: bgrep.RunResult) -> Vec<OrderedPath>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys }
+    fails { std.os.Errno, regex.Refused }
+{
+    // Run the same filtered walk in buffered --files -0 mode. Sort raw
+    // names before applying colors, separators or search output formatting.
+    let list: bgrep.Options = bgrep.copy_options(o)
+    list.mode = .Files
+    list.sort_mode = .None
+    list.null_sep = true
+    list.path_separator = .None
+    list.limit = .None
+    list.quiet = false
+    let engine: bgrep.Engine = bgrep.Engine.new(list)?
+    let ctx: bgrep.Ctx = bgrep.Ctx.new(0, 0)
+    let totals: bgrep.Totals = bgrep.Totals {}
+    let names: std.bytes.Bytes = std.bytes.Bytes.new()
+    let entries: Vec<OrderedPath> = []
+    for root in o.roots {
+        let path: [u8] = root.view_of()
+        if std.bytes.eq(path, b"-") {
+            entries.push(OrderedPath { path: root.clone(), key: order_key(b"<stdin>"), origin: .Explicit })
+            continue
+        }
+        let .Some(is_dir) = root_is_dir(path, mut status, o.no_messages) else { continue }
+        if !is_dir {
+            entries.push(OrderedPath { path: root.clone(), key: order_key(path), origin: .Explicit })
+            continue
+        }
+        names.clear()
+        let wo: walk.Options = bgrep.walk_opts([bgrep.path_lossy(path)], list, bgrep.gitignore_policy(list))
+        let result: bgrep.ParDirOutcome = bgrep.par_search_dir(
+            path, .Keep, wo.global_ignore, wo.excludes.view_of(), list, engine,
+            false, 1, .Buffer, mut totals, mut names, mut ctx,
+        )?
+        if result.had_error { status.had_error = true }
+        let data: [u8] = names.view_of()
+        let i: u64 = 0
+        while i < data.len {
+            let end: u64 = std.bytes.find_byte(data, i, data.len, 0u8)
+            let file: [u8] = data[i..end]
+            entries.push(OrderedPath { path: bgrep.path_bytes(file), key: order_key(file), origin: .Walked })
+            i = end + 1
+        }
+    }
+    entries.sort_by(|a: OrderedPath, b: OrderedPath| -> std.Ordering { bgrep.path_cmp(b.key.view_of(), a.key.view_of()) })
+    entries
+}

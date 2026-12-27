@@ -193,12 +193,46 @@ with tempfile.TemporaryDirectory() as folder:
     config = dict(clean, RIPGREP_CONFIG_PATH=str(root / "repo/.ignore"))
     reject("needle", env=config)
     compare("--no-config", "needle", "src/app.ts", env=config)
-    for flags in [("--sortr", "path"), ("--stats",), ("-L",), ("-uuu",),
+    for flags in [("--sortr", "modified"), ("--sortr", "accessed"), ("--sortr", "created"),
+                  ("--sortr", "path", "--stats"), ("--stats",), ("-L",), ("-uuu",),
                   ("--glob-case-insensitive", "-g", "*.TS", "--stats"),
                   ("--no-require-git", "-L"), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
                   ("-f", "src/app.ts", "--json"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
+
+    # Forward sorting preserves operand order. Reverse sorting orders the
+    # combined paths by component, including duplicates from overlapping roots.
+    order = root / "order"
+    for name in ["0", "A", "a-", "a.rs", "a/a.rs", "a/b/y.ts", "a/b/c.rs",
+                 "a/b-", "a/new\nline", "a/z.rs", "a/skip.rs", "z/z.rs",
+                 "z/a", "z/é.rs", "z/가.rs", "z/.hidden.rs", "x"]:
+        path = order / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"hit one\nother\nhit two\n")
+    (order / ".ignore").write_text("skip.rs\n")
+    for flag in ["--sort", "--sortr"]:
+        for paths in [(".",), ("a", "z"), ("z", "a"), ("a-", "a.rs", "a/b/c.rs", "a/a.rs"),
+                      ("a", "a/b", "z", "a/a.rs"), ("z", "x", "a", "A"),
+                      ("./z", "./A", "a", "x"), ("z/./a", "z//a", "z/a"),
+                      (str(order / "a"), "x", "z"), ("a/b/../a.rs", "a/b/c.rs", "a/z.rs"),
+                      ("a", "missing", "z"), ("a", "a/skip.rs", "z/.hidden.rs")]:
+            compare("--files", flag, "path", *paths, cwd="order")
+            compare("-n", "--no-heading", flag, "path", "hit", *paths, cwd="order")
+        compare("--files", flag + "=path", cwd="order")
+        compare("--files", "-0", flag, "path", "--hidden", "a", "z", cwd="order")
+        compare("--files", flag, "path", "--path-separator", ":", "z", "a", cwd="order")
+        compare("-l", "-0", flag, "path", "hit", "a", "z", cwd="order")
+        compare("--files", flag, "path", "0", "-", "A", cwd="order")
+        compare("-n", flag, "path", "hit", "0", "-", "A", cwd="order", stdin=b"hit\n")
+        for flags in [("-g", "*.rs", "-g", "!a.rs"), ("--iglob", "A/B/*.RS"),
+                      ("-t", "rust"), ("-g", "*.none"), ("-d", "1")]:
+            compare("--files", flag, "path", *flags, "a", "z", cwd="order")
+            compare("-n", flag, "path", *flags, "hit", "a", "z", cwd="order")
+    compare("--files", "--sort", "path", "--sortr=path", "a", "z", cwd="order")
+    compare("--files", "--sortr=path", "--sort=path", "a", "z", cwd="order")
+    compare("-n", "--sortr", "path", "absent", "a", "z", cwd="order")
+    compare("--files", "--sortr", "path", cwd="empty")
 
     # -f expands in place. Under -o the first alternative wins a tie.
     sources = root / "patterns"

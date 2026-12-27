@@ -22,6 +22,8 @@ Search recursively, skipping hidden and ignored files by default.
                           Ignore ASCII case in all -g rules
       --no-glob-case-insensitive
                           Restore case-sensitive -g rules
+      --sort path         Walk each input in ascending path order
+      --sortr path        Search in descending path order
       --hidden            Include hidden paths
       --no-require-git    Read .gitignore outside Git repositories
       --require-git       Restore the repository requirement
@@ -76,7 +78,7 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.search_zip { return .Some("-z/--search-zip") }
     if o.json || o.stats { return .Some("--json or --stats") }
     if o.cache is .Some(_) { return .Some("--cache or --no-cache") }
-    if o.sorts_by_time() || o.sort_mode is .PathRev { return .Some("only --sort path is supported for sorting") }
+    if o.sorts_by_time() { return .Some("time sorting") }
     if !(o.engine is .Default) { return .Some("PCRE2 or automatic engine selection") }
     if o.multiline || o.null_data { return .Some("multiline or NUL-delimited input") }
     if o.replace is .Some(_) { return .Some("-r/--replace") }
@@ -157,8 +159,11 @@ priv fn search(move o: bgrep.Options, stdin_patterns: bool) -> u8
     let ctx: bgrep.Ctx = bgrep.Ctx.new(o.before, o.after)
     let prefix: bgrep.RootPrefix = if o.implicit_root { .StripDot } else { .Keep }
     let workers: u64 = bgrep.par_threads(o.threads)
-    for root in o.roots {
-        let path: [u8] = root.view_of()
+    let combined: bool = !single && o.sort_mode is .PathRev
+    let ordered: Vec<OrderedPath> = if combined { reverse_paths(o, mut status)? } else { [] }
+    let count: u64 = if combined { ordered.len() } else { o.roots.len() }
+    for i in 0..count {
+        let path: [u8] = if combined { ordered[i].path.view_of() } else { o.roots[i].view_of() }
         if implicit_stdin || std.bytes.eq(path, b"-") {
             if files {
                 if !o.quiet { bgrep.push_path(mut sink, b"<stdin>", o, color) }
@@ -168,14 +173,10 @@ priv fn search(move o: bgrep.Options, stdin_patterns: bool) -> u8
                 if bgrep.record_hit(mut totals, hit) { status.matched = true }
             }
         } else {
-            let kind: u16 = try { bgrep.stat_root_mode_bytes(path)? & 0xF000u16 } catch {
-                std.os.Errno { code } => {
-                    status.had_error = true
-                    if !o.no_messages { let _ = error(bgrep.fmt_errno_msg(path, code)) }
-                    continue
-                },
-            }
-            if kind == 0x4000u16 {
+            let directory: Option<bool> = if combined { .Some(false) } else { root_is_dir(path, mut status, o.no_messages) }
+            let .Some(is_dir) = directory else { continue }
+            let origin: bgrep.PathOrigin = if combined { ordered[i].origin } else { .Explicit }
+            if is_dir {
                 let walk_opts: walk.Options = bgrep.walk_opts([bgrep.path_lossy(path)], o, bgrep.gitignore_policy(o))
                 let result: bgrep.ParDirOutcome = bgrep.par_search_dir(
                     path, prefix, walk_opts.global_ignore, walk_opts.excludes.view_of(), o, engine,
@@ -186,7 +187,7 @@ priv fn search(move o: bgrep.Options, stdin_patterns: bool) -> u8
             } else if files {
                 if !o.quiet { bgrep.push_path(mut sink, path, o, color) }
                 status.matched = true
-            } else if bgrep.search_one_seq(path, o, engine, color, .Explicit, mut totals, mut status, mut scratch, mut sink, mut ctx, mode)? {
+            } else if bgrep.search_one_seq(path, o, engine, color, origin, mut totals, mut status, mut scratch, mut sink, mut ctx, mode)? {
                 status.matched = true
             }
         }
