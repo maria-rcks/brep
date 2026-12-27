@@ -16,6 +16,10 @@ Search recursively, skipping hidden and ignored files by default.
   -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
       --iglob GLOB        Filter paths ignoring ASCII case
+      --glob-case-insensitive
+                          Ignore ASCII case in all -g rules
+      --no-glob-case-insensitive
+                          Restore case-sensitive -g rules
       --hidden            Include hidden paths
       --no-ignore         Disable ignore rules
   -0, --null              Terminate paths with NUL
@@ -32,6 +36,7 @@ pub fn main() -> u8 {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
             }
             if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
+            prepare_globs(mut opts.globs, opts.glob_case_insensitive, move args)?
             search(move opts)?
         } catch {
             bgrep.Fault.Help => info(HELP),
@@ -71,14 +76,24 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.follow { return .Some("-L/--follow") }
     if o.no_require_git { return .Some("--no-require-git") }
     if o.binary { return .Some("--binary or -uuu") }
-    // With the global switch bgrep no longer distinguishes -g from --iglob.
-    if o.glob_case_insensitive && o.globs.len() > 0 { return .Some("--glob-case-insensitive") }
     .None
 }
 
 /// rg applies the -g rules first, then --iglob, preserving order within each
 /// group. Settle this before the walk builds its matching ignore overrides.
-priv fn prepare_globs(mut globs: Vec<walk.Glob>) {
+priv fn prepare_globs(mut globs: Vec<walk.Glob>, fold: bool, move args: Vec<std.bytes.Bytes>) fails { bgrep.Fault } {
+    // Global folding makes -g indistinguishable from --iglob in bgrep's
+    // parsed options. Ask the same parser for the per-rule flags with it
+    // off. Use only the flags: a value or path may itself spell the switch.
+    if fold && globs.len() > 1 {
+        for arg in mut args {
+            if std.bytes.eq(arg.view_of(), b"--glob-case-insensitive") {
+                arg = bgrep.path_bytes(b"--no-glob-case-insensitive")
+            }
+        }
+        let distinct: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
+        for i in 0..globs.len() { globs[i].case_insensitive = distinct.globs[i].case_insensitive }
+    }
     let insensitive: Vec<walk.Glob> = []
     for glob in move std.mem.take(mut globs) {
         // walk anchors each brace alternative separately. rg anchors the
@@ -90,7 +105,12 @@ priv fn prepare_globs(mut globs: Vec<walk.Glob>) {
             anchored.case_insensitive = glob.case_insensitive
             glob = move anchored
         }
-        if glob.case_insensitive { insensitive.push(glob) } else { globs.push(glob) }
+        if glob.case_insensitive {
+            insensitive.push(glob)
+        } else {
+            glob.case_insensitive = fold
+            globs.push(glob)
+        }
     }
     for glob in move insensitive { globs.push(glob) }
 }
@@ -111,7 +131,6 @@ priv fn search(move o: bgrep.Options) -> u8
             }
         }
     }
-    prepare_globs(mut o.globs)
     let engine: bgrep.Engine = bgrep.Engine.new(o)?
     let color: bool = bgrep.color_on(o)
     let mode: bgrep.SinkMode = bgrep.sink_mode_for(o)

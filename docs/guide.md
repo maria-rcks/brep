@@ -42,11 +42,14 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `ONLY=rg ./build` makes a static `dist/linux-x86_64/rg`. It uses the pinned Blood
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
+With Blood 0.0.22, the stripped x86-64 build without LTO
+(`ONLY=rg QUICK=1 ./build`) measured 3,674,760 bytes.
 
 ```sh
 rg -n --no-heading 'fn (search|read)' grep lib
 rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
 rg --files --hidden -g '!.git' -g '*.md'
+rg --files --glob-case-insensitive -g '*.ts' -g '!*.generated.ts'
 ```
 
 With no path, a search reads piped or redirected input. Otherwise it searches the
@@ -64,6 +67,11 @@ Use `--iglob '*.ts'` to match `.ts`, `.TS` and mixed-case extensions.
 It ignores ASCII case in file and directory names. Non-ASCII letters
 remain distinct. The query stays case-sensitive unless you change it
 with a search option such as `-i`.
+
+Use `--glob-case-insensitive` to ignore ASCII case in every `-g` or
+`--glob` rule, including exclusions. The last of `--glob-case-insensitive`
+and `--no-glob-case-insensitive` applies to the entire command, even to
+earlier rules. Neither switch changes `--iglob` or the search pattern.
 
 As in ripgrep, all `-g` rules apply first, followed by all `--iglob` rules,
 even if the flags are interleaved. Within each group the last matching
@@ -95,7 +103,7 @@ or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
-`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`, `--glob-case-insensitive`,
+`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
 `--no-require-git`, reverse or time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files

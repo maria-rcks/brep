@@ -141,7 +141,8 @@ with tempfile.TemporaryDirectory() as folder:
     reject("needle", env=config)
     compare("--no-config", "needle", "src/app.ts", env=config)
     for flags in [("--sortr", "path"), ("--stats",), ("-L",), ("-uuu",),
-                  ("--glob-case-insensitive", "-g", "*.TS"), ("--no-require-git",), ("--null-data",),
+                  ("--glob-case-insensitive", "-g", "*.TS", "--stats"),
+                  ("--no-require-git",), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
                   ("-f", "src/app.ts"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
@@ -212,5 +213,37 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--iglob", "*.TS", "needle", ".", unordered=True)
     compare("--iglob", "[", "needle", "Case")
     compare("--iglob")
+
+    # The final switch controls every -g, even earlier ones. --iglob still
+    # wins over -g in either mode and never changes the query's case.
+    fold = "--glob-case-insensitive"
+    exact = "--no-glob-case-insensitive"
+    for flags in [(fold,), (fold, "-g", "*.ts"), ("--glob=*.TS", fold),
+                  ("-g", "*.ts", fold, "-g", "!*.TS"),
+                  ("-g", "!*.TS", fold, "-g", "*.ts"),
+                  (fold, "-g", "*.ts", exact, "-g", "!*.TS"),
+                  (exact, "-g", "*.ts", fold, "-g", "!**/SKIP.ts"),
+                  (fold, "-g", "*.ts", exact, "-g", "!*.TS", fold),
+                  ("--iglob", "!*.ts", fold, "-g", "*.ts"),
+                  (fold, "--iglob=*.ts", "-g", "!*.TS"),
+                  ("-g", "!*.ts", "--iglob", "*.TS", fold),
+                  (fold, "--iglob", "*.ts", "-g", "!*.ts", exact),
+                  ("--iglob", "!*.ts", "-g", "*.TS", fold, "--iglob", "mix.ts"),
+                  (fold, "-g", "{*.ts,case/LIB/*.js}"),
+                  (fold, "-g", "!{*.ts,case/LIB/*.js}"),
+                  (fold, "-g", "été.ts"), (fold, "-g", "Été.ts"),
+                  ("--hidden", fold, "-g", "*.TS"),
+                  ("--no-ignore", "-g", "*.ts", fold),
+                  (fold, "-g", "!*.JS"), (fold, "-g", "[")]:
+        compare("--files", "--sort", "path", *flags, "Case")
+        compare("-n", "--sort", "path", *flags, "Needle", "Case")
+    compare("-in", fold, "-g", "APP.ts", "--sort", "path", "Needle", "Case")
+    compare("-n", fold, "--iglob", "*.TS", "-g", "!*.ts", "Needle", "Case", unordered=True)
+    compare("--files", "-g", "*.ts", fold, "Case/lib/keep.Js")
+    # Keep literal switch names in values and after the option terminator.
+    (case / fold).write_text(fold + "\n")
+    compare("--files", fold, "-g", fold, "-g", "!*.ts", "Case")
+    compare(fold, "--iglob", "*", "-g", "!*.ts", "-e", fold, "Case")
+    compare(fold, "--iglob", "*", "-g", "!*.ts", "--", fold, "Case")
 
 print(f"{checks} checks passed against {version.decode()}")
