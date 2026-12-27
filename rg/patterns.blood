@@ -1,0 +1,132 @@
+/// Pattern sources for rg. bgrep parses the options and compiles the final
+/// list, but keeps -e and -f in separate vectors.
+namespace breprg
+
+/// For each -f, count the preceding -e patterns. This matters for overlapping
+/// matches under -o. Only mixed invocations need this pass. Skip the values of
+/// the other pinned bgrep options, which may themselves look like flags.
+priv fn file_positions(args: [std.bytes.Bytes], expressions: u64, files: u64) -> Vec<u64> fails { bgrep.Fault } {
+    let positions: Vec<u64> = []
+    if expressions == 0 { return positions }
+    let seen: u64 = 0
+    let skip: bool = false
+    for arg in args {
+        if skip { skip = false; continue }
+        let a: [u8] = arg.view_of()
+        if std.bytes.eq(a, b"--") { break }
+        if a.len < 2 || a[0] != '-' { continue }
+        if a[1] == '-' {
+            let end: u64 = std.bytes.find_byte(a, 2, a.len, '=')
+            let name: str = std.text.from_utf8_lossy(a[2..end])
+            if name == "file" { positions.push(seen) }
+            if name == "regexp" { seen += 1 }
+            if end == a.len {
+                for flag in ["regexp", "file", "glob", "iglob", "glob-not", "type", "type-not", "type-add",
+                             "type-clear", "ignore-file", "encoding", "engine", "sort", "sortr", "threads",
+                             "after-context", "before-context", "context", "max-count", "max-depth", "maxdepth",
+                             "max-filesize", "max-columns", "replace", "color", "colors", "path-separator",
+                             "hyperlink-format", "field-match-separator", "field-context-separator", "context-separator"] {
+                    if name == flag { skip = true; break }
+                }
+            }
+        } else {
+            for i in 1..a.len {
+                let c: u8 = a[i]
+                if c == 'f' { positions.push(seen) }
+                if c == 'e' { seen += 1 }
+                let valued: [u8] = b"efjABCmdMrgGtTE"
+                if std.bytes.find_byte(valued, 0, valued.len, c) < valued.len {
+                    skip = i + 1 == a.len
+                    break
+                }
+            }
+        }
+    }
+    if seen != expressions || positions.len() != files {
+        fail bgrep.Fault.Usage { msg: "unsupported combination of -e and -f arguments" }
+    }
+    positions
+}
+
+/// Escape malformed pattern bytes for a diagnostic, retaining valid UTF-8.
+priv fn bad_pattern(name: str, line: u64, data: [u8]) -> bgrep.Fault {
+    let shown: str = std.text.with_capacity(data.len)
+    let at: u64 = data.len
+    let i: u64 = 0
+    while i < data.len {
+        let c: u8 = data[i]
+        let width: u64 = try { std.bytes.utf8_step(data, i)? } catch { std.Malformed { .. } => 0u64 }
+        if width == 0 && at == data.len { at = i }
+        if c == 0 { shown.push("\\0") }
+        else if c == 9 { shown.push("\\t") }
+        else if c == 13 { shown.push("\\r") }
+        else if c == '\\' { shown.push("\\\\") }
+        else if width == 0 || c < 32 || c == 127 {
+            shown.push("\\x")
+            std.text.push_hex_u64_upper(mut shown, c.to_u64(), 2)
+        } else {
+            shown.push(std.text.from_utf8_lossy(data[i..i + width]))
+        }
+        i += if width == 0 { 1 } else { width }
+    }
+    bgrep.Fault.Usage { msg: "$name:$line: found invalid UTF-8 in pattern at byte offset $at: $shown (disable Unicode mode and use hex escape sequences to match arbitrary bytes in a pattern, e.g., '(?-u)\\xFF')" }
+}
+
+priv fn read_patterns(path: std.path.OsPath, mut patterns: Vec<str>) needs { std.os.Libc } fails { bgrep.Fault } {
+    let input: bool = path.is_dash()
+    let name: str = if input { "<stdin>" } else { path.display_safe() }
+    let fd: std.os.Fd = if input { std.os.from_raw(0) } else {
+        try { std.os.open_bytes(path.view_of(), std.os.O_RDONLY, 0)? } catch {
+            std.os.Errno { code } => fail bgrep.Fault.Usage { msg: "$name: ${(std.os.Errno { code }).message()} (os error $code)" },
+        }
+    }
+    defer {
+        if input { let _ = std.os.into_raw(move fd) } else { std.os.close_quiet(move fd) }
+    }
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { bgrep.read_to_eof(fd, mut raw)? } catch {
+        std.os.Errno { code } => fail bgrep.Fault.Usage { msg: "$name:${(std.os.Errno { code }).message()} (os error $code)" },
+    }
+    let data: [u8] = raw.view_of()
+    let lo: u64 = 0
+    let line: u64 = 1
+    while lo < data.len {
+        let nl: u64 = std.bytes.find_byte(data, lo, data.len, '\n')
+        let hi: u64 = if nl < data.len && nl > lo && data[nl - 1] == 13 { nl - 1 } else { nl }
+        let pattern: str = try { std.bytes.to_str(data[lo..hi])? } catch {
+            std.Malformed { .. } => fail bad_pattern(name, line, data[lo..hi]),
+        }
+        patterns.push(pattern)
+        lo = nl + 1
+        line += 1
+    }
+}
+
+/// Return whether stdin supplied patterns and cannot also be the search input.
+priv fn load_patterns(mut o: bgrep.Options, args: [std.bytes.Bytes]) -> bool needs { std.os.Libc } fails { bgrep.Fault } {
+    if o.mode is .Files || o.raw_pattern_files.len() == 0 { return false }
+    let expressions: Vec<str> = std.mem.take(mut o.patterns)
+    let positions: Vec<u64> = file_positions(args, expressions.len(), o.raw_pattern_files.len())?
+    let used_stdin: bool = false
+    let next: u64 = 0
+    for i in 0..o.raw_pattern_files.len() {
+        if o.raw_pattern_files[i].is_dash() {
+            if used_stdin { fail bgrep.Fault.Usage { msg: "error reading -f/--file from stdin: stdin has already been consumed" } }
+            for root in o.roots {
+                if std.bytes.eq(root.view_of(), b"-") {
+                    fail bgrep.Fault.Usage { msg: "error: attempted to read patterns or input file paths from stdin while also searching stdin" }
+                }
+            }
+            used_stdin = true
+        }
+        while next < expressions.len() && next < positions[i] {
+            o.patterns.push(expressions[next].clone())
+            next += 1
+        }
+        read_patterns(o.raw_pattern_files[i], mut o.patterns)?
+    }
+    for i in next..expressions.len() { o.patterns.push(expressions[i].clone()) }
+    if o.patterns.len() > 0 { o.query = o.patterns[0].clone() }
+    o.ignore_case = bgrep.resolve_case(o.case_mode, o.patterns.view_of(), o.fixed, o.engine)
+    used_stdin
+}

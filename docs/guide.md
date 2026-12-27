@@ -43,11 +43,13 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
 With Blood 0.0.22, the stripped x86-64 build without LTO
-(`ONLY=rg QUICK=1 ./build`) measured 3,674,888 bytes.
+(`ONLY=rg QUICK=1 ./build`) measured 3,689,416 bytes.
 
 ```sh
 rg -n --no-heading 'fn (search|read)' grep lib
 rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
+rg -n -f patterns.txt src
+printf '%s\n' 'Engine.new(' 'Ctx.new(' | rg -F -f - grep lib
 rg --files --hidden -g '!.git' -g '*.md'
 rg --files --no-require-git extracted/
 rg --files --glob-case-insensitive -g '*.ts' -g '!*.generated.ts'
@@ -58,6 +60,22 @@ current directory. `--files` lists paths even when input is piped. A named `-`
 means standard input. An implicit directory search prints `src/app.ts` where
 an explicit `.` prints `./src/app.ts`. Directory order can vary. Use `--sort path`
 for sorted output.
+
+`-f FILE` or `--file FILE` reads one UTF-8 pattern per line. LF and CRLF
+both work, and the last line needn't end in a newline. The patterns are
+regular expressions unless you use `-F`. Repeat `-f` or mix it with `-e` in
+the order you want matches tried. With `-o`, the first pattern wins when
+two matches start at the same position.
+
+A blank line supplies an empty pattern, which normally matches every line.
+An empty file contributes no patterns. With no patterns, a search returns 1
+unless inverted with `-v`. As in ripgrep 16, inversion then selects every
+line. Ripgrep 14 returns 1 even with `-v`.
+
+Use `-f -` to read patterns from stdin and search named paths or, by
+default, the current directory. Asking to read patterns from stdin twice
+or to also search stdin exits 2. With a named pattern file, you can still
+pipe the text to search. `--files` lists paths without reading pattern files.
 
 Walks skip hidden paths, symlinks and ignored files by default. Rules include
 `.ignore`, `.rgignore` and, in a repository, `.gitignore` and `.git/info/exclude`.
@@ -114,7 +132,7 @@ Exit status is 0 for a match or listed path, 1 for none, 2 for a usage, pattern
 or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
-This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
+This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`,
 `-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
 reverse or time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.

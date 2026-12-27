@@ -4,9 +4,11 @@ namespace breprg
 
 priv const HELP: str = "Usage: rg [OPTIONS] PATTERN [PATH ...]
        rg [OPTIONS] -e PATTERN ... [PATH ...]
+       rg [OPTIONS] -f FILE ... [PATH ...]
        rg --files [OPTIONS] [PATH ...]
 
 Search recursively, skipping hidden and ignored files by default.
+  -f, --file FILE         Read patterns, one per line, from FILE or - for stdin
   -n, --line-number       Show line numbers
       --no-heading        Print a path on each line when showing paths
   -H, -I                  Show or hide paths
@@ -38,14 +40,18 @@ pub fn main() -> u8 {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
             }
             if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
+            let stdin_patterns: bool = load_patterns(mut opts, args.view_of())?
             prepare_globs(mut opts.globs, opts.glob_case_insensitive, move args)?
-            search(move opts)?
+            search(move opts, stdin_patterns)?
         } catch {
             bgrep.Fault.Help => info(HELP),
             bgrep.Fault.Version => info("brep rg (bgrep ${bgrep.VERSION_TRIPLE})"),
             bgrep.Fault.TypeList => error("unsupported: --type-list"),
             bgrep.Fault.Usage { msg } => if msg == bgrep.USAGE_LINE {
                 error("expected a pattern or --files, see rg --help")
+            } else if msg == "bgrep: flag '-f' requires a value" || msg == "bgrep: flag '--file' requires a value" {
+                let flag: str = if msg.contains("--file") { "--file" } else { "-f" }
+                error("missing value for flag $flag: missing argument for option '$flag'")
             } else { error(msg) },
             regex.Refused { why, .. } => error("regex: $why"),
             std.os.Errno { code } => error((std.os.Errno { code }).message()),
@@ -67,7 +73,6 @@ priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
 /// Reject requests that would need a different driver, external tools or
 /// unsupported search and filtering modes.
 priv fn unsupported(o: bgrep.Options) -> Option<str> {
-    if o.pattern_files.len() > 0 { return .Some("-f/--file") }
     if o.search_zip { return .Some("-z/--search-zip") }
     if o.json || o.stats { return .Some("--json or --stats") }
     if o.cache is .Some(_) { return .Some("--cache or --no-cache") }
@@ -116,12 +121,12 @@ priv fn prepare_globs(mut globs: Vec<walk.Glob>, fold: bool, move args: Vec<std.
     for glob in move insensitive { globs.push(glob) }
 }
 
-priv fn search(move o: bgrep.Options) -> u8
+priv fn search(move o: bgrep.Options, stdin_patterns: bool) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys }
     fails { std.os.Errno, regex.Refused, NotFound }
 {
     let files: bool = o.mode is .Files
-    if !files && bgrep.budget_spent(o.limit) { return 1 }
+    if !files && (bgrep.budget_spent(o.limit) || (o.patterns.len() == 0 && !o.invert)) { return 1 }
     // Blood accepts single-symbol negative lookahead. Check the parse tree so
     // literal text in -F patterns and character classes stays searchable.
     if !files && !o.fixed {
@@ -135,7 +140,7 @@ priv fn search(move o: bgrep.Options) -> u8
     let engine: bgrep.Engine = bgrep.Engine.new(o)?
     let color: bool = bgrep.color_on(o)
     let mode: bgrep.SinkMode = bgrep.sink_mode_for(o)
-    let implicit_stdin: bool = o.implicit_root && !files && bgrep.stdin_is_readable()
+    let implicit_stdin: bool = o.implicit_root && !stdin_patterns && !files && bgrep.stdin_is_readable()
     let single: bool = o.roots.len() == 1
     let stdin_only: bool = implicit_stdin || (single && !files && std.bytes.eq(o.roots[0].view_of(), b"-"))
     let single_file: bool = stdin_only || (single && !o.implicit_root && try {

@@ -12,7 +12,7 @@ assert version.startswith(b"ripgrep "), version
 checks = 0
 
 
-def compare(*args, stdin=None, cwd="repo", unordered=False, env=None):
+def compare(*args, stdin=None, cwd="repo", unordered=False, env=None, exact_stderr=False):
     global checks
     def run(tool):
         p = subprocess.run([tool, *args], cwd=root / cwd, env=env or clean,
@@ -21,7 +21,7 @@ def compare(*args, stdin=None, cwd="repo", unordered=False, env=None):
         # Directory order varies. Keep duplicates and line endings, and use
         # byte-for-byte comparisons for single inputs and sorted output.
         out = sorted(p.stdout.splitlines(keepends=True)) if unordered else p.stdout
-        return p.returncode, out, bool(p.stderr)
+        return p.returncode, out, p.stderr if exact_stderr else bool(p.stderr)
 
     want = run(reference)
     got = run(ours)
@@ -197,8 +197,67 @@ with tempfile.TemporaryDirectory() as folder:
                   ("--glob-case-insensitive", "-g", "*.TS", "--stats"),
                   ("--no-require-git", "-L"), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
-                  ("-f", "src/app.ts"), ("--sort", "modified")]:
+                  ("-f", "src/app.ts", "--json"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
+
+    # -f expands in place. Under -o the first alternative wins a tie.
+    sources = root / "patterns"
+    sources.mkdir()
+    haystack = b"foobar\nfoo\nbar\n\nbaz\nFOO\n.+\n"
+    for name, data in {
+        "text": haystack, "short": b"foo\n", "long": b"foobar",
+        "multi": b"^foo$\r\nbar\r\n^baz", "literal": b".+\nFOO",
+        "empty": b"", "blank": b"\n", "mixed": b"foo\n\nbar\n",
+        "cr": b"foo\r", "bom": b"\xef\xbb\xbffoo\n", "bad": b"foo\nbar\xff\n",
+        "broken": b"foo\n[\n", "look": b"(?!a)b\n", "-e": b"foo\n",
+    }.items():
+        (sources / name).write_bytes(data)
+    (sources / "dir").mkdir()
+    (sources / "dir/item").write_bytes(haystack)
+    for flags in [("-nf", "multi"), ("--file=multi",), ("-F", "--file", "literal"),
+                  ("-S", "-f", "short"), ("-S", "-f", "literal"),
+                  ("-f", "empty"), ("-v", "-f", "blank"), ("-f", "blank"),
+                  ("-f", "mixed"), ("-f", "cr"), ("-f", "bom"),
+                  ("-o", "-f", "short", "-e", "foobar"),
+                  ("-o", "-e", "foobar", "-f", "short"),
+                  ("-oflong", "-efoo"), ("-oefoo", "-flong"),
+                  ("--file=long", "--regexp=foo", "-o"),
+                  ("-of", "short", "-f", "long"), ("-of", "long", "-f", "short"),
+                  ("-of", "empty", "-e", "foo", "-f", "long"),
+                  ("-e", "bar", "-of", "long", "-e", "foo"),
+                  ("-o", "-f", "-e", "-e", "foobar"),
+                  ("-o", "-g", "-e", "-f", "short", "-e", "foobar"),
+                  ("--glob", "-f", "-e", "foobar", "-of", "short"),
+                  ("-f", "broken")]:
+        compare(*flags, "text", cwd="patterns")
+    compare("-f", "empty", "missing", cwd="patterns")
+    compare("-f", "multi", "dir", cwd="patterns")
+    compare("-f", "multi", cwd="patterns", stdin=haystack)
+    compare("-f", "multi", "-", cwd="patterns", stdin=haystack)
+    compare("--files", "-f", "missing", "text", cwd="patterns")
+    compare("-f", "-", "--sort", "path", cwd="patterns", stdin=b"^baz$\n")
+    for data in [b"foo\nbar", b"foo\r\n", b"\n", b"", b"FOO\n"]:
+        compare("-n", "-f", "-", "text", cwd="patterns", stdin=data)
+    compare("-o", "-f", "-", "-e", "foobar", "text", cwd="patterns", stdin=b"foo\n")
+    compare("-of", "long", "-f", "-", "text", cwd="patterns", stdin=b"foo\n")
+    for flags in [("-f",), ("--file",), ("-nf",), ("-f", "missing", "text"),
+                  ("--no-messages", "-f", "missing", "text"), ("-f", "dir", "text"),
+                  ("-f", "bad", "text"), ("-F", "-f", "bad", "text"),
+                  ("-f", "-", "-f", "-", "text")]:
+        compare(*flags, cwd="patterns", stdin=b"foo\n", exact_stderr=True)
+    compare("-f", "-", "text", cwd="patterns", stdin=b"foo\n\xff\n", exact_stderr=True)
+    # Ripgrep 16 inverts an empty set of patterns and updated the stdin
+    # conflict message. Ripgrep 14 returns 1 and uses a shorter message.
+    for args, want in [
+        (["-v", "-f", "empty", "text"], (0, haystack, b"")),
+        (["-f", "-", "-"], (2, b"", b"rg: error: attempted to read patterns or input file paths from stdin while also searching stdin\n")),
+    ]:
+        p = subprocess.run([ours, *args], cwd=sources, env=clean,
+                           input=b"foo\n", capture_output=True, timeout=5)
+        assert (p.returncode, p.stdout, p.stderr) == want, (args, p)
+        checks += 1
+    compare("-f", "-", "text", "-", cwd="patterns", stdin=b"foo\n")
+    reject("-f", "../patterns/look", "src/app.ts")
 
     compare("-m1", "-C2", "--sort", "path", "needle", ".")
     # Each file gets its own limit. A match in the trailing window keeps
