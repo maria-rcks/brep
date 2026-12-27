@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as folder:
     reject("needle", env=config)
     compare("--no-config", "needle", "src/app.ts", env=config)
     for flags in [("--sortr", "path"), ("--stats",), ("-L",), ("-uuu",),
-                  ("--iglob", "*.TS"), ("--no-require-git",), ("--null-data",),
+                  ("--glob-case-insensitive", "-g", "*.TS"), ("--no-require-git",), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
                   ("-f", "src/app.ts"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
@@ -181,5 +181,36 @@ with tempfile.TemporaryDirectory() as folder:
                            input=adjacent, capture_output=True, timeout=5)
         assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), (args, p)
         checks += 1
+
+    # --iglob folds ASCII in paths, independently of the query. It overrides
+    # -g even when given first. Within each group the last matching rule wins.
+    case = root / "repo/Case"
+    for name in ["App.TS", "app.ts", "lib/Mix.Ts", "lib/skip.TS", "lib/keep.Js",
+                 "Été.ts", "été.TS", ".dot.ts", ".cache/Hidden.TS", "out/built.TS"]:
+        path = case / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Needle\nneedle\n")
+    (case / ".ignore").write_text("out/\nlib/skip.TS\n")
+    for flags in [("--iglob", "*.TS"), ("--iglob=case/LIB/*.ts",),
+                  ("--iglob", "*/lib/**"), ("--hidden", "--iglob", "*.ts"),
+                  ("--no-ignore", "--iglob", "*.ts"), ("--iglob", "!*.TS"),
+                  ("--iglob", "*.ts", "--iglob", "!**/SKIP.ts"),
+                  ("--iglob", "!**/SKIP.ts", "--iglob", "*.ts"),
+                  ("--iglob", "*.TS", "-g", "!*.ts"),
+                  ("-g", "!*.ts", "--iglob", "*.TS"),
+                  ("--iglob", "!*.ts", "-g", "*.ts"),
+                  ("-g", "*.ts", "--iglob", "!*.ts"),
+                  ("--iglob", "{*.ts,case/lib/*.JS}"),
+                  ("--iglob", "!{*.ts,CASE/LIB/*.js}"),
+                  ("--iglob", "/CASE/{app,lib/mix}.ts"),
+                  ("--iglob", "été.ts"), ("--iglob", "Été.ts")]:
+        compare("--files", "--sort", "path", *flags, "Case")
+        compare("-n", "--sort", "path", *flags, "Needle", "Case")
+    compare("-in", "--iglob", "APP.ts", "--sort", "path", "Needle", "Case")
+    compare("--files", "--iglob", "*.ts", "Case/lib/keep.Js")
+    compare("--files", "--iglob", "CASE/LIB/*.ts", "./Case/lib", unordered=True)
+    compare("--iglob", "*.TS", "needle", ".", unordered=True)
+    compare("--iglob", "[", "needle", "Case")
+    compare("--iglob")
 
 print(f"{checks} checks passed against {version.decode()}")

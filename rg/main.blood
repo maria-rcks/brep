@@ -15,6 +15,7 @@ Search recursively, skipping hidden and ignored files by default.
   -m NUM                  Limit matching lines per file
   -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
+      --iglob GLOB        Filter paths ignoring ASCII case
       --hidden            Include hidden paths
       --no-ignore         Disable ignore rules
   -0, --null              Terminate paths with NUL
@@ -70,10 +71,28 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.follow { return .Some("-L/--follow") }
     if o.no_require_git { return .Some("--no-require-git") }
     if o.binary { return .Some("--binary or -uuu") }
-    for glob in o.globs {
-        if glob.case_insensitive { return .Some("case-insensitive globs") }
-    }
+    // With the global switch bgrep no longer distinguishes -g from --iglob.
+    if o.glob_case_insensitive && o.globs.len() > 0 { return .Some("--glob-case-insensitive") }
     .None
+}
+
+/// rg applies the -g rules first, then --iglob, preserving order within each
+/// group. Settle this before the walk builds its matching ignore overrides.
+priv fn prepare_globs(mut globs: Vec<walk.Glob>) {
+    let insensitive: Vec<walk.Glob> = []
+    for glob in move std.mem.take(mut globs) {
+        // walk anchors each brace alternative separately. rg anchors the
+        // whole pattern, so make its leading slash explicit before expansion.
+        if glob.anchored && glob.pattern.contains("{") && !glob.pattern.starts_with("/") {
+            let anchored: walk.Glob = walk.Glob.parse("/${glob.pattern}")
+            anchored.negated = glob.negated
+            anchored.dir_only = glob.dir_only
+            anchored.case_insensitive = glob.case_insensitive
+            glob = move anchored
+        }
+        if glob.case_insensitive { insensitive.push(glob) } else { globs.push(glob) }
+    }
+    for glob in move insensitive { globs.push(glob) }
 }
 
 priv fn search(move o: bgrep.Options) -> u8
@@ -92,17 +111,7 @@ priv fn search(move o: bgrep.Options) -> u8
             }
         }
     }
-    // walk decides anchoring per brace alternative. rg decides it for the
-    // entire -g pattern, so make the anchor explicit before expansion.
-    // Both the include and the ignore override must see the same globs.
-    for glob in mut o.globs {
-        if glob.anchored && glob.pattern.contains("{") && !glob.pattern.starts_with("/") {
-            let anchored: walk.Glob = walk.Glob.parse("/${glob.pattern}")
-            anchored.negated = glob.negated
-            anchored.dir_only = glob.dir_only
-            glob = move anchored
-        }
-    }
+    prepare_globs(mut o.globs)
     let engine: bgrep.Engine = bgrep.Engine.new(o)?
     let color: bool = bgrep.color_on(o)
     let mode: bgrep.SinkMode = bgrep.sink_mode_for(o)

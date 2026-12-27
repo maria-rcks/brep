@@ -60,7 +60,18 @@ Walks skip hidden paths, symlinks and ignored files by default. Rules include
 `--hidden` includes dotfiles, including `.git`. `--no-ignore` disables ignore rules.
 `-uu` does both. Explicit files are searched even if hidden or ignored.
 
-A slash inside a `-g` pattern anchors the whole glob to the working directory,
+Use `--iglob '*.ts'` to match `.ts`, `.TS` and mixed-case extensions.
+It ignores ASCII case in file and directory names. Non-ASCII letters
+remain distinct. The query stays case-sensitive unless you change it
+with a search option such as `-i`.
+
+As in ripgrep, all `-g` rules apply first, followed by all `--iglob` rules,
+even if the flags are interleaved. Within each group the last matching
+rule wins. To exclude generated files, for example, use
+`--iglob '*.ts' --iglob '!*.generated.ts'`. A positive glob can select
+an ignored file. To reach it, the walk must also enter its parent directories.
+
+A slash inside a `-g` or `--iglob` pattern anchors the whole glob to the working directory,
 including every brace alternative. For example, `rg --files -g '{*.ts,src/*.rs}' src`
 lists Rust files directly under `src`. The `*.ts` alternative only matches files
 in the working directory. The same rule applies to negated globs.
@@ -84,7 +95,7 @@ or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
-`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`, `--iglob`,
+`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`, `--glob-case-insensitive`,
 `--no-require-git`, reverse or time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
