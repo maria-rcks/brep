@@ -81,6 +81,59 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--files", "-")
     compare("--files", "bin", "debug.log", ".env", "link")
     compare("--files", cwd="plain")
+    outside = "--no-require-git"
+    require = "--require-git"
+    # Outside a checkout, filtering the only file gives an empty list or
+    # an explicit search with no matches. Naming that file bypasses ignores.
+    compare("--files", outside, cwd="plain")
+    compare(outside, "needle", ".", cwd="plain")
+    compare(outside, "needle", cwd="plain")
+    compare(outside, "needle", "notes", cwd="plain")
+    compare("--files", outside, "notes", cwd="plain")
+
+    # Extracted sources with ancestor, root and nested rules. The child
+    # restores one file, and .ignore applies without a repository.
+    package = root / "archive/pkg"
+    for name in ["top.ts", "src/kept.ts", "src/from-parent.ts", "src/from-root.ts",
+                 "src/local.ts", "src/restore.tmp", "src/deep/drop.tmp",
+                 "src/deep/kept.ts", "src/drop.txt", "build/bundle.ts"]:
+        path = package / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("needle\n")
+    parent_rules = package.parent / ".gitignore"
+    parent_rules.write_text("from-parent.ts\n")
+    (package / ".gitignore").write_text("build/\n*.tmp\nfrom-root.ts\n")
+    (package / "src/.gitignore").write_text("local.ts\n!restore.tmp\n")
+    (package / ".ignore").write_text("drop.txt\n")
+    for flags in [(), (require,), (outside,), (outside, require), (require, outside),
+                  (outside, require, outside), (outside, "--no-ignore"),
+                  ("--no-ignore", outside), (outside, "--no-ignore-vcs"),
+                  (outside, "--no-ignore-parent"), (outside, "--hidden"),
+                  (outside, "--no-ignore-dot"), (outside, "-g", "*.ts")]:
+        compare("--files", "--sort", "path", *flags, cwd="archive/pkg")
+        compare("-n", "--sort", "path", *flags, "needle", ".", cwd="archive/pkg")
+    for flags in [(outside,), (outside, "--no-ignore-parent"), (outside, require)]:
+        compare("--files", *flags, "src", cwd="archive/pkg", unordered=True)
+        compare("-n", *flags, "needle", "src", cwd="archive/pkg", unordered=True)
+        compare("--files", "--sort", "path", *flags, cwd="archive/pkg/src")
+        compare(*flags, "needle", ".", cwd="archive/pkg/src", unordered=True)
+        compare("--files", "--sort", "path", *flags, cwd="repo")
+        compare(*flags, "needle", "src", cwd="repo", unordered=True)
+    # Ripgrep 14 can miss a path relative to an ancestor when starting at
+    # the package root. Follow ripgrep 16 at both depths.
+    parent_rules.write_text("/pkg/src/from-parent.ts\n")
+    compare("--files", "--sort", "path", outside, "src", cwd="archive/pkg")
+    compare("-n", "--sort", "path", outside, "needle", "src", cwd="archive/pkg")
+    kept = [b"src/deep/kept.ts", b"src/kept.ts", b"src/restore.tmp", b"top.ts"]
+    for args, expected in [
+        (["--files"], b"".join(path + b"\n" for path in kept)),
+        (["-n", "needle", "."], b"".join(b"./" + path + b":1:needle\n" for path in kept)),
+    ]:
+        p = subprocess.run([ours, outside, "--sort", "path", *args], cwd=package,
+                           env=clean, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), (args, p)
+        checks += 1
+
     compare("--files", cwd="empty")
     compare("needle", cwd="empty")
     compare("needle", ".", cwd="empty")
@@ -142,7 +195,7 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--no-config", "needle", "src/app.ts", env=config)
     for flags in [("--sortr", "path"), ("--stats",), ("-L",), ("-uuu",),
                   ("--glob-case-insensitive", "-g", "*.TS", "--stats"),
-                  ("--no-require-git",), ("--null-data",),
+                  ("--no-require-git", "-L"), ("--null-data",),
                   ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
                   ("-f", "src/app.ts"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")

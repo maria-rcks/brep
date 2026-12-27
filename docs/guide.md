@@ -43,12 +43,13 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
 With Blood 0.0.22, the stripped x86-64 build without LTO
-(`ONLY=rg QUICK=1 ./build`) measured 3,674,760 bytes.
+(`ONLY=rg QUICK=1 ./build`) measured 3,674,888 bytes.
 
 ```sh
 rg -n --no-heading 'fn (search|read)' grep lib
 rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
 rg --files --hidden -g '!.git' -g '*.md'
+rg --files --no-require-git extracted/
 rg --files --glob-case-insensitive -g '*.ts' -g '!*.generated.ts'
 ```
 
@@ -62,6 +63,17 @@ Walks skip hidden paths, symlinks and ignored files by default. Rules include
 `.ignore`, `.rgignore` and, in a repository, `.gitignore` and `.git/info/exclude`.
 `--hidden` includes dotfiles, including `.git`. `--no-ignore` disables ignore rules.
 `-uu` does both. Explicit files are searched even if hidden or ignored.
+
+For an extracted source tree without a Git checkout, `--no-require-git`
+applies `.gitignore` rules from the search root, its parents and nested
+directories. Add `--no-ignore-parent` to skip rules above the search root.
+The last of `--require-git` and `--no-require-git` wins. `--no-ignore`
+disables ignore files in either order. `--no-ignore-vcs` skips Git rules
+while keeping `.ignore` and `.rgignore`.
+
+As in ripgrep 16, a rule such as `/pkg/src/generated.ts` in a parent
+`.gitignore` is relative to that parent even when the search starts in
+`pkg`. Ripgrep 14 can miss that rule.
 
 Use `--iglob '*.ts'` to match `.ts`, `.TS` and mixed-case extensions.
 It ignores ASCII case in file and directory names. Non-ASCII letters
@@ -104,7 +116,7 @@ found no files to search reports an error. An explicit empty directory returns 1
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`, `-f`,
 `-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
-`--no-require-git`, reverse or time sorting and look-around.
+reverse or time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
 with a first NUL beyond 64 KiB can give different binary notices and context.

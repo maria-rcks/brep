@@ -21,6 +21,8 @@ Search recursively, skipping hidden and ignored files by default.
       --no-glob-case-insensitive
                           Restore case-sensitive -g rules
       --hidden            Include hidden paths
+      --no-require-git    Read .gitignore outside Git repositories
+      --require-git       Restore the repository requirement
       --no-ignore         Disable ignore rules
   -0, --null              Terminate paths with NUL
 
@@ -74,7 +76,6 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> {
     if o.multiline || o.null_data { return .Some("multiline or NUL-delimited input") }
     if o.replace is .Some(_) { return .Some("-r/--replace") }
     if o.follow { return .Some("-L/--follow") }
-    if o.no_require_git { return .Some("--no-require-git") }
     if o.binary { return .Some("--binary or -uuu") }
     .None
 }
