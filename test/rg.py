@@ -122,6 +122,21 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--unknown", "needle")
     compare("-g")
     compare()
+
+    # A slash anywhere in the glob anchors every brace alternative to cwd.
+    # A stray basename match can even re-include a file that an ignore rule hid.
+    (root / "repo/root.ts").write_text("needle\n")
+    (root / "repo/src/.ignore").write_text("lib.ts\n!local.ts\n")
+    mixed = "{*.ts,src/nested/*.rs}"
+    for glob in (mixed, "!" + mixed, "{src/absent.ts,*.ts}"):
+        compare("--files", "-g", glob, "src", unordered=True)
+        compare("-n", "--no-heading", "-g", glob, "needle", "src", unordered=True)
+    compare("--files", "-g", mixed, "--sort", "path")
+    compare("--files", "-g", "!{nested,src/app.ts}/", "src", unordered=True)
+    compare("--files", "-g", mixed, "-g", "src/app.ts", "./src", unordered=True)
+    compare("-n", "-g", mixed, "needle", stdin=b"needle\n")
+    compare("-n", "-g", mixed, "needle", "src", "missing", unordered=True)
+
     config = dict(clean, RIPGREP_CONFIG_PATH=str(root / "repo/.ignore"))
     reject("needle", env=config)
     compare("--no-config", "needle", "src/app.ts", env=config)

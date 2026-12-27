@@ -92,6 +92,17 @@ priv fn search(move o: bgrep.Options) -> u8
             }
         }
     }
+    // walk decides anchoring per brace alternative. rg decides it for the
+    // entire -g pattern, so make the anchor explicit before expansion.
+    // Both the include and the ignore override must see the same globs.
+    for glob in mut o.globs {
+        if glob.anchored && glob.pattern.contains("{") && !glob.pattern.starts_with("/") {
+            let anchored: walk.Glob = walk.Glob.parse("/${glob.pattern}")
+            anchored.negated = glob.negated
+            anchored.dir_only = glob.dir_only
+            glob = move anchored
+        }
+    }
     let engine: bgrep.Engine = bgrep.Engine.new(o)?
     let color: bool = bgrep.color_on(o)
     let mode: bgrep.SinkMode = bgrep.sink_mode_for(o)

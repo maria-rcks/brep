@@ -59,6 +59,12 @@ Walks skip hidden paths, symlinks and ignored files by default. Rules include
 `.ignore`, `.rgignore` and, in a repository, `.gitignore` and `.git/info/exclude`.
 `--hidden` includes dotfiles, including `.git`. `--no-ignore` disables ignore rules.
 `-uu` does both. Explicit files are searched even if hidden or ignored.
+
+A slash inside a `-g` pattern anchors the whole glob to the working directory,
+including every brace alternative. For example, `rg --files -g '{*.ts,src/*.rs}' src`
+lists Rust files directly under `src`. The `*.ts` alternative only matches files
+in the working directory. The same rule applies to negated globs.
+
 Binary files can appear in `--files` even when a search skips their contents.
 
 When piped, matches have a path prefix except for a single file or stdin. Use
