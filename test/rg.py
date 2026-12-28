@@ -448,6 +448,17 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "--null", "--sort", "path", "needle", "name.ts ", "-",
                 cwd="padded", stdin=b"  other\n", exact_stderr=True)
 
+    # A display limit cannot hide matches beyond the cutoff or shorten
+    # names. Preview also has no effect on empty matches or empty inputs.
+    preview = "--max-columns-preview"
+    long_line = b"x" * 65535 + b"hit hit\nhit\n"
+    for mode in ["-l", without, "-c", "-co", "--count-matches"]:
+        flags = (mode, "-r", "[$0]")
+        compare(*flags, "--max-columns", "2", "hit", stdin=long_line, exact_stderr=True)
+        compare(*flags, "-M2", preview, "-0", "hit", "src/app.ts", "-", stdin=long_line, exact_stderr=True)
+        compare(*flags, "-M1", preview, "-e", "", "text", "empty", cwd="patterns", exact_stderr=True)
+        compare(*flags, preview, "hit", stdin=long_line, exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -495,6 +506,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("--trim", "-o"), ("--trim", without, "-q"), ("--trim", "-c", "-m1", "-C2"),
                       ("--trim", "-l", "-r", "$1"), ("--trim", "-co", "-r", "$name"),
                       ("--color=always",), ("-0",), ("--crlf",), ("-M2",),
+                      (preview,), ("-o", "-M2", preview), ("-l", "-M2", "-r", "$1"),
+                      ("-c", preview, "-r", "$name"), ("-co", "-M2", "-m1", "-C2"),
+                      (without, "-q", "-M2", preview),
                       ("--path-separator=!",), ("--field-match-separator=|",)]:
             p = subprocess.run([ours, "-r", "X", *flags, "-f", "-", "src"], cwd=root / "repo",
                                stdin=reader, env=clean, capture_output=True, timeout=5)

@@ -146,8 +146,8 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if o.passthru && (o.only_matching || o.field_context_sep.custom) {
             return .Some("--passthru --replace with -o or --field-context-separator")
         }
-        if o.vimgrep || o.column || o.byte_offset || o.crlf || (!summary && (o.null_sep || o.trim))
-            || o.max_columns is .Some(_) || o.max_columns_preview || o.field_sep.custom
+        if o.vimgrep || o.column || o.byte_offset || o.crlf || o.field_sep.custom
+            || (!summary && (o.null_sep || o.trim || o.max_columns is .Some(_) || o.max_columns_preview))
             || o.path_separator is .Some(_) || !(o.hyperlink is .None) {
             return .Some("--replace with custom output formatting")
         }
