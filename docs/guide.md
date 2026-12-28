@@ -179,6 +179,11 @@ stdin prints `<stdin>`. Use `-0` or `--null` to end each name with a NUL
 byte, even if a name contains a newline. With `-m0` or no matches,
 brep prints no names and returns 1 unless an error occurs.
 
+With `-c` or `--count`, brep validates the replacement and counts matching
+input lines per file. Add `-o` to count individual matches. For example,
+`printf 'old old\nold\n' | rg -c -r X old` prints `2`, and `-co` prints
+`3`. The separate `--count-matches` flag remains unsupported with `-r`.
+
 With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
 error on stderr. With no match it returns 1, or 2 if a file error occurred.

@@ -121,11 +121,11 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !simple_replacement(text) || text.contains("\n") || text.contains("\r") {
             return .Some("--replace with unsupported references or line breaks")
         }
-        // -l validates the template but renders only the path, so the
-        // path terminator and automatic terminal color still apply.
-        let list_paths: bool = o.mode is .List
-        if (!list_paths && !(o.mode is .Lines)) || o.invert || o.before > 0 || o.after > 0 {
-            return .Some("--replace requires lines or matching paths without inversion or context")
+        // -l and -c validate the template but render only paths or counts.
+        // Keep their usual path terminator and automatic terminal color.
+        let summary: bool = o.mode is .List || o.mode is .Count
+        if (!summary && !(o.mode is .Lines)) || o.invert || o.before > 0 || o.after > 0 {
+            return .Some("--replace requires line output, -l or -c without inversion or context")
         }
         // Both versions skip the search at zero. At a positive limit,
         // rg 14 stops printing and rg 16 passes through the remaining lines.
@@ -135,12 +135,12 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if o.passthru && (o.only_matching || o.field_context_sep.custom) {
             return .Some("--passthru --replace with -o or --field-context-separator")
         }
-        if o.vimgrep || o.column || o.byte_offset || (o.null_sep && !list_paths) || o.crlf || o.trim
+        if o.vimgrep || o.column || o.byte_offset || (o.null_sep && !summary) || o.crlf || o.trim
             || o.max_columns is .Some(_) || o.max_columns_preview || o.field_sep.custom
             || o.path_separator is .Some(_) || !(o.hyperlink is .None) {
             return .Some("--replace with custom output formatting")
         }
-        if o.color is .Always || (!o.quiet && !list_paths && o.color is .Auto && std.sys.Stdio.is_tty(1)) {
+        if o.color is .Always || (!o.quiet && !summary && o.color is .Auto && std.sys.Stdio.is_tty(1)) {
             return .Some("--replace with color, use --color=never")
         }
     }

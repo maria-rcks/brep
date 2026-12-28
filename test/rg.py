@@ -404,6 +404,21 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-lrX", "--sort", "path", "needle", "missing", "src/app.ts")
     compare("-ql", "-r", "$0", "needle", "src/app.ts", exact_stderr=True)
 
+    # -c counts matching input lines, -co individual matches. Neither
+    # depends on the length or contents of the rendered replacement.
+    for mode in ["-c", "-co"]:
+        for text in ["", "old old", "[$0]"]:
+            flags = (mode, "-r", text, "old")
+            compare(*flags, stdin=b"old old\nother\nold", exact_stderr=True)
+            compare(*flags, "-", stdin=b"other\n", exact_stderr=True)
+            compare("-m0", *flags, stdin=b"old\n", exact_stderr=True)
+            compare("-m1", *flags, stdin=b"old old\nold\n", exact_stderr=True)
+            compare(mode, "--replace=" + text, "needle", "src/app.ts", "src/lib.ts",
+                    "--sort", "path", exact_stderr=True)
+    compare("--count", "--null", "--include-zero", "-r", "$0", "--sort", "path", "needle", "src")
+    compare("-cq", "-r", "X", "needle", "src/app.ts", exact_stderr=True)
+    compare("-c", "-r", "X", "-f", "-", "text", cwd="patterns", stdin=b"foo\nbar\n")
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -431,11 +446,13 @@ with tempfile.TemporaryDirectory() as folder:
     # Keep stdin open. Unsupported requests must fail before -f can read it.
     reader, writer = os.pipe()
     try:
+        os.write(writer, b"needle\n")
         for flags in [("-r", "$1"), ("-r", "$name"), ("--replace=${name}",),
                       ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
-                      ("-c",), ("-v",), ("--files",), ("--files-without-match",),
+                      ("--count-matches",), ("-v",), ("--files",), ("--files-without-match",),
+                      ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-C1"),
                       ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
@@ -449,6 +466,8 @@ with tempfile.TemporaryDirectory() as folder:
                                stdin=reader, env=clean, capture_output=True, timeout=5)
             assert p.returncode == 2 and not p.stdout and b"unsupported" in p.stderr, (flags, p)
             checks += 1
+        os.set_blocking(reader, False)
+        assert os.read(reader, 7) == b"needle\n"
     finally:
         os.close(reader)
         os.close(writer)
