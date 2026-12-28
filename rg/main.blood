@@ -121,7 +121,7 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !simple_replacement(text) || text.contains("\n") || text.contains("\r") {
             return .Some("--replace with unsupported references or line breaks")
         }
-        if !(o.mode is .Lines) || o.quiet || o.invert || o.before > 0 || o.after > 0 {
+        if !(o.mode is .Lines) || o.invert || o.before > 0 || o.after > 0 {
             return .Some("--replace requires line output without inversion or context")
         }
         // Both versions skip the search at zero. At a positive limit,
@@ -137,7 +137,7 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
             || o.path_separator is .Some(_) || !(o.hyperlink is .None) {
             return .Some("--replace with custom output formatting")
         }
-        if o.color is .Always || (o.color is .Auto && std.sys.Stdio.is_tty(1)) {
+        if o.color is .Always || (!o.quiet && o.color is .Auto && std.sys.Stdio.is_tty(1)) {
             return .Some("--replace with color, use --color=never")
         }
     }

@@ -173,9 +173,13 @@ Quote the replacement to keep the shell from expanding it. For example,
 named capture groups, and line breaks in the replacement exit 2 before
 reading input.
 
+With `-q` or `--quiet`, brep validates the replacement and prints no
+matches. The first match returns 0 even if a previous file produced an
+error on stderr. With no match it returns 1, or 2 if a file error occurred.
+
 Replacement supports line numbers, filenames and headings. Use
-`--color=never` when writing to a terminal. Other output modes, quiet or
-inverted searches, context, color, columns, offsets, custom
+`--color=never` when printing replacements to a terminal. Other output
+modes, inverted searches, context, forced color, columns, offsets, custom
 separators, trimming and line-length formatting exit 2 with `-r`.
 
 Use `rg --passthru -r new old` in a pipeline to replace every match and

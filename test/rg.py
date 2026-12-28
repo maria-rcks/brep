@@ -376,6 +376,19 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "-I", "-m1", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
     assert (sources / "text").read_bytes() == haystack
 
+    # Quiet replacement prints no matches. An earlier error is still
+    # reported, but the first match wins and stops later file opens.
+    for text in ["X", "$0"]:
+        for data in [b"foo foo\n", b"other\n", b""]:
+            compare("-q", "-r", text, "foo", stdin=data, exact_stderr=True)
+        compare("--replace=" + text, "--quiet", "foo", "-", stdin=b"foo\n", exact_stderr=True)
+        compare("-qm0", "-r", text, "foo", stdin=b"foo\n", exact_stderr=True)
+        for paths in [("src/app.ts",), ("missing",), ("missing", "src/app.ts"),
+                      ("src/app.ts", "missing")]:
+            compare("-j1", "-q", "-r", text, "needle", *paths)
+    compare("-qrX", "absent", "src", exact_stderr=True)
+    compare("-q", "-r", "$0", "--no-messages", "needle", "missing", exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -407,7 +420,8 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
-                      ("-c",), ("-l",), ("-v",), ("-q",), ("--files",),
+                      ("-c",), ("-l",), ("-v",), ("--files",),
+                      ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),
                       ("--passthru", "-m0", "--max-count=2"), ("--passthru", "-m0", "-o"),
