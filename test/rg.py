@@ -447,4 +447,56 @@ with tempfile.TemporaryDirectory() as folder:
     compare(fold, "--iglob", "*", "-g", "!*.ts", "-e", fold, "Case")
     compare(fold, "--iglob", "*", "-g", "!*.ts", "--", fold, "Case")
 
+    # Keep the writer open so an accidental stdin read blocks and times out.
+    def type_list(tool, *args):
+        global checks
+        reader, writer = os.pipe()
+        try:
+            p = subprocess.run([tool, *args], cwd=root / "repo", env=clean,
+                               stdin=reader, capture_output=True, timeout=5)
+        finally:
+            os.close(reader)
+            os.close(writer)
+        assert p.returncode == 0 and not p.stderr, (args, p.stderr)
+        rows = dict(row.split(b": ", 1) for row in p.stdout.splitlines())
+        assert p.stdout == b"".join(k + b": " + rows[k] + b"\n" for k in sorted(rows))
+        checks += 1
+        return rows
+
+    listing = "--type-list"
+    native = type_list(ours, listing)
+    upstream = type_list(reference, listing)
+    assert native[b"blood"] == b"*.blood" and native[b"rust"] == b"*.rs"
+    if version.startswith(b"ripgrep 16.0.0"):
+        assert upstream.items() <= native.items()
+    for tool, base in [(ours, native), (reference, upstream)]:
+        assert type_list(tool, "--files", listing, "-f", "-", "missing") == base
+        assert type_list(tool, listing, "-q", "-f", "missing", "-e", "[") == base
+        clear = ["--type-clear=" + name.decode() for name in base]
+        p = subprocess.run([tool, listing, *clear], cwd=root / "repo", env=clean,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        assert (p.returncode, p.stdout, p.stderr) == (1, b"", b""), p
+        checks += 1
+
+    # Include copies globs at that point. Clearing and rebuilding rust later
+    # changes only rust. The selected type does not narrow the listing.
+    custom = ("--type-add", "sample:*.z", "--type-clear=sample",
+              "--type-add", "sample:include:rust", "--type-clear", "rust",
+              "--type-add=rust:*.ts", "--type-add", "sample:*.a",
+              "--type-add", "sample:*.a", "-t", "sample")
+    for tool, base in [(ours, native), (reference, upstream)]:
+        assert type_list(tool, *custom[:2], listing, *custom[2:]) == {
+            **base, b"sample": b"*.a, *.a, *.rs", b"rust": b"*.ts"}
+    compare("--files", *custom, "src")
+    compare(listing, "--files", "-t", "rust", "src")
+    compare("-e", listing, stdin=b"--type-list\n")
+    compare("--", listing, stdin=b"--type-list\n")
+    compare(listing, "-t", "unknown", exact_stderr=True)
+    compare("--type-clear", "rust", listing, "-T", "rust")
+    compare(listing, "--type-add", "broken")
+    compare("--type-add", "sample:include:unknown", listing)
+    reject(listing, env=config)
+    reject(listing, "--stats")
+    reject(listing, "-c", "needle", "src")
+
 print(f"{checks} checks passed against {version.decode()}")

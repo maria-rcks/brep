@@ -6,6 +6,7 @@ priv const HELP: str = "Usage: rg [OPTIONS] PATTERN [PATH ...]
        rg [OPTIONS] -e PATTERN ... [PATH ...]
        rg [OPTIONS] -f FILE ... [PATH ...]
        rg --files [OPTIONS] [PATH ...]
+       rg --type-list [--type-add TYPE:GLOB] [--type-clear TYPE]
 
 Search recursively, skipping hidden and ignored files by default.
   -f, --file FILE         Read patterns, one per line, from FILE or - for stdin
@@ -17,6 +18,9 @@ Search recursively, skipping hidden and ignored files by default.
   -m NUM                  Limit matching lines per file
   -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
+      --type-list         List file types and their globs
+      --type-add TYPE:GLOB  Add a glob to a file type
+      --type-clear TYPE   Remove a file type
       --iglob GLOB        Filter paths ignoring ASCII case
       --glob-case-insensitive
                           Ignore ASCII case in all -g rules
@@ -37,19 +41,24 @@ pub fn main() -> u8 {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         try {
             bgrep.check_argv_utf8_cli(args.view_of(), std.os.target_os())?
-            normalize_globs(mut args)
+            let list_types: bool = normalize_args(mut args)
             let opts: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
             if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
             }
             if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
+            if list_types {
+                if !(opts.mode is .Files) { return error("unsupported: search output mode after --type-list") }
+                let types: str = bgrep.format_type_list_for_argv_bytes(args.view_of())
+                return if types.len == 0 { 1 } else { info(types) }
+            }
             let stdin_patterns: bool = load_patterns(mut opts, args.view_of())?
             prepare_globs(mut opts.globs, opts.glob_case_insensitive, move args)?
             search(move opts, stdin_patterns)?
         } catch {
             bgrep.Fault.Help => info(HELP),
             bgrep.Fault.Version => info("brep rg (bgrep ${bgrep.VERSION_TRIPLE})"),
-            bgrep.Fault.TypeList => error("unsupported: --type-list"),
+            bgrep.Fault.TypeList => error("unexpected type-list option during parsing"),
             bgrep.Fault.Usage { msg } => if msg == bgrep.USAGE_LINE {
                 error("expected a pattern or --files, see rg --help")
             } else if msg.starts_with("bgrep: error parsing glob '") && msg.ends_with(": unclosed character class") {

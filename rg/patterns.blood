@@ -8,6 +8,8 @@ priv struct Sources {
     expressions: u64 = 0,
     files: Vec<u64> = [],
     globs: Vec<(u64, u64, bool)> = [],
+    type_list_indices: Vec<u64> = [],
+    list_types: bool = false,
 }
 
 priv fn sources(args: [std.bytes.Bytes]) -> Sources {
@@ -21,6 +23,11 @@ priv fn sources(args: [std.bytes.Bytes]) -> Sources {
         if a[1] == '-' {
             let end: u64 = std.bytes.find_byte(a, 2, a.len, '=')
             let name: str = std.text.from_utf8_lossy(a[2..end])
+            if end == a.len && name == "type-list" {
+                found.type_list_indices.push(index)
+                found.list_types = true
+            }
+            if name == "files" { found.list_types = false }
             if name == "file" { found.files.push(found.expressions) }
             if name == "regexp" { found.expressions += 1 }
             if name == "glob" || name == "iglob" || name == "glob-not" {
@@ -56,15 +63,21 @@ priv fn sources(args: [std.bytes.Bytes]) -> Sources {
     found
 }
 
-/// Handle comments before glob validation and trim unescaped trailing
-/// spaces before parsing, so "dir/ " and "/dir/ " retain their anchoring.
-priv fn normalize_globs(mut args: Vec<std.bytes.Bytes>) {
+/// Return whether --type-list wins over --files. Handle glob comments
+/// and trim unescaped trailing spaces before parsing, so "dir/ " and
+/// "/dir/ " retain their anchoring.
+priv fn normalize_args(mut args: Vec<std.bytes.Bytes>) -> bool {
     let needed: bool = for arg in args {
         let a: [u8] = arg.view_of()
+        if std.bytes.eq(a, b"--type-list") { break true }
         if std.bytes.ends_with(a, b" ") || std.bytes.find_byte(a, 0, a.len, '#') < a.len { break true }
     } else { false }
-    if !needed { return }
+    if !needed { return false }
     let found: Sources = sources(args.view_of())
+    // bgrep's TypeList shortcut skips validation of -t/-T. Parse as
+    // --files to validate all type options without requiring a pattern.
+    // Only rewrite real flags, never values or operands after --.
+    for index in found.type_list_indices { args[index] = bgrep.path_bytes(b"--files") }
     for (index, start, invert) in found.globs {
         if index >= args.len() { continue }
         let data: [u8] = args[index].view_of()
@@ -84,6 +97,7 @@ priv fn normalize_globs(mut args: Vec<std.bytes.Bytes>) {
         args[index].truncate(end)
         if empty_short { args[index].push_byte('=') }
     }
+    found.list_types
 }
 
 /// Escape malformed pattern bytes for a diagnostic, retaining valid UTF-8.

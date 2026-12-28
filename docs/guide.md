@@ -50,6 +50,8 @@ rg -n --no-heading 'fn (search|read)' grep lib
 rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
 rg -n -f patterns.txt src
 printf '%s\n' 'Engine.new(' 'Ctx.new(' | rg -F -f - grep lib
+rg --type-list
+rg --type-add 'source:include:rust,blood' -t source needle src
 rg --files --hidden -g '!.git' -g '*.md'
 rg --files --no-require-git extracted/
 rg --files --sortr path -g '*.blood' grep lib
@@ -99,6 +101,22 @@ while keeping `.ignore` and `.rgignore`.
 As in ripgrep 16, a rule such as `/pkg/src/generated.ts` in a parent
 `.gitignore` is relative to that parent even when the search starts in
 `pkg`. Ripgrep 14 can miss that rule.
+
+`--type-list` prints the file types available to `-t` and `-T` in name order.
+It reads neither stdin nor pattern files and never walks the input paths.
+The last of `--files` and `--type-list` wins. A later search mode such as
+`-c` or `-l` after `--type-list` is unsupported and exits 2.
+
+Use `--type-clear rust --type-add 'rust:*.rust'` to replace the Rust globs
+for one invocation. Changes apply in argument order on either side of
+`--type-list`. An `include` copies the globs defined at that point. Listing
+returns 0 if it prints any types and 1 if all types have been cleared.
+
+The pinned bgrep library supplies all 231 definitions from ripgrep 16.0.0
+and 18 more, including `blood`, `rs` and `yml`. It also accepts hyphens and
+underscores in custom type names, which ripgrep 16 rejects. Avoid naming
+a custom type `all`. Unlike ripgrep 16, bgrep accepts the definition, but
+`-t all` still selects every defined type.
 
 Use `--iglob '*.ts'` to match `.ts`, `.TS` and mixed-case extensions.
 It ignores ASCII case in file and directory names. Non-ASCII letters
