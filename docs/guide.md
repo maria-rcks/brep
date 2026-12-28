@@ -210,11 +210,18 @@ With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
 error on stderr. With no match it returns 1, or 2 if a file error occurred.
 
+With `-r`, path summaries, counts and quiet searches ignore
+`--field-match-separator`, even when it is empty. A filename and count
+are still separated by a colon or, with `-0`, a NUL byte. Quiet searches
+also accept `-0` and print nothing.
+
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when printing replacements to a terminal. Other output
-modes, inverted searches, forced color and custom separators exit 2 with
-`-r`. Outside path and count summaries, context, `--column`, `--byte-offset`,
-`--trim`, `--max-columns` and `--max-columns-preview` also exit 2 with `-r`.
+modes, inverted searches, forced color and custom path separators exit 2
+with `-r`. Printing replacement lines with `--field-match-separator` or
+`-0` also exits 2. Outside path and count summaries, brep rejects context,
+`--column`, `--byte-offset`, `--trim`, `--max-columns` and
+`--max-columns-preview` with `-r`.
 
 Use `rg --passthru -r new old` in a pipeline to replace every match and
 keep the other lines. The same command with a file path writes to stdout

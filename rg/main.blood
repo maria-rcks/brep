@@ -146,8 +146,11 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if o.passthru && (o.only_matching || o.field_context_sep.custom) {
             return .Some("--passthru --replace with -o or --field-context-separator")
         }
-        if o.vimgrep || o.crlf || o.field_sep.custom
-            || (!summary && (o.column || o.byte_offset || o.null_sep || o.trim
+        // Match fields appear only on rendered lines. Counts keep their
+        // own colon or NUL separator, and quiet searches emit neither.
+        if o.vimgrep || o.crlf
+            || (!summary && !o.quiet && (o.field_sep.custom || o.null_sep))
+            || (!summary && (o.column || o.byte_offset || o.trim
                 || o.max_columns is .Some(_) || o.max_columns_preview))
             || o.path_separator is .Some(_) || !(o.hyperlink is .None) {
             return .Some("--replace with custom output formatting")

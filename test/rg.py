@@ -468,6 +468,18 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "-b", "--column", "--null", "--sort", "path", "export",
                 "src/app.ts", "src/lib.ts", exact_stderr=True)
 
+    # A match field separator never replaces the colon before a count,
+    # changes a path terminator or produces output in quiet mode.
+    field = "--field-match-separator"
+    for mode in ["-l", without, "-c", "-co", "--count-matches", "-q"]:
+        flags = (mode, "-r", "[$0]", "--sort", "path")
+        for sep in ["|", ""]:
+            compare(*flags, field, sep, "needle", "src/some notes.md", "keep.log", exact_stderr=True)
+            compare(*flags, field + "=" + sep, "-0", "export", "src/app.ts", "src/some notes.md",
+                    exact_stderr=True)
+        compare(*flags, field + "=|", "absent", stdin=b"other\n", exact_stderr=True)
+    compare("-q0", "-r", "X", "needle", "src/app.ts", exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -521,7 +533,10 @@ with tempfile.TemporaryDirectory() as folder:
                       (preview,), ("-o", "-M2", preview), ("-l", "-M2", "-r", "$1"),
                       ("-c", preview, "-r", "$name"), ("-co", "-M2", "-m1", "-C2"),
                       (without, "-q", "-M2", preview),
-                      ("--path-separator=!",), ("--field-match-separator=|",)]:
+                      ("--path-separator=!",), ("--field-match-separator=|",),
+                      ("-o", field, ""), ("--passthru", field, "|"), ("-l", field, "", "-r", "$1"),
+                      ("-c", field, "|", "-r", "$name"), ("-q0", field, "|", "-r", "$0x"),
+                      (without, "-q", field, "|"), ("-co", "-m1", "-C2", field, "")]:
             p = subprocess.run([ours, "-r", "X", *flags, "-f", "-", "src"], cwd=root / "repo",
                                stdin=reader, env=clean, capture_output=True, timeout=5)
             assert p.returncode == 2 and not p.stdout and b"unsupported" in p.stderr, (flags, p)
