@@ -404,6 +404,21 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-lrX", "--sort", "path", "needle", "missing", "src/app.ts")
     compare("-ql", "-r", "$0", "needle", "src/app.ts", exact_stderr=True)
 
+    # Select inputs with no match. An empty pattern matches every line,
+    # but an empty input has no lines, so it still qualifies.
+    without = "--files-without-match"
+    for text in ["X", "$0"]:
+        flags = (without, "-r", text, "--sort", "path")
+        for data in [b"foo foo\n", b"other\n", b""]:
+            compare(*flags, "foo", stdin=data, exact_stderr=True)
+        compare(*flags, "-0", "foo", "text", "cr", "blank", "empty", cwd="patterns")
+        compare(*flags, "foo", "text", "short", cwd="patterns")
+        compare(*flags, "--null", "-e", "", "blank", "empty", cwd="patterns")
+        compare(*flags, "-m0", "absent", "src/app.ts", exact_stderr=True)
+        compare(*flags, "absent", "missing", "src/app.ts")
+    compare(without, "--replace=[$0]", "-0", "foo", "-", stdin=b"other\n")
+    compare(without, "--replace=X", "--sort", "path", "export", "src")
+
     # -c counts matching input lines. -co and --count-matches count
     # individual matches, regardless of the rendered replacement.
     for mode in ["-c", "-co", "--count-matches"]:
@@ -456,7 +471,8 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
-                      ("-v",), ("--files",), ("--files-without-match",),
+                      ("-v",), ("--files",), (without, "-q"), (without, "-r", "$1"),
+                      (without, "-0", "--replace=$name"),
                       ("--count-matches", "-r", "$1"), ("--count-matches", "-r", "$name"),
                       ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-C1"),
                       ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1"),

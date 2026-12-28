@@ -121,11 +121,14 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !simple_replacement(text) || text.contains("\n") || text.contains("\r") {
             return .Some("--replace with unsupported references or line breaks")
         }
+        let without_match: bool = o.mode is .FilesWithoutMatch
+        // Under -q, rg 14 reports a match and rg 16 reports a nonmatching file.
+        if without_match && o.quiet { return .Some("--replace with --files-without-match and --quiet") }
         // Summary modes validate the template but render only paths or counts.
         // Keep their usual path terminator and automatic terminal color.
-        let summary: bool = o.mode is .List || bgrep.is_count_mode(o)
+        let summary: bool = o.mode is .List || without_match || bgrep.is_count_mode(o)
         if (!summary && !(o.mode is .Lines)) || o.invert || o.before > 0 || o.after > 0 {
-            return .Some("--replace requires lines, matching paths or counts without inversion or context")
+            return .Some("--replace requires lines, paths or counts without inversion or context")
         }
         // Both versions skip the search at zero. At a positive limit,
         // rg 14 stops printing and rg 16 passes through the remaining lines.

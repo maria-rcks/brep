@@ -179,6 +179,13 @@ stdin prints `<stdin>`. Use `-0` or `--null` to end each name with a NUL
 byte, even if a name contains a newline. With `-m0` or no matches,
 brep prints no names and returns 1 unless an error occurs.
 
+Use `--files-without-match` with `-r` to list inputs that have no match.
+Brep validates the replacement and leaves the names unchanged. An empty
+file qualifies even for an empty pattern. Use `-0` for NUL-terminated
+names. The command returns 0 if it lists an input, 1 if it lists none,
+or 2 on error. Adding `-q` to this combination exits 2 before reading
+input because ripgrep 14 and 16 disagree on the exit status.
+
 With `-c` or `--count`, brep validates the replacement and counts matching
 input lines per file. Use `--count-matches` or `-co` to count individual
 matches. For example, `printf 'old old\nold\n' | rg --count-matches -r X old`
