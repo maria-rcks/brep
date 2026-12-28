@@ -404,9 +404,9 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-lrX", "--sort", "path", "needle", "missing", "src/app.ts")
     compare("-ql", "-r", "$0", "needle", "src/app.ts", exact_stderr=True)
 
-    # -c counts matching input lines, -co individual matches. Neither
-    # depends on the length or contents of the rendered replacement.
-    for mode in ["-c", "-co"]:
+    # -c counts matching input lines. -co and --count-matches count
+    # individual matches, regardless of the rendered replacement.
+    for mode in ["-c", "-co", "--count-matches"]:
         for text in ["", "old old", "[$0]"]:
             flags = (mode, "-r", text, "old")
             compare(*flags, stdin=b"old old\nother\nold", exact_stderr=True)
@@ -415,6 +415,11 @@ with tempfile.TemporaryDirectory() as folder:
             compare("-m1", *flags, stdin=b"old old\nold\n", exact_stderr=True)
             compare(mode, "--replace=" + text, "needle", "src/app.ts", "src/lib.ts",
                     "--sort", "path", exact_stderr=True)
+    # -m limits matching lines per input, even when a path occurs twice.
+    compare("--count-matches", "-m1", "--null", "--sort", "path", "-r", "$0",
+            "needle", "src/lib.ts", "src/app.ts", "src/lib.ts", exact_stderr=True)
+    compare("--count-matches", "--include-zero", "-r", "X", "absent", "src/app.ts", exact_stderr=True)
+    compare("--count-matches", "-H0", "-r", "$$", "old", "-", stdin=b"old old\n", exact_stderr=True)
     compare("--count", "--null", "--include-zero", "-r", "$0", "--sort", "path", "needle", "src")
     compare("-cq", "-r", "X", "needle", "src/app.ts", exact_stderr=True)
     compare("-c", "-r", "X", "-f", "-", "text", cwd="patterns", stdin=b"foo\nbar\n")
@@ -451,7 +456,8 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
-                      ("--count-matches",), ("-v",), ("--files",), ("--files-without-match",),
+                      ("-v",), ("--files",), ("--files-without-match",),
+                      ("--count-matches", "-r", "$1"), ("--count-matches", "-r", "$name"),
                       ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-C1"),
                       ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),

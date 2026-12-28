@@ -180,9 +180,11 @@ byte, even if a name contains a newline. With `-m0` or no matches,
 brep prints no names and returns 1 unless an error occurs.
 
 With `-c` or `--count`, brep validates the replacement and counts matching
-input lines per file. Add `-o` to count individual matches. For example,
-`printf 'old old\nold\n' | rg -c -r X old` prints `2`, and `-co` prints
-`3`. The separate `--count-matches` flag remains unsupported with `-r`.
+input lines per file. Use `--count-matches` or `-co` to count individual
+matches. For example, `printf 'old old\nold\n' | rg --count-matches -r X old`
+prints `3`. Adding `-m1` counts both matches on the first matching line
+and prints `2`. With `--null`, a NUL byte separates the filename from the
+count and a newline follows the count.
 
 With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
