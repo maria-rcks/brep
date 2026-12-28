@@ -474,8 +474,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-v",), ("--files",), (without, "-q"), (without, "-r", "$1"),
                       (without, "-0", "--replace=$name"),
                       ("--count-matches", "-r", "$1"), ("--count-matches", "-r", "$name"),
-                      ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-C1"),
-                      ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1"),
+                      ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-B2", "-r", "$name"),
+                      ("-c", "-C1", "-m1"), ("-co", "-A1", "-m2"), ("--count-matches", "-m1", "-C2"),
+                      ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1", "-r", "$1"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),
@@ -503,6 +504,16 @@ with tempfile.TemporaryDirectory() as folder:
     context.mkdir()
     (context / "a").write_bytes(adjacent)
     (context / "b").write_bytes(spaced)
+
+    # Replacement summaries print no context. For counts, a positive
+    # limit is portable only when there is no trailing context.
+    for mode in ["-l", without, "-c", "-co", "--count-matches"]:
+        compare(mode, "--replace", "X", "-C", "2", "hit", "context/a", "src/app.ts", exact_stderr=True)
+        for flags in [("-A1",), ("-m1", "-B2"), ("-m1", "-C2", "-A0"), ("-m0", "-C2")]:
+            compare(mode, "-r", "[$0]", *flags, "hit", stdin=adjacent, exact_stderr=True)
+    for mode in ["-l", without]:
+        compare(mode, "-r", "X", "-m1", "-C2", "-0", "hit", "context/a", "src/app.ts", exact_stderr=True)
+
     for flags in [("-m1", "-A2"), ("-B1", "-m", "1"), ("-m1", "-C2"),
                   ("--max-count=1", "--context", "2"), ("-m1", "-C2", "-A0"),
                   ("-m2", "-B1", "-A1"), ("-m1", "-C2", "-o")]:

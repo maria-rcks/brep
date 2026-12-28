@@ -126,9 +126,17 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if without_match && o.quiet { return .Some("--replace with --files-without-match and --quiet") }
         // Summary modes validate the template but render only paths or counts.
         // Keep their usual path terminator and automatic terminal color.
-        let summary: bool = o.mode is .List || without_match || bgrep.is_count_mode(o)
-        if (!summary && !(o.mode is .Lines)) || o.invert || o.before > 0 || o.after > 0 {
-            return .Some("--replace requires lines, paths or counts without inversion or context")
+        let counts: bool = bgrep.is_count_mode(o)
+        let summary: bool = o.mode is .List || without_match || counts
+        if o.invert || (!summary && !(o.mode is .Lines)) {
+            return .Some("--replace requires non-inverted lines, paths or counts")
+        }
+        if !summary && (o.before > 0 || o.after > 0) {
+            return .Some("--replace with context lines")
+        }
+        // rg 16 counts hits in trailing context past -m. rg 14 stops at the limit.
+        if counts && o.after > 0 && o.limit is .Some(n) && n > 0 {
+            return .Some("--replace with counts, trailing context and a positive --max-count")
         }
         // Both versions skip the search at zero. At a positive limit,
         // rg 14 stops printing and rg 16 passes through the remaining lines.
