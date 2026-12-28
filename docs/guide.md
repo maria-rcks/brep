@@ -184,9 +184,13 @@ and leaves the file untouched. The last output line ends with a newline
 even when the input lacks one. If nothing matches, the command still
 prints the input lines and returns 1. Empty input also returns 1.
 
-With `--passthru -r`, brep rejects `-o` and `-m` before reading input.
-Ripgrep 14 stops printing at the match limit, while ripgrep 16 prints
-the rest of the input unchanged.
+With `--passthru -r`, `-m0` or `--max-count=0` skips the search, prints
+nothing and returns 1. Pattern files supplied with `-f` still have to be
+readable. The last match limit wins.
+
+Brep rejects `-o` and positive match limits with `--passthru -r` before
+reading input. At a positive limit, ripgrep 14 stops printing while
+ripgrep 16 prints the rest of the input unchanged.
 
 Use `-m NUM` or `--max-count NUM` with `-B`, `-A` or `-C` to limit each file
 separately. For example, `rg -n -m1 -C2 hit src` shows up to two lines on

@@ -392,6 +392,14 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--passthru", "--sort", "path", "-r", "new", "needle", "src")
     assert (root / "repo/src/app.ts").read_bytes() == files["repo/src/app.ts"].encode()
 
+    # Zero skips the search, including opening named inputs. Pattern
+    # sources still have to be valid. The last -m sets the limit.
+    for data in [b"", b"no\n", b"old old\nno\nold\n"]:
+        compare("-m0", *passthru, stdin=data, exact_stderr=True)
+    compare("--passthru", "-m", "0", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
+    compare("-m1", "--max-count=0", *passthru, "missing", exact_stderr=True)
+    compare("--passthru", "-m0", "-r", "X", "-f", "missing", "src", exact_stderr=True)
+
     # Keep stdin open. Unsupported requests must fail before -f can read it.
     reader, writer = os.pipe()
     try:
@@ -402,6 +410,7 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-c",), ("-l",), ("-v",), ("-q",), ("--files",),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),
+                      ("--passthru", "-m0", "--max-count=2"), ("--passthru", "-m0", "-o"),
                       ("--passthru", "--field-context-separator=|"),
                       ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
                       ("--color=always",), ("-0",), ("--crlf",), ("-M2",),

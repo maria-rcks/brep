@@ -124,10 +124,13 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !(o.mode is .Lines) || o.quiet || o.invert || o.before > 0 || o.after > 0 {
             return .Some("--replace requires line output without inversion or context")
         }
-        // Keep whole lines intact. With -m, rg 14 truncates the stream
-        // while rg 16 passes through the remaining lines unchanged.
-        if o.passthru && (o.only_matching || o.limit is .Some(_) || o.field_context_sep.custom) {
-            return .Some("--passthru --replace with -o, -m or --field-context-separator")
+        // Both versions skip the search at zero. At a positive limit,
+        // rg 14 stops printing and rg 16 passes through the remaining lines.
+        if o.passthru && o.limit is .Some(n) && n > 0 {
+            return .Some("--passthru --replace with a positive --max-count")
+        }
+        if o.passthru && (o.only_matching || o.field_context_sep.custom) {
+            return .Some("--passthru --replace with -o or --field-context-separator")
         }
         if o.vimgrep || o.column || o.byte_offset || o.null_sep || o.crlf || o.trim
             || o.max_columns is .Some(_) || o.max_columns_preview || o.field_sep.custom
