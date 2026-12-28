@@ -39,7 +39,14 @@ priv fn root_is_dir(path: [u8], mut status: bgrep.RunResult, silent: bool) -> Op
     try { .Some((bgrep.stat_root_mode_bytes(path)? & 0xF000u16) == 0x4000u16) } catch {
         std.os.Errno { code } => {
             status.had_error = true
-            if !silent { let _ = error(bgrep.fmt_errno_msg(path, code)) }
+            if silent { return .None }
+            if code == std.os.ENOENT {
+                let name: str = bgrep.path_lossy(path)
+                let reason: str = (std.os.Errno { code }).message()
+                std.sys.Stdio.eprintln("rg: $name: IO error for operation on $name: $reason (os error $code)")
+            } else {
+                let _ = error(bgrep.fmt_errno_msg(path, code))
+            }
             .None
         },
     }

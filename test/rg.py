@@ -155,9 +155,11 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--no-heading", "--color=never", "-n", r"^(export|fn)\s", "src", unordered=True)
     compare("-I", "-i", "needle", "src", unordered=True)
     compare("-n", "absent", ".")
-    compare("needle", "missing", "src/app.ts")
-    compare("-q", "needle", "missing", "src/app.ts")
-    compare("--files", "missing")
+    compare("needle", "missing", "src/app.ts", exact_stderr=True)
+    compare("-j1", "-q", "needle", "missing", "src/app.ts", exact_stderr=True)
+    compare("--files", "missing", exact_stderr=True)
+    compare("--files", "--sortr", "path", "./missing", "src/app.ts", "missing two", exact_stderr=True)
+    compare("needle", "bgrep: missing", exact_stderr=True)
     compare("[", ".")
     compare(r"(?!a)b", "src/app.ts")
     compare("-F", "(?!a)b", stdin=b"(?!a)b\n")
@@ -395,8 +397,13 @@ with tempfile.TemporaryDirectory() as folder:
     for data in [b"", b"foo", b"foo\nfoo\n", b"other\n", b"foo\nlast"]:
         compare(*quiet_invert, stdin=data, exact_stderr=True)
     for paths in [("short", "empty"), ("short", "text"), ("missing", "short"),
-                  ("missing", "text"), ("text", "missing")]:
-        compare("-j1", *quiet_invert, *paths, cwd="patterns")
+                  ("missing", "text"), ("text", "missing"), ("missing", "short", "missing two"),
+                  ("missing", "text", "missing two")]:
+        compare("-j1", *quiet_invert, *paths, cwd="patterns", exact_stderr=True)
+    # -s selects case-sensitive matching. Only --no-messages suppresses errors.
+    for flag in ["-s", "--no-messages"]:
+        compare("-j1", flag, *quiet_invert, "missing", "short", cwd="patterns", exact_stderr=True)
+        compare("-j1", flag, *quiet_invert, "missing", "text", cwd="patterns", exact_stderr=True)
     for limit in ["-m0", "-m1"]:
         compare("--quiet", "--invert-match", limit, "-r", "[$0]", "-e", "foo",
                 "short", "text", cwd="patterns", exact_stderr=True)
