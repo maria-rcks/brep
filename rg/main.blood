@@ -15,7 +15,7 @@ Search recursively, skipping hidden and ignored files by default.
   -H, -I                  Show or hide paths
   -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
   -l, -c, -q, -o          Matching files, counts, quiet, matching text only
-  -r, --replace TEXT      Substitute plain text in matching output only
+  -r, --replace TEXT      Replace matches in output ($$0, $${0}, $$$$)
   -m NUM                  Limit matching lines per file
   -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
@@ -86,6 +86,25 @@ priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
+/// Accept only substitutions bgrep can render from the match span alone.
+/// Bare references consume an entire ASCII identifier, so $0x is not $0
+/// followed by x. Use ${0}x for that suffix.
+priv fn simple_replacement(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len {
+        let dollar: u64 = std.bytes.find_byte(text, at, text.len, '$')
+        if dollar == text.len { break }
+        at = dollar + 1
+        if at == text.len { return false }
+        if text[at] == '$' { at += 1; continue }
+        if std.bytes.starts_with(text[at..text.len], b"{0}") { at += 3; continue }
+        if text[at] != '0' { return false }
+        at += 1
+        if at < text.len && (std.text.is_ascii_alnum(text[at]) || text[at] == '_') { return false }
+    }
+    true
+}
+
 /// Reject requests that would need a different driver, external tools or
 /// unsupported search and filtering modes.
 priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
@@ -95,11 +114,11 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
     if o.sorts_by_time() { return .Some("time sorting") }
     if !(o.engine is .Default) { return .Some("PCRE2 or automatic engine selection") }
     if o.multiline || o.null_data { return .Some("multiline or NUL-delimited input") }
-    // bgrep renders both whole lines and -o spans. Reject templates and
-    // unsupported output combinations before opening even a -f input.
+    // bgrep renders both whole lines and -o spans. Reject unsupported templates
+    // and output combinations before opening even a -f input.
     if o.replace is .Some(text) {
-        if std.bytes.find_byte(text, 0, text.len, '$') < text.len || text.contains("\n") || text.contains("\r") {
-            return .Some("--replace with dollar signs or line breaks")
+        if !simple_replacement(text) || text.contains("\n") || text.contains("\r") {
+            return .Some("--replace with unsupported references or line breaks")
         }
         if !(o.mode is .Lines) || o.quiet || o.invert || o.passthru || o.before > 0 || o.after > 0 {
             return .Some("--replace requires matching lines or --only-matching without context")

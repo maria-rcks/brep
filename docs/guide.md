@@ -159,12 +159,19 @@ When piped, matches have a path prefix except for a single file or stdin. Use
 `--no-heading` puts paths on matching lines. `-n` adds line numbers. Common flags
 include `-i -S -w -v -F -e -l -c -q -o -m -A -B -C -g -t -d -0` and `--color=never`.
 
-`-r TEXT` or `--replace TEXT` substitutes plain text for every non-overlapping
+`-r TEXT` or `--replace TEXT` substitutes text for every non-overlapping
 match in the output. Files stay unchanged. For example, `rg --color=never -r X foo`
 prints `X and X` for a line containing `foo and foo`. Add `-o` to print each `X` on
 its own line. Empty replacement text removes the matched bytes. Backslashes
-are literal. Dollar signs (including capture references) and line breaks
-in the replacement are unsupported.
+are literal.
+
+Use `$0` or `${0}` for the whole match and `$$` for a literal dollar sign.
+Quote the replacement to keep the shell from expanding it. For example,
+`rg --color=never -r '$$${0}USD' '[0-9]+'` prints `$12USD` for a match of
+`12`. Use braces before an ASCII letter, digit or underscore. A bare
+`$0USD` would name a capture. Other dollar forms, including numbered and
+named capture groups, and line breaks in the replacement exit 2 before
+reading input.
 
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when writing to a terminal. Other output modes, quiet or

@@ -354,6 +354,15 @@ with tempfile.TemporaryDirectory() as folder:
     for flags in [(), ("--only-matching",)]:
         for text in ["X", "", r"\1", "two words", "café"]:
             compare(*flags, "-r", text, "foo", stdin=data)
+        for text in ["[$0]", "pre${0}post", "${0}1", "$0-.", "$0é", "$0$0",
+                     "$$", "$$$$", "$$1", "$$$0", "$0$$${0}"]:
+            compare(*flags, "-r", text, "foo", stdin=data)
+        # Each expansion copies the actual bytes of that match, including
+        # different lengths and case, regardless of groups in the pattern.
+        compare(*flags, "-ni", "--replace=<$0>", "(fo+)", stdin=b"Fo FOO fooo\n")
+        compare(*flags, "-F", "-r[$0]", "a.b", stdin=b"a.b axb a.b\n")
+        compare(*flags, "-nH", "-r", "${0}!", "-f", "-", "text", cwd="patterns", stdin=b"foo\nbar\n")
+        compare(*flags, "-r", "$0", "absent", stdin=data)
         compare(*flags, "--replace=X", "absent", stdin=data)
         compare(*flags, "-nHrX", "-i", "foo", "-", stdin=b"foo FOO\r\n")
         compare(*flags, "-F", "-r", "X", "a.b", stdin=b"a.b axb a.b\n")
@@ -370,8 +379,10 @@ with tempfile.TemporaryDirectory() as folder:
     # Keep stdin open. Unsupported requests must fail before -f can read it.
     reader, writer = os.pipe()
     try:
-        for flags in [("-r", "$1"), ("-r", "$0"), ("--replace=${name}",),
-                      ("-r", "$$"), ("-r", "x\ny"), ("-r", "x\r"),
+        for flags in [("-r", "$1"), ("-r", "$name"), ("--replace=${name}",),
+                      ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
+                      ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
+                      ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
                       ("-c",), ("-l",), ("-v",), ("-q",), ("--files",),
                       ("--json",), ("-U",), ("--passthru",), ("-C1",),
                       ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
