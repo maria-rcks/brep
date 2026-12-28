@@ -49,6 +49,7 @@ At `f80a091`, the stripped x86-64 build with Blood 0.0.22 and no LTO
 rg -n --no-heading 'fn (search|read)' grep lib
 rg -F -e 'Engine.new(' -e 'Ctx.new(' -g '*.blood'
 rg -n -f patterns.txt src
+rg -n --no-heading --color=never -r 'id=hidden' 'id=[0-9]+' src
 printf '%s\n' 'Engine.new(' 'Ctx.new(' | rg -F -f - grep lib
 rg --type-list
 rg --type-add 'source:include:rust,blood' -t source needle src
@@ -158,6 +159,18 @@ When piped, matches have a path prefix except for a single file or stdin. Use
 `--no-heading` puts paths on matching lines. `-n` adds line numbers. Common flags
 include `-i -S -w -v -F -e -l -c -q -o -m -A -B -C -g -t -d -0` and `--color=never`.
 
+`-r TEXT` or `--replace TEXT` substitutes plain text for every non-overlapping
+match in the output. Files stay unchanged. For example, `rg --color=never -r X foo`
+prints `X and X` for a line containing `foo and foo`. Add `-o` to print each `X` on
+its own line. Empty replacement text removes the matched bytes. Backslashes
+are literal. Dollar signs (including capture references) and line breaks
+in the replacement are unsupported.
+
+Replacement supports line numbers, filenames and headings. Use
+`--color=never` when writing to a terminal. Other output modes, quiet or
+inverted searches, context, passthrough, color, columns, offsets, custom
+separators, trimming and line-length formatting exit 2 with `-r`.
+
 Use `-m NUM` or `--max-count NUM` with `-B`, `-A` or `-C` to limit each file
 separately. For example, `rg -n -m1 -C2 hit src` shows up to two lines on
 each side of the first hit in each file. Another hit in the trailing lines
@@ -170,7 +183,7 @@ or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
 This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`,
-`-L`, `-r`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
+`-L`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
 time sorting and look-around.
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files

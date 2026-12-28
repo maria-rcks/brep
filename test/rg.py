@@ -348,6 +348,43 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-f", "-", "text", "-", cwd="patterns", stdin=b"foo\n")
     reject("-f", "../patterns/look", "src/app.ts")
 
+    # Replacement changes only stdout. Exercise both the line and span
+    # renderers with adjacent matches, an unterminated line and empty text.
+    data = b"foo foo\nother\nfoofoo"
+    for flags in [(), ("--only-matching",)]:
+        for text in ["X", "", r"\1", "two words", "café"]:
+            compare(*flags, "-r", text, "foo", stdin=data)
+        compare(*flags, "--replace=X", "absent", stdin=data)
+        compare(*flags, "-nHrX", "-i", "foo", "-", stdin=b"foo FOO\r\n")
+        compare(*flags, "-F", "-r", "X", "a.b", stdin=b"a.b axb a.b\n")
+        compare(*flags, "-rX", r"id=[0-9]+", stdin=b"id=1 id=232\n")
+        compare(*flags, "-r", "X", "-e", "foo", "-e", "bar", stdin=haystack)
+        compare(*flags, "-r", "X", "-f", "-", "text", cwd="patterns", stdin=b"foo\n")
+        compare(*flags, "--replace", "X", "foo", "text", cwd="patterns")
+        compare(*flags, "-n", "--no-heading", "--color=never", "--sort", "path",
+                "-r", "X", "needle", "src")
+        compare(*flags, "-n", "--heading", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
+        compare(*flags, "-I", "-m1", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
+    assert (sources / "text").read_bytes() == haystack
+
+    # Keep stdin open. Unsupported requests must fail before -f can read it.
+    reader, writer = os.pipe()
+    try:
+        for flags in [("-r", "$1"), ("-r", "$0"), ("--replace=${name}",),
+                      ("-r", "$$"), ("-r", "x\ny"), ("-r", "x\r"),
+                      ("-c",), ("-l",), ("-v",), ("-q",), ("--files",),
+                      ("--json",), ("-U",), ("--passthru",), ("-C1",),
+                      ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
+                      ("--color=always",), ("-0",), ("--crlf",), ("-M2",),
+                      ("--path-separator=!",), ("--field-match-separator=|",)]:
+            p = subprocess.run([ours, "-r", "X", *flags, "-f", "-", "src"], cwd=root / "repo",
+                               stdin=reader, env=clean, capture_output=True, timeout=5)
+            assert p.returncode == 2 and not p.stdout and b"unsupported" in p.stderr, (flags, p)
+            checks += 1
+    finally:
+        os.close(reader)
+        os.close(writer)
+
     compare("-m1", "-C2", "--sort", "path", "needle", ".")
     # Each file gets its own limit. A match in the trailing window keeps
     # its match marker without extending the window another time.
