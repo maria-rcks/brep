@@ -176,6 +176,30 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-g")
     compare()
 
+    # A leading # makes the glob a comment before syntax validation.
+    # A literal operand, escaped # or # after ! still names a file.
+    hashes = root / "hashes"
+    (hashes / "src").mkdir(parents=True)
+    for name in ["#app.ts", "src/#app.ts", "#ignored.ts", "other.ts", "notes.md"]:
+        (hashes / name).write_text("#needle\n")
+    (hashes / ".ignore").write_text("#app.ts\n\\#ignored.ts\n")
+    hash_flags = [(), ("-g", "#app.ts"), ("-g#[",), ("-g=#app.ts",),
+                  ("--glob=#ignored.ts",), ("--iglob", "#APP.TS"),
+                  ("-g", "!#["), ("-g", r"\#["),
+                  ("-g", r"\#app.ts"), ("-g", r"\#ignored.ts"),
+                  ("-g", "!#app.ts"), ("-g", r"!\#app.ts"),
+                  ("-g", "/#app.ts"), ("-g", "src/#app.ts"),
+                  ("-g", "!*.ts", "-g", "#app.ts"), ("-g", "#app.ts", "-g", "!*.ts"),
+                  ("-g", "!*.ts", "-g", r"\#app.ts"), ("-g", "*.md", "-g", "#app.ts")]
+    if version.startswith(b"ripgrep 16."):
+        # -G toggles ! before the comment check. Ripgrep 14 lacks this flag.
+        hash_flags.extend([("-G#app.ts",), ("--glob-not=!#app.ts",), ("-G", "!#[")])
+    for flags in hash_flags:
+        compare("--files", "--sort", "path", *flags, ".", cwd="hashes", exact_stderr=True)
+        compare("-n", "--sort", "path", *flags, "#needle", ".", cwd="hashes", exact_stderr=True)
+    compare("--files", "#app.ts", "#ignored.ts", cwd="hashes", exact_stderr=True)
+    compare("-ng#comment", "--", "#needle", "#ignored.ts", cwd="hashes", exact_stderr=True)
+
     # Trailing spaces in a glob are stripped before matching overrides.
     # Reversing the two rules can re-include hidden and ignored files.
     padded = root / "padded"

@@ -37,7 +37,7 @@ pub fn main() -> u8 {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         try {
             bgrep.check_argv_utf8_cli(args.view_of(), std.os.target_os())?
-            trim_globs(mut args)
+            normalize_globs(mut args)
             let opts: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
             if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
@@ -52,6 +52,8 @@ pub fn main() -> u8 {
             bgrep.Fault.TypeList => error("unsupported: --type-list"),
             bgrep.Fault.Usage { msg } => if msg == bgrep.USAGE_LINE {
                 error("expected a pattern or --files, see rg --help")
+            } else if msg.starts_with("bgrep: error parsing glob '") && msg.ends_with(": unclosed character class") {
+                error("$msg; missing ']'")
             } else if msg == "bgrep: flag '-f' requires a value" || msg == "bgrep: flag '--file' requires a value" {
                 let flag: str = if msg.contains("--file") { "--file" } else { "-f" }
                 error("missing value for flag $flag: missing argument for option '$flag'")

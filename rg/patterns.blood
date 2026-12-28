@@ -7,7 +7,7 @@ namespace breprg
 priv struct Sources {
     expressions: u64 = 0,
     files: Vec<u64> = [],
-    globs: Vec<(u64, u64)> = [],
+    globs: Vec<(u64, u64, bool)> = [],
 }
 
 priv fn sources(args: [std.bytes.Bytes]) -> Sources {
@@ -24,7 +24,8 @@ priv fn sources(args: [std.bytes.Bytes]) -> Sources {
             if name == "file" { found.files.push(found.expressions) }
             if name == "regexp" { found.expressions += 1 }
             if name == "glob" || name == "iglob" || name == "glob-not" {
-                found.globs.push(if end == a.len { (index + 1, 0) } else { (index, end + 1) })
+                let invert: bool = name == "glob-not"
+                found.globs.push(if end == a.len { (index + 1, 0, invert) } else { (index, end + 1, invert) })
             }
             if end == a.len {
                 for flag in ["regexp", "file", "glob", "iglob", "glob-not", "type", "type-not", "type-add",
@@ -44,7 +45,8 @@ priv fn sources(args: [std.bytes.Bytes]) -> Sources {
                 if std.bytes.find_byte(valued, 0, valued.len, c) < valued.len {
                     skip = i + 1 == a.len
                     if c == 'g' || c == 'G' {
-                        found.globs.push(if skip { (index + 1, 0) } else { (index, i + 1) })
+                        let start: u64 = if !skip && a[i + 1] == '=' { i + 2 } else { i + 1 }
+                        found.globs.push(if skip { (index + 1, 0, c == 'G') } else { (index, start, c == 'G') })
                     }
                     break
                 }
@@ -54,16 +56,22 @@ priv fn sources(args: [std.bytes.Bytes]) -> Sources {
     found
 }
 
-/// Like ripgrep 16, strip only unescaped trailing spaces. Do this before
-/// parsing so "dir/ " and "/dir/ " keep their different anchoring rules.
-priv fn trim_globs(mut args: Vec<std.bytes.Bytes>) {
-    let padded: bool = for arg in args { if std.bytes.ends_with(arg.view_of(), b" ") { break true } } else { false }
-    if !padded { return }
+/// Handle comments before glob validation and trim unescaped trailing
+/// spaces before parsing, so "dir/ " and "/dir/ " retain their anchoring.
+priv fn normalize_globs(mut args: Vec<std.bytes.Bytes>) {
+    let needed: bool = for arg in args {
+        let a: [u8] = arg.view_of()
+        if std.bytes.ends_with(a, b" ") || std.bytes.find_byte(a, 0, a.len, '#') < a.len { break true }
+    } else { false }
+    if !needed { return }
     let found: Sources = sources(args.view_of())
-    for (index, start) in found.globs {
+    for (index, start, invert) in found.globs {
         if index >= args.len() { continue }
         let data: [u8] = args[index].view_of()
-        let end: u64 = data.len
+        // -G toggles the leading ! before rg checks for a comment.
+        // Keep the argument slot, using bgrep's empty (ignored) glob.
+        let marker: [u8] = if invert { b"!#" } else { b"#" }
+        let end: u64 = if std.bytes.starts_with(data[start..data.len], marker) { start } else { data.len }
         while end > start && data[end - 1] == ' ' {
             let slash: u64 = end - 1
             while slash > start && data[slash - 1] == '\\' { slash -= 1 }
@@ -71,7 +79,7 @@ priv fn trim_globs(mut args: Vec<std.bytes.Bytes>) {
             end -= 1
         }
         if end == data.len { continue }
-        // An attached all-space value (-g' ') must stay an argument.
+        // An empty attached value must not consume the next argument.
         let empty_short: bool = end == start && start > 0 && data[start - 1] != '='
         args[index].truncate(end)
         if empty_short { args[index].push_byte('=') }

@@ -42,7 +42,7 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `ONLY=rg ./build` makes a static `dist/linux-x86_64/rg`. It uses the pinned Blood
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
-With Blood 0.0.22, the stripped x86-64 build without LTO
+At `f80a091`, the stripped x86-64 build with Blood 0.0.22 and no LTO
 (`ONLY=rg QUICK=1 ./build`) measured 3,715,976 bytes.
 
 ```sh
@@ -115,6 +115,11 @@ even if the flags are interleaved. Within each group the last matching
 rule wins. To exclude generated files, for example, use
 `--iglob '*.ts' --iglob '!*.generated.ts'`. A positive glob can select
 an ignored file. To reach it, the walk must also enter its parent directories.
+
+As in an ignore file, an unescaped `#` at the start of a `-g` or `--iglob`
+value makes it a comment. Use `-g '\#app.ts'` to include files named `#app.ts`
+or `-g '!#app.ts'` to exclude them. A path given directly, as in
+`rg needle '#app.ts'`, needs no backslash.
 
 Trailing ASCII spaces in a glob are ignored. For example, `-g '*.ts' -g '!*.ts '`
 excludes all TypeScript files selected by the first rule. Escape a final space
