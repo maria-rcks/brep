@@ -175,8 +175,18 @@ reading input.
 
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when writing to a terminal. Other output modes, quiet or
-inverted searches, context, passthrough, color, columns, offsets, custom
+inverted searches, context, color, columns, offsets, custom
 separators, trimming and line-length formatting exit 2 with `-r`.
+
+Use `rg --passthru -r new old` in a pipeline to replace every match and
+keep the other lines. The same command with a file path writes to stdout
+and leaves the file untouched. The last output line ends with a newline
+even when the input lacks one. If nothing matches, the command still
+prints the input lines and returns 1. Empty input also returns 1.
+
+With `--passthru -r`, brep rejects `-o` and `-m` before reading input.
+Ripgrep 14 stops printing at the match limit, while ripgrep 16 prints
+the rest of the input unchanged.
 
 Use `-m NUM` or `--max-count NUM` with `-B`, `-A` or `-C` to limit each file
 separately. For example, `rg -n -m1 -C2 hit src` shows up to two lines on

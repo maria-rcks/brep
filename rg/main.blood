@@ -16,6 +16,7 @@ Search recursively, skipping hidden and ignored files by default.
   -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
   -l, -c, -q, -o          Matching files, counts, quiet, matching text only
   -r, --replace TEXT      Replace matches in output ($$0, $${0}, $$$$)
+      --passthru          Include nonmatching lines in the output
   -m NUM                  Limit matching lines per file
   -A, -B, -C NUM          Show context after, before, or on both sides
   -g GLOB, -t TYPE        Filter by glob or file type
@@ -120,8 +121,13 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !simple_replacement(text) || text.contains("\n") || text.contains("\r") {
             return .Some("--replace with unsupported references or line breaks")
         }
-        if !(o.mode is .Lines) || o.quiet || o.invert || o.passthru || o.before > 0 || o.after > 0 {
-            return .Some("--replace requires matching lines or --only-matching without context")
+        if !(o.mode is .Lines) || o.quiet || o.invert || o.before > 0 || o.after > 0 {
+            return .Some("--replace requires line output without inversion or context")
+        }
+        // Keep whole lines intact. With -m, rg 14 truncates the stream
+        // while rg 16 passes through the remaining lines unchanged.
+        if o.passthru && (o.only_matching || o.limit is .Some(_) || o.field_context_sep.custom) {
+            return .Some("--passthru --replace with -o, -m or --field-context-separator")
         }
         if o.vimgrep || o.column || o.byte_offset || o.null_sep || o.crlf || o.trim
             || o.max_columns is .Some(_) || o.max_columns_preview || o.field_sep.custom

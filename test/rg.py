@@ -376,6 +376,22 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "-I", "-m1", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
     assert (sources / "text").read_bytes() == haystack
 
+    # --passthru prints nonmatches but only a match makes the search
+    # succeed. rg terminates even an unterminated final output line.
+    passthru = ("--passthru", "-r", "new", "old")
+    for data in [b"", b"\n", b"unchanged\nlast", b"old", b"oldold\n",
+                 b"before\nold old\n\nmid\nold\nafter", b"old\r\ntail\r\n",
+                 b"x" * 65535 + b"old\nlast"]:
+        compare(*passthru, stdin=data, exact_stderr=True)
+    compare("-nH", *passthru, "-", stdin=b"before\nold old\nafter")
+    compare("--replace=[$0]", "--passthru", "-i", "old", stdin=b"Old and OLD\nother\n")
+    compare("--passthru", "-r", "", "old", stdin=b"before\nold\nold old\nend")
+    for pattern in ["needle", "last", "absent"]:
+        compare("--passthru", "-r", "new", pattern, "src/app.ts", exact_stderr=True)
+    compare("--passthru", "-nrX", "needle", "src/app.ts", "src/lib.ts")
+    compare("--passthru", "--sort", "path", "-r", "new", "needle", "src")
+    assert (root / "repo/src/app.ts").read_bytes() == files["repo/src/app.ts"].encode()
+
     # Keep stdin open. Unsupported requests must fail before -f can read it.
     reader, writer = os.pipe()
     try:
@@ -384,7 +400,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
                       ("-c",), ("-l",), ("-v",), ("-q",), ("--files",),
-                      ("--json",), ("-U",), ("--passthru",), ("-C1",),
+                      ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
+                      ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),
+                      ("--passthru", "--field-context-separator=|"),
                       ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
                       ("--color=always",), ("-0",), ("--crlf",), ("-M2",),
                       ("--path-separator=!",), ("--field-match-separator=|",)]:
