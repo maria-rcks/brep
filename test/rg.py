@@ -459,6 +459,15 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "-M1", preview, "-e", "", "text", "empty", cwd="patterns", exact_stderr=True)
         compare(*flags, preview, "hit", stdin=long_line, exact_stderr=True)
 
+    # Position flags add no fields to replacement summaries, even when
+    # the first match follows a multibyte character or a newline.
+    for mode in ["-l", without, "-c", "-co", "--count-matches"]:
+        flags = (mode, "-r", "[$0]")
+        compare(*flags, "--byte-offset", "hit", stdin=b"first\n  hit hit\nhit\n", exact_stderr=True)
+        compare(*flags, "--column", "hit", stdin="é\t hit hit\nhit\n".encode(), exact_stderr=True)
+        compare(*flags, "-b", "--column", "--null", "--sort", "path", "export",
+                "src/app.ts", "src/lib.ts", exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -503,6 +512,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("--passthru", "-m0", "--max-count=2"), ("--passthru", "-m0", "-o"),
                       ("--passthru", "--field-context-separator=|"),
                       ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
+                      ("--column", "-o"), ("--byte-offset", "-q"), ("-l", "--column", "-r", "$1"),
+                      ("-c", "-b", "-r", "$name"), ("-co", "--column", "-m1", "-C2"),
+                      (without, "-q", "-b"), ("-l", "--vimgrep"),
                       ("--trim", "-o"), ("--trim", without, "-q"), ("--trim", "-c", "-m1", "-C2"),
                       ("--trim", "-l", "-r", "$1"), ("--trim", "-co", "-r", "$name"),
                       ("--color=always",), ("-0",), ("--crlf",), ("-M2",),

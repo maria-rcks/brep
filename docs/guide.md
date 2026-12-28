@@ -203,7 +203,8 @@ disable trailing context.
 These summaries also accept `--trim` with `-r`. Matching still uses the
 original indentation, and whitespace in filenames is preserved.
 `-M` (`--max-columns`) and `--max-columns-preview` leave paths and counts
-unchanged. Even matches beyond the display limit count.
+unchanged. Even matches beyond the display limit count. Adding `--column`
+or `-b` (`--byte-offset`) to a summary prints no match positions.
 
 With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
@@ -211,8 +212,8 @@ error on stderr. With no match it returns 1, or 2 if a file error occurred.
 
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when printing replacements to a terminal. Other output
-modes, inverted searches, forced color, `--column`, offsets and custom
-separators exit 2 with `-r`. Outside path and count summaries, context,
+modes, inverted searches, forced color and custom separators exit 2 with
+`-r`. Outside path and count summaries, context, `--column`, `--byte-offset`,
 `--trim`, `--max-columns` and `--max-columns-preview` also exit 2 with `-r`.
 
 Use `rg --passthru -r new old` in a pipeline to replace every match and
