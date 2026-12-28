@@ -439,6 +439,15 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-cq", "-r", "X", "needle", "src/app.ts", exact_stderr=True)
     compare("-c", "-r", "X", "-f", "-", "text", cwd="patterns", stdin=b"foo\nbar\n")
 
+    # --trim affects rendered lines only. Match against the original
+    # indentation and preserve whitespace in NUL-delimited paths.
+    for mode in ["-l", without, "-c", "-co", "--count-matches"]:
+        flags = (mode, "--trim", "-r", "  [$0]")
+        compare(*flags, "-C2", "^  hit", stdin=b"  hit\n\thit\nhit\n", exact_stderr=True)
+        compare(*flags, "-m1", "-B1", "hit", stdin=b"  hit hit\n\thit\n", exact_stderr=True)
+        compare(*flags, "--null", "--sort", "path", "needle", "name.ts ", "-",
+                cwd="padded", stdin=b"  other\n", exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -483,6 +492,8 @@ with tempfile.TemporaryDirectory() as folder:
                       ("--passthru", "-m0", "--max-count=2"), ("--passthru", "-m0", "-o"),
                       ("--passthru", "--field-context-separator=|"),
                       ("--column",), ("-b",), ("--vimgrep",), ("--trim",),
+                      ("--trim", "-o"), ("--trim", without, "-q"), ("--trim", "-c", "-m1", "-C2"),
+                      ("--trim", "-l", "-r", "$1"), ("--trim", "-co", "-r", "$name"),
                       ("--color=always",), ("-0",), ("--crlf",), ("-M2",),
                       ("--path-separator=!",), ("--field-match-separator=|",)]:
             p = subprocess.run([ours, "-r", "X", *flags, "-f", "-", "src"], cwd=root / "repo",

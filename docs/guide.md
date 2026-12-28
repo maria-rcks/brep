@@ -200,15 +200,18 @@ with trailing context exit 2 before reading input because ripgrep 14
 and 16 count differently past the limit. Use `-B` or add `-A0` to
 disable trailing context.
 
+These summaries also accept `--trim` with `-r`. Matching still uses the
+original indentation, and whitespace in filenames is preserved.
+
 With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
 error on stderr. With no match it returns 1, or 2 if a file error occurred.
 
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when printing replacements to a terminal. Other output
-modes, inverted searches, context outside path and count summaries,
-forced color, columns, offsets, custom separators, trimming and line-length
-formatting exit 2 with `-r`.
+modes, inverted searches, forced color, columns, offsets, custom separators
+and line-length formatting exit 2 with `-r`. Outside path and count
+summaries, context and `--trim` also exit 2 with `-r`.
 
 Use `rg --passthru -r new old` in a pipeline to replace every match and
 keep the other lines. The same command with a file path writes to stdout
