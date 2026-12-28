@@ -43,7 +43,7 @@ GNU's own tests give the same results as with the originals. With `test/suites.s
 `bgrep` and `walk` libraries directly. No installed ripgrep is needed. On CPUs
 without AVX2 the program reports the requirement and exits 127.
 With Blood 0.0.22, the stripped x86-64 build without LTO
-(`ONLY=rg QUICK=1 ./build`) measured 3,713,672 bytes.
+(`ONLY=rg QUICK=1 ./build`) measured 3,715,976 bytes.
 
 ```sh
 rg -n --no-heading 'fn (search|read)' grep lib
@@ -115,6 +115,11 @@ even if the flags are interleaved. Within each group the last matching
 rule wins. To exclude generated files, for example, use
 `--iglob '*.ts' --iglob '!*.generated.ts'`. A positive glob can select
 an ignored file. To reach it, the walk must also enter its parent directories.
+
+Trailing ASCII spaces in a glob are ignored. For example, `-g '*.ts' -g '!*.ts '`
+excludes all TypeScript files selected by the first rule. Escape a final space
+with a backslash to match it literally. Like ripgrep 16, brep stops trimming
+at an escaped space and keeps trailing tabs.
 
 A slash inside a `-g` or `--iglob` pattern anchors the whole glob to the working directory,
 including every brace alternative. For example, `rg --files -g '{*.ts,src/*.rs}' src`

@@ -2,24 +2,30 @@
 /// list, but keeps -e and -f in separate vectors.
 namespace breprg
 
-/// For each -f, count the preceding -e patterns. This matters for overlapping
-/// matches under -o. Only mixed invocations need this pass. Skip the values of
-/// the other pinned bgrep options, which may themselves look like flags.
-priv fn file_positions(args: [std.bytes.Bytes], expressions: u64, files: u64) -> Vec<u64> fails { bgrep.Fault } {
-    let positions: Vec<u64> = []
-    if expressions == 0 { return positions }
-    let seen: u64 = 0
+/// Record how many -e patterns precede each -f and where glob values start.
+/// Skip other options' values, which can themselves look like flags.
+priv struct Sources {
+    expressions: u64 = 0,
+    files: Vec<u64> = [],
+    globs: Vec<(u64, u64)> = [],
+}
+
+priv fn sources(args: [std.bytes.Bytes]) -> Sources {
+    let found: Sources = Sources {}
     let skip: bool = false
-    for arg in args {
+    for index in 0..args.len {
         if skip { skip = false; continue }
-        let a: [u8] = arg.view_of()
+        let a: [u8] = args[index].view_of()
         if std.bytes.eq(a, b"--") { break }
         if a.len < 2 || a[0] != '-' { continue }
         if a[1] == '-' {
             let end: u64 = std.bytes.find_byte(a, 2, a.len, '=')
             let name: str = std.text.from_utf8_lossy(a[2..end])
-            if name == "file" { positions.push(seen) }
-            if name == "regexp" { seen += 1 }
+            if name == "file" { found.files.push(found.expressions) }
+            if name == "regexp" { found.expressions += 1 }
+            if name == "glob" || name == "iglob" || name == "glob-not" {
+                found.globs.push(if end == a.len { (index + 1, 0) } else { (index, end + 1) })
+            }
             if end == a.len {
                 for flag in ["regexp", "file", "glob", "iglob", "glob-not", "type", "type-not", "type-add",
                              "type-clear", "ignore-file", "encoding", "engine", "sort", "sortr", "threads",
@@ -32,20 +38,44 @@ priv fn file_positions(args: [std.bytes.Bytes], expressions: u64, files: u64) ->
         } else {
             for i in 1..a.len {
                 let c: u8 = a[i]
-                if c == 'f' { positions.push(seen) }
-                if c == 'e' { seen += 1 }
+                if c == 'f' { found.files.push(found.expressions) }
+                if c == 'e' { found.expressions += 1 }
                 let valued: [u8] = b"efjABCmdMrgGtTE"
                 if std.bytes.find_byte(valued, 0, valued.len, c) < valued.len {
                     skip = i + 1 == a.len
+                    if c == 'g' || c == 'G' {
+                        found.globs.push(if skip { (index + 1, 0) } else { (index, i + 1) })
+                    }
                     break
                 }
             }
         }
     }
-    if seen != expressions || positions.len() != files {
-        fail bgrep.Fault.Usage { msg: "unsupported combination of -e and -f arguments" }
+    found
+}
+
+/// Like ripgrep 16, strip only unescaped trailing spaces. Do this before
+/// parsing so "dir/ " and "/dir/ " keep their different anchoring rules.
+priv fn trim_globs(mut args: Vec<std.bytes.Bytes>) {
+    let padded: bool = for arg in args { if std.bytes.ends_with(arg.view_of(), b" ") { break true } } else { false }
+    if !padded { return }
+    let found: Sources = sources(args.view_of())
+    for (index, start) in found.globs {
+        if index >= args.len() { continue }
+        let data: [u8] = args[index].view_of()
+        let end: u64 = data.len
+        while end > start && data[end - 1] == ' ' {
+            let slash: u64 = end - 1
+            while slash > start && data[slash - 1] == '\\' { slash -= 1 }
+            if (end - 1 - slash) % 2 == 1 { break }
+            end -= 1
+        }
+        if end == data.len { continue }
+        // An attached all-space value (-g' ') must stay an argument.
+        let empty_short: bool = end == start && start > 0 && data[start - 1] != '='
+        args[index].truncate(end)
+        if empty_short { args[index].push_byte('=') }
     }
-    positions
 }
 
 /// Escape malformed pattern bytes for a diagnostic, retaining valid UTF-8.
@@ -106,7 +136,10 @@ priv fn read_patterns(path: std.path.OsPath, mut patterns: Vec<str>) needs { std
 priv fn load_patterns(mut o: bgrep.Options, args: [std.bytes.Bytes]) -> bool needs { std.os.Libc } fails { bgrep.Fault } {
     if o.mode is .Files || o.raw_pattern_files.len() == 0 { return false }
     let expressions: Vec<str> = std.mem.take(mut o.patterns)
-    let positions: Vec<u64> = file_positions(args, expressions.len(), o.raw_pattern_files.len())?
+    let found: Sources = if expressions.len() == 0 { Sources {} } else { sources(args) }
+    if expressions.len() > 0 && (found.expressions != expressions.len() || found.files.len() != o.raw_pattern_files.len()) {
+        fail bgrep.Fault.Usage { msg: "unsupported combination of -e and -f arguments" }
+    }
     let used_stdin: bool = false
     let next: u64 = 0
     for i in 0..o.raw_pattern_files.len() {
@@ -119,7 +152,7 @@ priv fn load_patterns(mut o: bgrep.Options, args: [std.bytes.Bytes]) -> bool nee
             }
             used_stdin = true
         }
-        while next < expressions.len() && next < positions[i] {
+        while next < expressions.len() && next < found.files[i] {
             o.patterns.push(expressions[next].clone())
             next += 1
         }

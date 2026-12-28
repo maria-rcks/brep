@@ -37,6 +37,7 @@ pub fn main() -> u8 {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         try {
             bgrep.check_argv_utf8_cli(args.view_of(), std.os.target_os())?
+            trim_globs(mut args)
             let opts: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
             if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")

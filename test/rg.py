@@ -176,6 +176,37 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-g")
     compare()
 
+    # Trailing spaces in a glob are stripped before matching overrides.
+    # Reversing the two rules can re-include hidden and ignored files.
+    padded = root / "padded"
+    for name in ["app.ts", ".dot.ts", "ignored.ts", "docs.md", "name.ts ",
+                 "out/a.ts", "src/out/b.ts", ".cache/hit.ts", "src/app.ts"]:
+        path = padded / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"needle\nneedle \n-gvalue \n")
+    (padded / ".ignore").write_text("ignored.ts\n")
+    for flags in [("-g", "*.ts", "-g", "!*.ts "),
+                  ("-g", "!*.ts", "-g", "*.ts  "),
+                  ("--hidden", "-g*.ts ", "--glob=!ignored.ts "),
+                  ("--no-ignore", "-g", "*.ts", "-g", "!out/ "),
+                  ("-g", "*.ts", "-g", "!/out/ "),
+                  ("-g", "*.ts", "--iglob", "!APP.ts "),
+                  ("-g", "!*.ts", "-g", "{app,ignored}.ts "),
+                  ("-g", "!*.ts", "-g", "name.ts\\ "),
+                  ("-g", "!docs.md", "-g", "   "),
+                  ("-g", "!docs.md", "-g   ")]:
+        compare("--files", "--sort", "path", *flags, ".", cwd="padded")
+        compare("-n", "--sort", "path", *flags, "needle", ".", cwd="padded")
+    # A query or path that resembles a glob must retain its trailing space.
+    compare("-ng*.ts ", "-e", "-gvalue ", "--sort", "path", ".", cwd="padded")
+    compare("-g", "*.ts ", "--", "needle ", "name.ts ", cwd="padded")
+    # Ripgrep 16 stops trimming at the first escaped space. 14 trims
+    # through that space and diagnoses the leftover backslash.
+    p = subprocess.run([ours, "--files", "-g", "name.ts\\  "], cwd=padded, env=clean,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    assert (p.returncode, p.stdout, p.stderr) == (0, b"name.ts \n", b""), p
+    checks += 1
+
     # A slash anywhere in the glob anchors every brace alternative to cwd.
     # A stray basename match can even re-include a file that an ignore rule hid.
     (root / "repo/root.ts").write_text("needle\n")
