@@ -47,8 +47,9 @@ pub fn main() -> u8 {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
             }
             if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
-            if list_types {
-                if !(opts.mode is .Files) { return error("unsupported: search output mode after --type-list") }
+            // normalize_args maps --type-list to --files. A later search
+            // mode overrides both in bgrep's parser.
+            if list_types && opts.mode is .Files {
                 let types: str = bgrep.format_type_list_for_argv_bytes(args.view_of())
                 return if types.len == 0 { 1 } else { info(types) }
             }

@@ -472,6 +472,8 @@ with tempfile.TemporaryDirectory() as folder:
     for tool, base in [(ours, native), (reference, upstream)]:
         assert type_list(tool, "--files", listing, "-f", "-", "missing") == base
         assert type_list(tool, listing, "-q", "-f", "missing", "-e", "[") == base
+        assert type_list(tool, "-cl", listing, "-f", "-", "missing") == base
+        assert type_list(tool, listing, "-c", "--files", listing, "-f", "missing") == base
         clear = ["--type-clear=" + name.decode() for name in base]
         p = subprocess.run([tool, listing, *clear], cwd=root / "repo", env=clean,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
@@ -497,6 +499,25 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--type-add", "sample:include:unknown", listing)
     reject(listing, env=config)
     reject(listing, "--stats")
-    reject(listing, "-c", "needle", "src")
+
+    # The final mode determines whether the first operand is a pattern or a
+    # path. Search modes require a pattern even when stdin has data.
+    for mode in ["-l", "-c", "-lc", "-cl", "--files-with-matches",
+                 "--files-without-match", "--count", "--count-matches"]:
+        compare(listing, mode, "--sort", "path", "needle", "src")
+        compare("--files", listing, mode, stdin=b"needle\n")
+    compare(listing, "-l", "absent", "src")
+    compare(listing, "-l", "--files", "-f", "missing", "--sort", "path", "src")
+    compare(listing, "--files", "-c", "-e", "needle", "src/app.ts")
+    compare("--files", listing, "-l", "-f", "-", "src/app.ts", stdin=b"needle\n")
+    compare(listing, "-c", "needle", stdin=b"needle\nother\nneedle\n")
+    compare(listing, "-l", "-e", "--files", stdin=b"--files\n")
+    compare(listing, "-c", "--", listing, stdin=b"--type-list\n")
+    compare(listing, "-c", "-t", "unknown", "needle", "src", exact_stderr=True)
+    compare(listing, "-c", "--type-add", "broken", "needle", "src")
+    compare(listing, "-l", "-f", "missing", "src", exact_stderr=True)
+    compare(listing, "-l", "-e")
+    compare(listing, "-c", "[", "src")
+    reject(listing, "--json", "needle", "src")
 
 print(f"{checks} checks passed against {version.decode()}")

@@ -104,8 +104,10 @@ As in ripgrep 16, a rule such as `/pkg/src/generated.ts` in a parent
 
 `--type-list` prints the file types available to `-t` and `-T` in name order.
 It reads neither stdin nor pattern files and never walks the input paths.
-The last of `--files` and `--type-list` wins. A later search mode such as
-`-c` or `-l` after `--type-list` is unsupported and exits 2.
+The last mode wins. For example, `rg --type-list -c needle src` counts
+matching lines, `rg -c --type-list` lists types and `rg --type-list --files src`
+lists paths. If a search mode such as `-l` or `-c` wins, omitting the pattern
+exits 2.
 
 Use `--type-clear rust --type-add 'rust:*.rust'` to replace the Rust globs
 for one invocation. Changes apply in argument order on either side of
