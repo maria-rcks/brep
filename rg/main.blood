@@ -136,8 +136,9 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         if !summary && !(o.mode is .Lines) { return .Some("--replace requires lines, paths or counts") }
         if o.invert {
             let line_count: bool = o.mode is .Count && !o.only_matching
-            if !paths && !line_count {
-                return .Some("--invert-match --replace requires paths or line counts")
+            let quiet_search: bool = o.quiet && o.mode is .Lines && !o.only_matching && !o.passthru
+            if !paths && !line_count && !quiet_search {
+                return .Some("--invert-match --replace requires paths, line counts or a plain quiet search")
             }
             // An explicit -e guarantees a pattern even if stdin is empty.
             // Otherwise we cannot rule out an empty set without reading it.

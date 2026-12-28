@@ -193,6 +193,12 @@ For example, `printf 'foo\nbar\nlast' | rg -vc -r X foo` prints `2`.
 Use `--include-zero` to show zero counts. An input with no nonmatching
 lines still returns 1 when searched alone.
 
+Use `-qv -r X foo` to check for a line that does not match `foo`.
+The first such line stops the search and returns 0, even after a file
+error. If every line matches or the input is empty, the command returns
+1, or 2 if a file error occurred. With `-m0`, it skips the search and
+returns 1.
+
 These modes never render the replacement. An empty set of patterns
 from `-f` exits 2 because ripgrep 14 and 16 disagree on its
 inversion. With `-f -`, supply an explicit `-e` pattern as well or brep
@@ -230,8 +236,9 @@ also accept `-0` and print nothing.
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when printing replacements to a terminal. Other output
 modes, forced color and custom path separators exit 2 with `-r`. Only path
-summaries and line counts accept `-v` with `-r`. Adding `-o` to `-vc`
-or using `-v --count-matches` exits 2 with `-r`. Printing lines with
+summaries, line counts and plain quiet searches accept `-v` with `-r`.
+Adding `-o` or `--passthru` to `-qv`, adding `-o` to `-vc`, or using
+`-v --count-matches` exits 2 with `-r`. Printing lines with
 `--field-match-separator` or `-0` also exits 2. Outside path and count
 summaries, brep rejects context, `--column`, `--byte-offset`, `--trim`,
 `--max-columns` and `--max-columns-preview` with `-r`.

@@ -389,6 +389,20 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-qrX", "absent", "src", exact_stderr=True)
     compare("-q", "-r", "$0", "--no-messages", "needle", "missing", exact_stderr=True)
 
+    # A nonmatching line makes quiet inversion succeed, even after a
+    # file error. Once found, it prevents opening any later files.
+    quiet_invert = ("-qv", "-r", "X", "foo")
+    for data in [b"", b"foo", b"foo\nfoo\n", b"other\n", b"foo\nlast"]:
+        compare(*quiet_invert, stdin=data, exact_stderr=True)
+    for paths in [("short", "empty"), ("short", "text"), ("missing", "short"),
+                  ("missing", "text"), ("text", "missing")]:
+        compare("-j1", *quiet_invert, *paths, cwd="patterns")
+    for limit in ["-m0", "-m1"]:
+        compare("--quiet", "--invert-match", limit, "-r", "[$0]", "-e", "foo",
+                "short", "text", cwd="patterns", exact_stderr=True)
+    compare("-qv", "-r", "X", "-e", "foo", "-f", "-", "text", cwd="patterns", stdin=b"bar\n")
+    reject("-qv", "-r", "X", "-f", "../patterns/empty", "src/app.ts")
+
     # List each matching input once, regardless of how often it matched.
     # The replacement never changes path bytes or their terminator.
     for text in ["X", "[$0]"]:
@@ -552,6 +566,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-vc", "-e", "foo", "-r", "$1"), ("-vc", "-e", "foo", "-m1", "-C2"),
                       ("-vl", "-e", "foo", "-r", "$1"), ("-v", without, "-e", "foo", "-r", "$name"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
+                      ("-qv", "-e", "foo", "-r", "$1"), ("-qvo", "-e", "foo"),
+                      ("-qv", "-e", "foo", "--passthru"), ("-qv", "-e", "foo", "-C1"),
+                      ("-qv", "-e", "foo", "--count-matches"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),
                       ("--passthru", "-m0", "--max-count=2"), ("--passthru", "-m0", "-o"),
