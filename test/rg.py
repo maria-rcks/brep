@@ -389,6 +389,21 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-qrX", "absent", "src", exact_stderr=True)
     compare("-q", "-r", "$0", "--no-messages", "needle", "missing", exact_stderr=True)
 
+    # List each matching input once, regardless of how often it matched.
+    # The replacement never changes path bytes or their terminator.
+    for text in ["X", "[$0]"]:
+        for end in [(), ("-0",)]:
+            flags = ("-l", "-r", text, *end)
+            compare(*flags, "foo", stdin=b"foo foo\nfoo\n", exact_stderr=True)
+            compare(*flags, "foo", "-", stdin=b"other\n", exact_stderr=True)
+            compare(*flags, "--sort", "path", "needle", "src/app.ts", "-", "src/lib.ts",
+                    stdin=b"needle\n", exact_stderr=True)
+            compare(*flags, "--sort", "path", "absent", "src", exact_stderr=True)
+            compare(*flags, "-m0", "needle", "src/app.ts", "missing", exact_stderr=True)
+    compare("--files-with-matches", "--replace=$0", "--null", "--sort", "path", "hit", "a", cwd="order")
+    compare("-lrX", "--sort", "path", "needle", "missing", "src/app.ts")
+    compare("-ql", "-r", "$0", "needle", "src/app.ts", exact_stderr=True)
+
     # --passthru prints nonmatches but only a match makes the search
     # succeed. rg terminates even an unterminated final output line.
     passthru = ("--passthru", "-r", "new", "old")
@@ -420,7 +435,8 @@ with tempfile.TemporaryDirectory() as folder:
                       ("-r", "$0x"), ("-r", "$0_"), ("-r", "$01"), ("-r", "$00"),
                       ("-r", "${1}"), ("-r", "${0"), ("-r", "$"), ("-r", "$0$$$2"),
                       ("-r", "${0}$name"), ("-r", "x\ny"), ("-r", "x\r"),
-                      ("-c",), ("-l",), ("-v",), ("--files",),
+                      ("-c",), ("-v",), ("--files",), ("--files-without-match",),
+                      ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),

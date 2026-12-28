@@ -173,6 +173,12 @@ Quote the replacement to keep the shell from expanding it. For example,
 named capture groups, and line breaks in the replacement exit 2 before
 reading input.
 
+With `-l` or `--files-with-matches`, brep validates the replacement and
+prints just the name of each matching input, once per input. A match on
+stdin prints `<stdin>`. Use `-0` or `--null` to end each name with a NUL
+byte, even if a name contains a newline. With `-m0` or no matches,
+brep prints no names and returns 1 unless an error occurs.
+
 With `-q` or `--quiet`, brep validates the replacement and prints no
 matches. The first match returns 0 even if a previous file produced an
 error on stderr. With no match it returns 1, or 2 if a file error occurred.
