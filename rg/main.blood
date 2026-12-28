@@ -56,6 +56,10 @@ pub fn main() -> u8 {
                 return if types.len == 0 { 1 } else { info(types) }
             }
             let stdin_patterns: bool = load_patterns(mut opts, args.view_of())?
+            // With no patterns, rg 14 exits 1 and rg 16 inverts the empty set.
+            if opts.invert && opts.replace is .Some(_) && opts.patterns.len() == 0 {
+                return error("unsupported: --invert-match --replace with an empty pattern set")
+            }
             prepare_globs(mut opts.globs, opts.glob_case_insensitive, move args)?
             search(move opts, stdin_patterns)?
         } catch {
@@ -127,9 +131,18 @@ priv fn unsupported(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
         // Summary modes validate the template but render only paths or counts.
         // Keep their usual path terminator and automatic terminal color.
         let counts: bool = bgrep.is_count_mode(o)
-        let summary: bool = o.mode is .List || without_match || counts
-        if o.invert || (!summary && !(o.mode is .Lines)) {
-            return .Some("--replace requires non-inverted lines, paths or counts")
+        let paths: bool = o.mode is .List || without_match
+        let summary: bool = paths || counts
+        if !summary && !(o.mode is .Lines) { return .Some("--replace requires lines, paths or counts") }
+        if o.invert {
+            if !paths { return .Some("--invert-match --replace requires a path summary") }
+            // An explicit -e guarantees a pattern even if stdin is empty.
+            // Otherwise we cannot rule out an empty set without reading it.
+            if o.patterns.len() == 0 {
+                for path in o.raw_pattern_files {
+                    if path.is_dash() { return .Some("--invert-match --replace with -f - requires -e") }
+                }
+            }
         }
         if !summary && (o.before > 0 || o.after > 0) {
             return .Some("--replace with context lines")

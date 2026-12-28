@@ -419,6 +419,22 @@ with tempfile.TemporaryDirectory() as folder:
     compare(without, "--replace=[$0]", "-0", "foo", "-", stdin=b"other\n")
     compare(without, "--replace=X", "--sort", "path", "export", "src")
 
+    # Invert selection per line. Empty inputs and inputs containing only
+    # hits have no selected lines, so --files-without-match lists them.
+    for mode in ["-l", without]:
+        flags = (mode, "-v", "-r", "[$0]")
+        for data in [b"", b"foo\nfoo", b"foo\nother\nfoo\n", b"other\n"]:
+            compare(*flags, "foo", stdin=data, exact_stderr=True)
+        for limit in ["-m0", "-m1"]:
+            compare(*flags, "-0", limit, "--sort", "path", "foo", "empty", "short", "text", "blank",
+                    cwd="patterns", exact_stderr=True)
+        compare(*flags, "-e", "", "blank", "empty", cwd="patterns", exact_stderr=True)
+        compare(*flags, "-f", "short", "short", "text", cwd="patterns", exact_stderr=True)
+        compare(*flags, "-e", "foo", "-f", "-", "text", cwd="patterns", stdin=b"bar\n")
+        reject(*flags, "-f", "../patterns/empty", "src/app.ts")
+    compare("-vl", "-r", "X", "foo", "short", "text", cwd="patterns", exact_stderr=True)
+    compare("-qvl", "-r", "X", "foo", stdin=b"foo\nother\n", exact_stderr=True)
+
     # -c counts matching input lines. -co and --count-matches count
     # individual matches, regardless of the rendered replacement.
     for mode in ["-c", "-co", "--count-matches"]:
@@ -517,7 +533,9 @@ with tempfile.TemporaryDirectory() as folder:
                       ("--count-matches", "-r", "$1"), ("--count-matches", "-r", "$name"),
                       ("-c", "-r", "$1"), ("-co", "-r", "$name"), ("-c", "-B2", "-r", "$name"),
                       ("-c", "-C1", "-m1"), ("-co", "-A1", "-m2"), ("--count-matches", "-m1", "-C2"),
-                      ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-v"), ("-l", "-A1", "-r", "$1"),
+                      ("-l", "-r", "$1"), ("-l0", "-r", "$name"), ("-l", "-A1", "-r", "$1"),
+                      ("-vl",), ("-v", without), ("-vc", "-e", "foo"), ("-v", without, "-q", "-e", "foo"),
+                      ("-vl", "-e", "foo", "-r", "$1"), ("-v", without, "-e", "foo", "-r", "$name"),
                       ("-q", "-r", "$1"), ("-q", "-v"), ("-q", "-C1"), ("-q", "--color=always"),
                       ("--json",), ("-U",), ("-C1",), ("--passthru", "-C1"),
                       ("--passthru", "-o"), ("-m1", "--passthru"), ("--passthru", "-r", "$1"),

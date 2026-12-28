@@ -186,6 +186,13 @@ names. The command returns 0 if it lists an input, 1 if it lists none,
 or 2 on error. Adding `-q` to this combination exits 2 before reading
 input because ripgrep 14 and 16 disagree on the exit status.
 
+With `-r`, use `-vl` to list inputs containing at least one nonmatching
+line. Use `-v --files-without-match` to list empty inputs and inputs where
+every line matches. Neither mode renders the replacement. An empty set
+of patterns from `-f` exits 2 because ripgrep 14 and 16 disagree on its
+inversion. With `-f -`, supply an explicit `-e` pattern as well or brep
+exits 2 before reading stdin. An empty pattern (`-e ''`) counts as a pattern.
+
 With `-c` or `--count`, brep validates the replacement and counts matching
 input lines per file. Use `--count-matches` or `-co` to count individual
 matches. For example, `printf 'old old\nold\n' | rg --count-matches -r X old`
@@ -217,11 +224,11 @@ also accept `-0` and print nothing.
 
 Replacement supports line numbers, filenames and headings. Use
 `--color=never` when printing replacements to a terminal. Other output
-modes, inverted searches, forced color and custom path separators exit 2
-with `-r`. Printing replacement lines with `--field-match-separator` or
-`-0` also exits 2. Outside path and count summaries, brep rejects context,
-`--column`, `--byte-offset`, `--trim`, `--max-columns` and
-`--max-columns-preview` with `-r`.
+modes, forced color and custom path separators exit 2 with `-r`. Only path
+summaries accept `-v` with `-r`. Printing replacement lines with
+`--field-match-separator` or `-0` also exits 2. Outside path and count
+summaries, brep rejects context, `--column`, `--byte-offset`, `--trim`,
+`--max-columns` and `--max-columns-preview` with `-r`.
 
 Use `rg --passthru -r new old` in a pipeline to replace every match and
 keep the other lines. The same command with a file path writes to stdout
