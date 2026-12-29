@@ -70,7 +70,9 @@ pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32
 /// Reads and searches the next piece. False when the part is done.
 pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, mut p: PartRun) -> bool needs { std.os.Libc, textlib.Sys } {
     // Past its end only the last line is still read, but in whole pieces, for the zero bytes.
-    let most: u64 = if c.tight { PIECE } else { READ }
+    // -o keeps a second matcher for spans. Fill less of the buffer, but keep
+    // the same space in reserve for a line that crosses a read.
+    let most: u64 = if c.tight { PIECE } else if c.only_matching && !c.quiet { 2 * PIECE } else { READ }
     let want: u64 = if p.at < p.to { if p.to - p.at < most { p.to - p.at } else { most } } else if s.have > READ { most } else { PIECE }
     if c.tight { s.make_room(s.have + want + 1, .Some(if p.size > p.at { p.size - p.at } else { PIECE })) }
     if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
