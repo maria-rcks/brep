@@ -43,6 +43,9 @@ pub struct PartRun {
 
 /// Begins the part of the open file `fd` that `f` says.
 pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32, f: textlib.FilePart) -> PartRun needs { std.os.Libc, textlib.Sys } {
+    // A read usually leaves part of a line for the next one. Reserve a page for
+    // it and the final newline so a few bytes do not double the first buffer.
+    if !c.tight && s.buf.len() == 0 { s.buf.reserve(READ + 4096) }
     s.have = 0
     s.last_out = .None
     s.pending = 0
