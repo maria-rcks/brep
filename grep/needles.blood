@@ -281,6 +281,13 @@ pub fn Tree.plan(t: Tree, fold: bool) -> Option<ScanPlan> {
     if shapes.len() == 0 { return .None }
     let plan: ScanPlan = ScanPlan.new()
     for s in shapes { plan.add(s.places) }
+    // The rarest stretch can stop at a variable repeat. A literal at the
+    // end of the pattern must still occur on the same line as that stretch.
+    let root: Node = t.nodes[t.root.to_u64()]
+    if !fold && !t.all_literal && root.kind is .Cat {
+        let last: Node = t.nodes[root.b.to_u64()]
+        if last.kind is .Char && last.a < 128u32 { plan.last = last.a.to_u8() }
+    }
     plan.ready(regex.BYTE_FREQ)
     .Some(plan)
 }

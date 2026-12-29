@@ -9,6 +9,14 @@ mkdir -p t/{a,b,c}; for i in $(seq 1 400); do printf 'foo %d\nbar\nfoo bar\n' $i
 mkdir many; (cd many; seq 1 12000 | sed 's/^/n/' | xargs touch; echo foo > n77; echo foo > n9000; echo foo > n11999)
 p=deep; mkdir deep; ( cd deep; for i in $(seq 1 60); do d=$(printf 'd%.0s' $(seq 1 90)); mkdir $d; cd $d; echo foo > f; done ) 2>/dev/null
 truncate -s 300000 hole; printf 'foo\n' | dd of=hole conv=notrunc 2>/dev/null; seq 1 2000000 > big; (seq 1 60000; printf '\0'; seq 1 60000) > late0; printf 'foo\0bar\n' > nul
+# Scan each file independently. A short near miss must not hide a later or more distant match.
+printf 'KEY15y\nKEY9y KEY4x\n' > later
+printf 'KEY%040dx\n' 1 > distant
+printf 'KEY7X\n' > folded
+printf 'KEY3\n' > optional
+chk "required suffix" 'g -nE "[A-Z]{3}[0-9]+x" later distant'
+chk "folded suffix" 'g -inE "[A-Z]{3}[0-9]+x" folded'
+chk "optional suffix" 'g -onE "[A-Z]{3}[0-9]+x?" optional'
 chk "2>&1 order tree" 'g -rn foo t 2>&1'
 chk "2>&1 files" 'g foo t/a/f3 nope t/b/f1 t/c/f2 t t/a/f6 2>&1'
 chk "12000 entries" 'g -r foo many; g -rl . many; g -rc foo many'

@@ -45,6 +45,8 @@ pub struct ScanPlan {
     probe1: Probe
     probe2: Probe
     mode: u8
+    /// Required last byte of a match, or zero if unknown.
+    last: u8 = 0u8
 }
 
 @inline(always)
@@ -223,6 +225,17 @@ priv fn fits(p: ScanPlan, s: u64, d: [u8], n: i64, at: i64) -> bool {
     let start: u64 = at.to_u64()
     for i in 0..len {
         if !place_has(p.sets[base + i], d[start + i]) { return false }
+    }
+    // Check only a short suffix so overlapping candidates stay cheap.
+    // Without a newline the line may continue in the next block.
+    if p.last != 0u8 && len > 0 {
+        let end: u64 = start + len
+        let i: u64 = end - 1
+        while i < d.len && i < end + SCAN_PLACES {
+            if d[i] == p.last { return true }
+            if d[i] == '\n' { return false }
+            i += 1
+        }
     }
     true
 }
