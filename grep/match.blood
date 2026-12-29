@@ -231,6 +231,23 @@ pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u6
     out
 }
 
+/// Keep at most 8 KiB of positions when printing alternatives.
+priv const HIT_BATCH: u64 = 512
+
+/// Finds whole lines for immediate printing. True if the caller should resume
+/// at the end of the last hit. Keep requests to the original together.
+pub fn Matching.line_batch(m: Matching, mut w: MatchWork, data: [u8], mut out: Vec<Hit>) -> bool needs { textlib.Sys, std.os.Libc } {
+    let batch: bool = m.needles.len() > 1 && m.asks.len() == 0
+    let spent: u64 = w.spent
+    m.lines_into(mut w, data, if batch { .Some(HIT_BATCH) } else { .None }, mut out)
+    if !batch || out.len() < HIT_BATCH { return false }
+    let used: u64 = out[out.len() - 1].to
+    // ready charged the whole block. Charge only the prefix actually searched,
+    // skipping tiny batches just as it skips tiny blocks.
+    if w.spent > spent { w.spent = if used < TINY { spent } else { spent + used } }
+    used < data.len
+}
+
 /// Replaces what `out` held with the lines of `data` that match.
 pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys, std.os.Libc } {
     out.clear()

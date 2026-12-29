@@ -250,15 +250,12 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
         if used > 0 { o.used = true }
         return used
     }
+    if !c.invert && !c.only_matching && !c.paint.on && !s.quiet && c.before < 0 && c.after < 0 && s.left == std.u64.MAX {
+        return s.print_matches(c, m, mut o, from, to)
+    }
     let most: Option<u64> = if c.invert { .None } else if s.first_only { .Some(1) } else if s.left == std.u64.MAX { .None } else { .Some(s.left) }
     let hits: Vec<Hit> = std.mem.take(mut s.hits)
     m.lines_into(mut s.work, s.buf.view_range(from, to), most, mut hits)
-    if !c.invert && !c.only_matching && !c.paint.on && !s.quiet && c.before < 0 && c.after < 0 && s.left == std.u64.MAX && hits.len() > 0 {
-        s.print_all(c, mut o, hits, from, to)
-        let n: u64 = hits.len()
-        s.hits = hits
-        return n
-    }
     let total: u64 = 0
     let at: u64 = from
     for i in 0..hits.len() + 1 {
@@ -281,9 +278,33 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
     total
 }
 
+/// With several alternatives, both the engine and our list can hold thousands
+/// of line positions. Print a batch and resume after its last newline.
+priv fn Search.print_matches(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+    let hits: Vec<Hit> = std.mem.take(mut s.hits)
+    let total: u64 = 0
+    let at: u64 = from
+    while at < to {
+        let more: bool = m.line_batch(mut s.work, s.buf.view_range(at, to), mut hits)
+        if hits.len() == 0 { break }
+        let end: u64 = at + hits[hits.len() - 1].to
+        s.print_all(c, mut o, hits, at, end)
+        total += hits.len()
+        if !more { break }
+        at = end
+    }
+    s.hits = hits
+    total
+}
+
 /// Prints the lines `hits` found in the block `from..to`, when nothing else is asked of them.
 priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: Vec<Hit>, from: u64, to: u64) needs { std.os.Libc, textlib.Sys } {
     let plain: bool = c.text || !c.utf8 || std.bytes.is_ascii(s.buf.view_range(from, to))
+    // Once output switches to larger writes, leave room for the last line.
+    // Growing by doubling here would keep each intermediate buffer on the heap.
+    if o.direct && !c.tight && o.full_at > PAGE && o.data.len() < o.full_at {
+        o.data.reserve(o.full_at - o.data.len() + PAGE)
+    }
     // The name with its separator, to copy at once.
     let name_len: u64 = s.name.len()
     if s.show_name { s.name.push_byte(if c.null_names { 0u8 } else { ':' }) }
