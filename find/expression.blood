@@ -24,7 +24,7 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group, Permissions, Listing, FileSystem }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group, Permissions, Listing, FileSystem, TargetKind }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
@@ -47,6 +47,8 @@ pub struct Expression {
     home: i32 = -1
     files_from: Option<std.bytes.Bytes> = .None
     day_start: bool = false
+    follow: bool = false
+    follow_root: bool = false
     one_device: bool = false
     ignore_gone: bool = false
     posix_blocks: bool = false
@@ -347,6 +349,7 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         }
         "-empty" => e.add(Term { what: .Empty }),
         "-readable" | "-writable" | "-executable" => e.add(Term { what: .Access, number: if name == "-readable" { 4 } else if name == "-writable" { 2 } else { 1 } }),
+        "-follow" => { e.follow = true; e.add(Term { what: .True }) }
         "-daystart" => { e.day_start = true; e.add(Term { what: .True }) }
         "-used" => {
             let (compare, digits) = compared(r.next()?)
@@ -644,7 +647,7 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
             'h' => .Folder,
             'P' => .Below,
             's' => .Size,
-            'y' => .Kind,
+            'Y' => .TargetKind, 'y' => .Kind,
             'd' => .Depth,
             _ => fail Defer {},
         }

@@ -162,6 +162,13 @@ pub fn walk(mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last
     let end: u64 = root.len
     while end > 1 && root[end - 1] == '/' { end -= 1 }
     v.name_from = match std.bytes.rfind_byte(root[..end], '/') { .Some(i) => if end == 1 { 0 } else { i + 1 }, .None => 0 }
+    v.ignore_gone = r.expression.ignore_gone
+    if r.expression.follow_root && v.kind == textlib.DT_LNK {
+        v.follow_link() catch { std.os.Errno { code } => {
+            o.message(trouble(root, code, utf8), true)
+            return move r.expression
+        } }
+    }
     if r.expression.is_serial() { return walk_serial(move r, mut v, mut o) }
     if r.expression.min_depth == 0 { let _ = r.expression.holds(r.expression.root, mut v, utf8, mut o) }
     if v.quit { finish(mut o) }

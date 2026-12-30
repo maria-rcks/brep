@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory() as work:
                 Path('tree/dangling').symlink_to('missing')
                 Path('tree/empty').touch()
                 Path('tree/dir').mkdir()
+                Path('alias').symlink_to('tree')
+                Path('tree/other').symlink_to('sub')
                 cases=[['tree']+d+t+a for d,t,a in itertools.product([[],['-maxdepth','1'],['-depth']],
                     [[],['-name','*'],['-name',r'a\*'],['-path','*/sub/*'],['-type','f'],['-type','f,d'],['-perm','-400'],['-perm','/111'],['-uid',str(os.getuid())],['-gid','+0'],['-inum','+1'],['-readable'],['-writable'],['-executable'],
                     ['-ctime','0'],['-amin','-5'],['-cmin','-5'],['-empty'],['-samefile','tree/a'],['-newer','tree/a'],
@@ -53,7 +55,9 @@ with tempfile.TemporaryDirectory() as work:
                     ['-newermt','2020-02-29 16:30:00'],['-used','1'],['-used','-1'],['-used','+0'],['-regex','.*a'],['-iregex','.*A'],['-regex',r'.*/\(a\|link\)'],['-regextype','posix-extended','-regex','.*/(a|link)']],
                     [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@%u%g\n'],
                      ['-printf',r'%F %M %t %TY-%Tm-%Td %TH:%TM:%TS %T+ %T@\n'],['-ls']])]
-                cases += [['tree','-maxdepth','1','-exec','true',';','-depth','-print']]
+                cases += [[flag,'alias']+test+[act,fmt] for flag,test,act,fmt in itertools.product(
+                    ['-L','-H','-P'],[[],['-xtype','l'],['-type','f'],['-empty'],['-depth']],['-printf'],[r'%p %y %Y %l\n'])]
+                cases += [['tree','-follow','-print'],['tree','-maxdepth','1','-exec','true',';','-depth','-print']]
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]

@@ -9,6 +9,8 @@ pub struct Visit {
     name_from: u64
     /// The kernel's `DT_*` type, or 0 if nothing could tell.
     kind: u8
+    followed: bool = false
+    ignore_gone: bool = false
     depth: u64
     /// Length of the starting point this file is under.
     root_len: u64
@@ -66,6 +68,7 @@ pub fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs 
         std.os.Errno { code } => {
             v.stat_failed = true
             v.why = code
+            if code == 2 && v.depth > 0 && v.ignore_gone { return false }
             o.message(trouble(v.path, code, utf8), true)
             return false
         }
@@ -103,16 +106,18 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .FoldPath => e.texts[t.a].matches(v.path, true, utf8),
         .Type | .XType => {
             let kind: u8 = v.kind
-            if t.what is .XType && kind == textlib.DT_LNK {
-                let dir: std.os.DirFd = std.os.DirFd.from_raw(v.folder ?? -100)
-                let status: Option<std.sys.CStat> = try { .Some(dir.fstatat_bytes(v.relative(), 0)?) } catch {
-                    std.os.Errno { code } => {
-                        if code != 2 && code != 20 && code != 40 { o.message(trouble(v.path, code, utf8), true); kind = 0u8 }
-                        .None
+            if t.what is .XType {
+                if v.followed { kind = textlib.DT_LNK }
+                else if kind == textlib.DT_LNK {
+                    let st: std.sys.CStat = v.target() catch {
+                        std.os.Errno { code } => {
+                            if code == 2 || code == 20 || code == 40 { return (t.number & 1024) != 0 }
+                            o.message(trouble(v.path, code, utf8), true)
+                            return false
+                        }
                     }
+                    kind = kind_of_mode(std.sys.stat_mode(st))
                 }
-                let _ = dir.into_raw()
-                if status is .Some(st) { kind = kind_of_mode(std.sys.stat_mode(st)) }
             }
             (t.number & (1u64 << kind.to_u64())) != 0
         }
@@ -250,6 +255,25 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
     }
 }
 
+priv fn Visit.target(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let dir: std.os.DirFd = std.os.DirFd.from_raw(v.folder ?? -100)
+    let st: std.sys.CStat = dir.fstatat_bytes(v.relative(), 0) catch {
+        std.os.Errno { code } => { let _ = dir.into_raw(); fail std.os.Errno { code } }
+    }
+    let _ = dir.into_raw()
+    st
+}
+
+pub fn Visit.follow_link(mut v: Visit) needs { std.os.Libc } fails { std.os.Errno } {
+    let st: std.sys.CStat = v.target() catch { std.os.Errno { code } => {
+        if code == 2 || code == 20 { return }
+        fail std.os.Errno { code }
+    } }
+    v.kind = kind_of_mode(std.sys.stat_mode(st))
+    v.stat = .Some(st)
+    v.followed = true
+}
+
 priv fn Visit.relative(v: Visit) -> [u8] {
     v.path.view_range(if v.folder is .Some(_) { v.name_from } else { 0 }, v.path.len())
 }
@@ -291,7 +315,7 @@ priv fn put(mut data: std.bytes.Bytes, name: [u8], shown: bool, utf8: bool) {
 }
 
 /// `shown` on a terminal.
-priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) needs { textlib.Sys } {
+priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) needs { textlib.Sys, std.os.Libc } {
     match p.field {
         .Text => data.push_bytes(p.text),
         .Path => put(mut data, v.path, shown, utf8),
@@ -377,7 +401,17 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
             data.push_u64(n)
         }
         .Size => data.push_u64(v.size()),
-        .Kind => data.push_byte(match v.kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' }),
+        .Kind | .TargetKind => {
+            let kind: u8 = v.kind
+            if p.field is .TargetKind && kind == textlib.DT_LNK {
+                let st: std.sys.CStat = v.target() catch { std.os.Errno { code } => {
+                    data.push_byte(if code == 40 { 'L' } else if code == 2 || code == 20 { 'N' } else { '?' })
+                    return
+                } }
+                kind = kind_of_mode(std.sys.stat_mode(st))
+            }
+            data.push_byte(match kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' })
+        }
         .Depth => data.push_u64(v.depth),
     }
 }

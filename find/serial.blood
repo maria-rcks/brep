@@ -30,6 +30,7 @@ priv struct Open {
     path_len: u64
     name_from: u64
     kind: u8
+    followed: bool
     stat: Option<std.sys.CStat>
     depth: u64
 }
@@ -44,7 +45,7 @@ priv const HELD: u64 = 4
 priv const GONE: i32 = 2
 
 pub fn Expression.is_serial(e: Expression) -> bool {
-    if e.outputs.len() > 0 || e.depth_first || e.one_device || e.ignore_gone { return true }
+    if e.follow_root || e.outputs.len() > 0 || e.depth_first || e.one_device || e.ignore_gone { return true }
     e.changes()
 }
 
@@ -85,7 +86,7 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
     let slash: bool = v.path.byte(v.path.len() - 1) != '/'
     levels.push(Open {
         fd, device: std.sys.stat_dev(st), number: std.sys.stat_ino(st), list, next: 0, self_len: v.path.len(),
-        path_len: v.path.len() + (if slash { 1 } else { 0 }), name_from: v.name_from, kind: v.kind, stat: v.stat, depth: v.depth,
+        path_len: v.path.len() + (if slash { 1 } else { 0 }), name_from: v.name_from, kind: v.kind, followed: v.followed, stat: v.stat, depth: v.depth,
     })
     let open: u64 = 0
     for l in levels { if l.fd >= 0 { open += 1 } }
@@ -108,11 +109,14 @@ priv fn close_far(mut levels: Vec<Open>, keep: u64) -> bool needs { std.os.Libc 
 
 pub fn open_here(v: Visit) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = v.folder else {
-        let root: std.os.DirFd = textlib.open_folder(v.path, false)?
+        let root: std.os.DirFd = textlib.open_folder(v.path, v.followed)?
         return root.into_raw()
     }
     let parent: std.os.DirFd = std.os.DirFd.from_raw(fd)
-    let dir: std.os.DirFd = parent.open_dir_at_nofollow_bytes(v.path.view_range(v.name_from, v.path.len())) catch {
+    let name: [u8] = v.path.view_range(v.name_from, v.path.len())
+    let dir: std.os.DirFd = try {
+        if v.followed { parent.open_dir_at_bytes(name)? } else { parent.open_dir_at_nofollow_bytes(name)? }
+    } catch {
         std.os.Errno { code } => { let _ = parent.into_raw(); fail std.os.Errno { code } }
     }
     let _ = parent.into_raw()
@@ -129,6 +133,7 @@ priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut held: u64, mu
     let _ = r.turn(mut v, mut o, false)
     v.name_from = levels[top].name_from
     v.kind = levels[top].kind
+    v.followed = levels[top].followed
     v.stat = levels[top].stat
     v.stat_failed = false
     v.pruned = false
@@ -191,6 +196,7 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
             v.folder = .Some(levels[top].fd)
             v.place = .Some(levels[top].id())
             v.kind = e.kind
+            v.followed = false
             v.stat = .None
             v.stat_failed = false
             v.pruned = false
@@ -208,6 +214,12 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
                     if e.kind != textlib.DT_DIR || code == 13 || code == 2 { v.kind = textlib.DT_UNKNOWN }
                 }
             }
+        }
+        if !fresh && r.expression.follow && v.kind == textlib.DT_LNK {
+            v.follow_link() catch { std.os.Errno { code } => {
+                o.message(trouble(v.path, code, r.utf8), true)
+                continue
+            } }
         }
         if !fresh && v.kind == textlib.DT_DIR {
             if v.id() is .Some(id) {

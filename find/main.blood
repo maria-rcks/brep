@@ -31,7 +31,15 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     let utf8: bool = locale.utf8
     if locale.sorts { for a in args { if textlib.has_order(a) { fail Defer {} } } }
     let i: u64 = 0
-    if i < args.len() && std.bytes.eq(args[i], b"-P") { i += 1 }
+    let follow: bool = false
+    let roots_only: bool = false
+    while i < args.len() {
+        if std.bytes.eq(args[i], b"-L") { follow = true; roots_only = false }
+        else if std.bytes.eq(args[i], b"-H") { follow = false; roots_only = true }
+        else if std.bytes.eq(args[i], b"-P") { follow = false; roots_only = false }
+        else { break }
+        i += 1
+    }
     let roots: Vec<std.bytes.Bytes> = []
     while i < args.len() {
         let a: [u8] = args[i].view_of()
@@ -41,6 +49,12 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
         i += 1
     }
     let expression: Expression = read_expression(args, i, roots, utf8)?
+    expression.follow = expression.follow || follow
+    expression.follow_root = expression.follow || roots_only
+    if expression.follow_root && expression.changes() {
+        std.os.write_stderr("find: following links with command or delete actions is unsupported\n")
+        textlib.Sys.exit_now(1)
+    }
     for c in expression.commands { if c.in_folder { check_path(utf8, c.asks) } }
     if expression.files_from is .Some(source) {
         if roots.len() != 0 { fail Defer {} }
