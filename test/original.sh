@@ -47,8 +47,9 @@ with tempfile.TemporaryDirectory() as work:
                 cases=[['tree']+d+t+a for d,t,a in itertools.product([[],['-maxdepth','1'],['-depth']],
                     [[],['-name','*'],['-name',r'a\*'],['-path','*/sub/*'],['-type','f'],['-type','f,d'],['-perm','-400'],['-perm','/111'],['-uid',str(os.getuid())],['-gid','+0'],['-inum','+1'],['-readable'],['-writable'],['-executable'],
                     ['-ctime','0'],['-amin','-5'],['-cmin','-5'],['-empty'],['-samefile','tree/a'],['-newer','tree/a'],
-                    ['-xtype','f'],['-xtype','l'],['-lname','a'],['-ilname','MISS*']],
-                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l\n']])]
+                    ['-xtype','f'],['-xtype','l'],['-lname','a'],['-ilname','MISS*'],['-xdev'],['-mount'],['-links','1'],['-ignore_readdir_race'],
+                    ['-noignore_readdir_race'],['-warn'],['-nowarn'],['-false',',','-true']],
+                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@\n']])]
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]
@@ -56,7 +57,23 @@ with tempfile.TemporaryDirectory() as work:
                 for i in range(720): Path('many',str(i)+'x'*200).touch()
                 cases += [['many','-type','f',cmd,'sh','-c','echo "$#"','_', '{}','+'] for cmd in ['-exec','-execdir']]
                 cases += [['delete','-depth','-print','-delete']]
+                Path('roots').write_bytes(b'tree/a\0tree/sub/-x\ny\0')
+                cases.append(['-files0-from','roots','-print0'])
             bad=0
+            extras=[]
+            if name=='grep':
+                extras += [(['--color=always','-ino','foo','tree/a'],settings) for settings in
+                           [dict(GREP_COLOR='36'),dict(GREP_COLORS='mt=01;36:ne:ln=35'),dict(GREP_COLOR='33',GREP_COLORS='mt=32')]]
+                extras += [(['foo','-n','tree/a'],dict(POSIXLY_CORRECT='1')),(['-f','-','tree/a'],{})]
+            else:
+                extras += [(['tree','-maxdepth','0','-execdir','true','{}',';'],dict(PATH=path)) for path in
+                           ['','.:/usr/bin','/usr/bin:','/usr/bin::/bin','relative:/bin']]
+            for args,settings in extras:
+                got=[]
+                for path in ['/usr/bin/'+name,exe]:
+                    p=subprocess.run([name]+args,executable=path,env=env|settings,input=b'foo\n',capture_output=True,timeout=10)
+                    got.append((p.returncode,p.stdout,p.stderr))
+                if got[0]!=got[1]: bad+=1; print(args,settings,got)
             for args in cases:
                 def run(path):
                     if args[0]=='delete':
@@ -80,7 +97,7 @@ with tempfile.TemporaryDirectory() as work:
                     actual.append((p.returncode,p.stderr))
                 os.close(wr)
                 if actual[0]!=actual[1]: bad+=1; print('pipe',args,actual)
-            print(name,len(cases)+len(pipe_cases),'differences',bad,'handoffs',len(trap.read_bytes().splitlines()) if trap.exists() else 0,flush=True)
+            print(name,len(cases)+len(pipe_cases)+len(extras),'differences',bad,'handoffs',len(trap.read_bytes().splitlines()) if trap.exists() else 0,flush=True)
             if bad or trap.exists(): failed=True
             trap.unlink(missing_ok=True)
         finally: os.unlink(f.name)

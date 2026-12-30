@@ -1,2 +1,24 @@
-/// Native argument diagnostics.
+/// Read an input list without converting file names to strings.
 namespace textlib
+
+pub fn read_list(path: [u8]) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let input: bool = std.bytes.eq(path, b"-")
+    let fd: i32 = if input { 0 } else { open_path(path, 0x80000)? }
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        let at: u64 = data.len()
+        data.resize(at + 16384, 0)
+        let n: i64 = std.os.Libc.read(fd, mut data.slice_mut(at, at + 16384)) catch {
+            std.os.Errno { code } => {
+                data.truncate(at)
+                if code == 4 { continue }
+                if !input { std.os.close_quiet(std.os.from_raw(fd)) }
+                fail std.os.Errno { code }
+            }
+        }
+        data.truncate(at + n.to_u64())
+        if n == 0 { break }
+    }
+    if !input { std.os.close_quiet(std.os.from_raw(fd)) }
+    data
+}

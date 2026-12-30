@@ -251,7 +251,7 @@ priv fn Expression.is_wanted(e: Expression, i: u64, mut v: Visit, mut o: textlib
 }
 
 /// `-delete`, always through the open folder that the file is in: its path could lead elsewhere by now.
-pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
+pub fn Visit.delete(v: Visit, utf8: bool, ignore_gone: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
     if std.bytes.eq(v.path, b".") { return true }
     // What was printed goes out first. When that fails, or the reader is gone, nothing more is deleted.
     o.settle_up()
@@ -267,7 +267,7 @@ pub fn Visit.delete(v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { st
             if code == IS_FOLDER && v.kind != textlib.DT_DIR { code = textlib.delete_in(folder, name, 1) }
         } catch { std.Malformed { .. } => {} }
     }
-    if code == 0 { return true }
+    if code == 0 || (ignore_gone && code == 2 && v.depth > 0) { return true }
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
     t.push_str("find: cannot delete ")
     textlib.push_quoted(mut t, v.path, utf8)

@@ -6,7 +6,7 @@ namespace gnufind
 pub struct Defer {}
 
 @derive(Copy, Eq)
-pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Uid, Gid, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
+pub enum Test { True, False, And, Or, Comma, Not, Name, FoldName, Path, FoldPath, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Links, Uid, Gid, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
 
 @derive(Copy, Eq)
 pub enum Compare { Less, Equal, More }
@@ -24,7 +24,7 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
@@ -39,6 +39,9 @@ pub struct Expression {
     pending: Pending
     /// The folder that find began in, open, or -1.
     home: i32 = -1
+    files_from: Option<std.bytes.Bytes> = .None
+    one_device: bool = false
+    ignore_gone: bool = false
     /// Messages, and so answers, are those of en_US.
     english: bool = false
     /// One file at a time: see [[Expression.is_serial]].
@@ -73,7 +76,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     if from == args.len() {
         e.root = e.add(Term { what: .True })
     } else {
-        e.root = e.either(mut r)?
+        e.root = e.sequence(mut r)?
         if r.at < args.len() { fail Defer {} }
     }
     for i in 0..e.terms.len() {
@@ -112,7 +115,7 @@ priv fn Expression.keeps_order(e: Expression, at: u64) -> bool {
     let t: Term = e.terms[at]
     match t.what {
         .And => e.keeps_order(t.a) && e.keeps_order(t.b) && !(e.acts(t.a, false) && !e.acts(t.b, true)),
-        .Or => e.keeps_order(t.a) && e.keeps_order(t.b),
+        .Or | .Comma => e.keeps_order(t.a) && e.keeps_order(t.b),
         .Not => e.keeps_order(t.a),
         _ => true,
     }
@@ -122,7 +125,7 @@ priv fn Expression.keeps_order(e: Expression, at: u64) -> bool {
 priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
     let t: Term = e.terms[at]
     match t.what {
-        .And | .Or => if wholly { e.acts(t.a, true) && e.acts(t.b, true) } else { e.acts(t.a, false) || e.acts(t.b, false) },
+        .And | .Or | .Comma => if wholly { e.acts(t.a, true) && e.acts(t.b, true) } else { e.acts(t.a, false) || e.acts(t.b, false) },
         .Not => e.acts(t.a, wholly),
         .Print | .Print0 | .Printf | .Prune | .Quit | .Exec | .Delete => true,
         _ => false,
@@ -137,6 +140,12 @@ priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
 /// sight of an action when a test behind it moves, and then puts even more before it. That is left to it.
 priv fn Expression.sorted(mut e: Expression, at: u64, inside: bool) -> u64 fails { Defer } {
     let t: Term = e.terms[at]
+    if t.what is .Comma {
+        let left: u64 = e.sorted(t.a, false)?
+        let right: u64 = e.sorted(t.b, false)?
+        e.terms[at] = Term { what: .Comma, a: left, b: right }
+        return at
+    }
     if t.what is .Not {
         let a: u64 = e.sorted(t.a, true)?
         e.terms[at] = Term { what: .Not, a }
@@ -201,6 +210,16 @@ priv fn is_either(w: [u8]) -> bool { std.bytes.eq(w, b"-o") || std.bytes.eq(w, b
 
 priv fn is_both(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-and") }
 
+priv fn Expression.sequence(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+    let left: u64 = e.either(mut r)?
+    while std.bytes.eq(r.word(), b",") {
+        r.at += 1
+        let right: u64 = e.either(mut r)?
+        left = e.add(Term { what: .Comma, a: left, b: right })
+    }
+    left
+}
+
 priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
     let left: u64 = e.both(mut r)?
     while is_either(r.word()) {
@@ -214,7 +233,7 @@ priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer
 
 priv fn Expression.both(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
     let left: u64 = e.one(mut r)?
-    while r.at < r.args.len() && !is_either(r.word()) && !std.bytes.eq(r.word(), b")") {
+    while r.at < r.args.len() && !is_either(r.word()) && !std.bytes.eq(r.word(), b")") && !std.bytes.eq(r.word(), b",") {
         if is_both(r.word()) { r.begin()?; r.at += 1 }
         let right: u64 = e.one(mut r)?
         left = e.add(Term { what: .And, a: left, b: right })
@@ -250,7 +269,7 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         return e.add(Term { what: .Not, a })
     }
     if std.bytes.eq(w, b"(") {
-        let a: u64 = e.either(mut r)?
+        let a: u64 = e.sequence(mut r)?
         if !std.bytes.eq(r.next()?, b")") { fail Defer {} }
         return a
     }
@@ -306,9 +325,9 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
             e.formats.push(f)
             e.add(Term { what: .Printf, a: e.formats.len() - 1 })
         }
-        "-inum" | "-uid" | "-gid" => {
+        "-inum" | "-links" | "-uid" | "-gid" => {
             let (compare, digits) = compared(r.next()?)
-            let what: Test = if name == "-inum" { .Inode } else if name == "-uid" { .Uid } else { .Gid }
+            let what: Test = if name == "-inum" { .Inode } else if name == "-links" { .Links } else if name == "-uid" { .Uid } else { .Gid }
             e.add(Term { what, compare, number: size_number(digits)? })
         }
         "-perm" => {
@@ -324,6 +343,14 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
             }
             e.add(Term { what: .Perm, compare, number: mode })
         }
+        "-files0-from" => {
+            if e.files_from is .Some(_) { fail Defer {} }
+            e.files_from = .Some(std.bytes.Bytes.from_vec(r.next()?))
+            e.add(Term { what: .True })
+        }
+        "-warn" | "-nowarn" => { e.typed = name == "-warn"; e.add(Term { what: .True }) }
+        "-ignore_readdir_race" | "-noignore_readdir_race" => { e.ignore_gone = name == "-ignore_readdir_race"; e.add(Term { what: .True }) }
+        "-mount" | "-xdev" => { e.one_device = true; e.add(Term { what: .True }) }
         "-noleaf" => e.add(Term { what: .True }),
         "-size" => e.size(r.next()?)?,
         "-mtime" | "-ctime" | "-atime" => e.age(r.next()?, 86400, time_kind(name))?,
@@ -352,17 +379,33 @@ priv fn Expression.command(mut e: Expression, mut r: Reader, in_folder: bool, as
     e.add(Term { what: .Exec, a: e.commands.len() - 1 })
 }
 
-/// Whether `PATH` never means the folder at hand, where `-execdir` could run anybody's program.
-pub fn is_safe_path() -> bool needs { std.sys.Env } {
-    let v: std.bytes.Bytes = std.bytes.Bytes.new()
-    if std.os.env_bytes("PATH") is .Some(p) { v.push_bytes(p) } else { return true }
+/// Check every component before starting a walk that may run commands.
+pub fn check_path(utf8: bool, asks: bool) needs { std.sys.Env, textlib.Sys } {
+    let .Some(v) = std.os.env_bytes("PATH") else { return }
     let at: u64 = 0
     while at <= v.len() {
         let end: u64 = std.bytes.find_byte(v, at, v.len(), ':')
-        if end == at || v.byte(at) != '/' { return false }
+        if end == at || v.byte(at) != '/' {
+            let entry: [u8] = v.view_range(at, end)
+            let msg: std.bytes.Bytes = std.bytes.Bytes.new()
+            let here: bool = at == end || std.bytes.eq(entry, b".")
+            if here { msg.push_str("find: The current directory") } else {
+                msg.push_str("find: The relative path ")
+                textlib.push_quoted(mut msg, entry, utf8)
+            }
+            msg.push_str(" is included in the PATH environment variable, which is insecure in combination with the ")
+            msg.push_str(if asks { "-okdir" } else { "-execdir" })
+            msg.push_str(" action of find.  Please remove ")
+            msg.push_str(if here { "the current directory from your " } else { "that entry from " })
+            msg.push_byte('$')
+            msg.push_str("PATH")
+            if here { msg.push_str(" (that is, remove \".\", doubled colons, or leading or trailing colons)") }
+            msg.push_byte('\n')
+            let _ = textlib.ask_stderr(msg)
+            textlib.Sys.exit_now(1)
+        }
         at = end + 1
     }
-    true
 }
 
 /// What the original says about a global option behind other arguments.
@@ -501,6 +544,12 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         i += 1
         if c == '%' { text.push_byte('%'); continue }
         let field: Field = match c {
+            'n' => .Links,
+            'A' | 'T' | 'C' => {
+                if i == v.len() || v[i] != '@' { fail Defer {} }
+                i += 1
+                if c == 'A' { .Accessed } else if c == 'T' { .Modified } else { .Changed }
+            }
             'l' => .Link, 'H' => .Root, 'i' => .Inode, 'D' => .Device,
             'U' => .Uid, 'G' => .Gid, 'b' => .Blocks, 'k' => .KBytes, 'm' => .Mode,
             'p' => .Path,

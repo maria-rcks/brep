@@ -93,6 +93,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .True => true,
         .False => false,
         .And => e.holds(t.a, mut v, utf8, mut o) && e.holds(t.b, mut v, utf8, mut o),
+        .Comma => { let _ = e.holds(t.a, mut v, utf8, mut o); e.holds(t.b, mut v, utf8, mut o) }
         .Or => e.holds(t.a, mut v, utf8, mut o) || e.holds(t.b, mut v, utf8, mut o),
         .Not => !e.holds(t.a, mut v, utf8, mut o),
         .Name => e.texts[t.a].matches(v.name(), false, utf8),
@@ -141,7 +142,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             if list.error != 0 { o.message(trouble(v.path, list.error, utf8), true); return false }
             list.entries.len() == 0
         }
-        .Inode | .Uid | .Gid | .Perm => {
+        .Inode | .Links | .Uid | .Gid | .Perm => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
             if t.what is .Perm {
@@ -152,7 +153,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
                     .Less => t.number == 0 || (mode & t.number) != 0,
                 }
             }
-            let n: u64 = if t.what is .Inode { std.sys.stat_ino(st) } else if t.what is .Uid { std.sys.stat_uid(st).to_u64() } else { std.sys.stat_gid(st).to_u64() }
+            let n: u64 = if t.what is .Inode { std.sys.stat_ino(st) } else if t.what is .Links { std.sys.stat_nlink(st) } else if t.what is .Uid { std.sys.stat_uid(st).to_u64() } else { std.sys.stat_gid(st).to_u64() }
             match t.compare { .More => n > t.number, .Less => n < t.number, .Equal => n == t.number }
         }
         .Size => {
@@ -185,7 +186,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 let f: Field = e.formats[t.a][i].field
-                if f is .Size | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
+                if f is .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
             for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o, e.shown, utf8) }
             if e.shown { o.room() } else if e.serial { o.spill() }
@@ -200,7 +201,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         }
         .Quit => { v.quit = true; true }
         .Exec => e.run(t.a, mut v, utf8, mut o),
-        .Delete => v.delete(utf8, mut o),
+        .Delete => v.delete(utf8, e.ignore_gone, mut o),
     }
 }
 
@@ -268,10 +269,27 @@ priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: b
         }
         .Link => { let target: std.bytes.Bytes = v.link(utf8, mut o); put(mut o, target, shown, utf8) }
         .Root => put(mut o, v.path.view_range(0, v.root_len), shown, utf8),
-        .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode => {
+        .Modified | .Accessed | .Changed => {
+            let .Some(st) = v.stat else { return }
+            let tm: std.os.Timespec = if p.field is .Accessed { std.sys.stat_atime(st) } else if p.field is .Changed { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
+            let seconds: i64 = tm.sec
+            let nanos: i64 = tm.nsec
+            if seconds < 0 {
+                o.data.push_byte('-')
+                seconds = 0 - seconds
+                if nanos != 0 { seconds -= 1; nanos = 1000000000 - nanos }
+            }
+            o.data.push_u64(seconds.to_u64())
+            o.data.push_byte('.')
+            let place: u64 = 100000000
+            while place > 0 { o.data.push_byte('0' + ((nanos.to_u64() / place) % 10).to_u8()); place /= 10 }
+            o.data.push_byte('0')
+        }
+        .Links | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode => {
             let .Some(st) = v.stat else { return }
             let n: u64 = match p.field {
                 .Inode => std.sys.stat_ino(st),
+                .Links => std.sys.stat_nlink(st),
                 .Device => std.sys.stat_dev(st),
                 .Uid => std.sys.stat_uid(st).to_u64(),
                 .Gid => std.sys.stat_gid(st).to_u64(),

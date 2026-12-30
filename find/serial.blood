@@ -44,7 +44,7 @@ priv const HELD: u64 = 4
 priv const GONE: i32 = 2
 
 pub fn Expression.is_serial(e: Expression) -> bool {
-    if e.depth_first { return true }
+    if e.depth_first || e.one_device || e.ignore_gone { return true }
     e.changes()
 }
 
@@ -158,6 +158,7 @@ priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut held: u64, mu
 /// Walks the starting point in `v`.
 pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression needs { std.os.Libc, textlib.Sys } {
     let deep: bool = r.expression.depth_first
+    let device: u64 = match v.stat { .Some(st) => std.sys.stat_dev(st), .None => 0 }
     v.pending = std.mem.replace(mut r.expression.pending, Pending.new())
     let levels: Vec<Open> = []
     let more: bool = true
@@ -198,6 +199,7 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
                 // The original looks at it first, then lets waiting programs run, and then speaks.
                 let _ = r.turn(mut v, mut o, false)
                 if v.stat is .Some(st) { v.kind = kind_of_mode(std.sys.stat_mode(st)) } else {
+                    if code == GONE && r.expression.ignore_gone { continue }
                     v.stat_failed = true
                     v.why = code
                     o.message(trouble(v.path, code, r.utf8), true)
@@ -222,6 +224,9 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
         more = r.turn(mut v, mut o, !deep)
         if more {
             let inside: bool = v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && (deep || !v.pruned)
+            if inside && r.expression.one_device {
+                if v.stat is .Some(st) { inside = std.sys.stat_dev(st) == device }
+            }
             let opened: bool = inside && r.open(mut v, mut levels, mut o)
             if opened && levels.len() > 1 && held < HELD { held += 1 }
             if !opened && deep { more = r.turn(mut v, mut o, true) }
