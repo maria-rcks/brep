@@ -18,7 +18,7 @@ priv const MAX_PATTERN: u64 = 20000
 pub enum Syntax { Basic, Extended, Fixed }
 
 @derive(Copy, Eq)
-pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, WordStart, WordEnd, BeginGroup, EndGroup, Reference }
+pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, NonEdge, WordStart, WordEnd, LeftClear, RightClear, BeginGroup, EndGroup, Reference }
 
 /// `Char`: `a` is the character. `Set`: `a` is its index. `Cat` and `Alt`: `a` and `b` are nodes.
 /// `Repeat`: `a` is a node, repeated `lo` to `hi` times ([[NONE]] for no limit).
@@ -57,6 +57,7 @@ pub struct Tree {
     /// Holds `i` or `s`, whose other cases include `ı` and `ſ`.
     odd_case: bool
     captures: bool = false
+    word: bool = false
 }
 
 priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool, groups: u32 = 0u32, closed: u32 = 0u32 }
@@ -95,6 +96,18 @@ pub fn read_patterns(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold
     t
 }
 
+/// -w only checks the text outside the match. Punctuation may match too.
+pub fn Tree.whole_word(mut t: Tree) {
+    let left: u32 = t.node(Node { kind: .LeftClear })
+    let right: u32 = t.node(Node { kind: .RightClear })
+    let inner: u32 = t.join(left, t.root)
+    t.root = t.join(inner, right)
+    t.word = true
+    t.edges = true
+    t.wide = true
+    t.all_literal = false
+}
+
 priv fn Tree.node(mut t: Tree, n: Node) -> u32 {
     t.nodes.push(n)
     (t.nodes.len() - 1).to_u32()
@@ -121,7 +134,7 @@ priv fn Tree.has_anchor(t: Tree, root: u32) -> bool {
         if at == NONE { break }
         let n: Node = t.nodes[at.to_u64()]
         match n.kind {
-            .LineStart | .LineEnd | .Edge | .WordStart | .WordEnd => return true,
+            .LineStart | .LineEnd | .Edge | .NonEdge | .WordStart | .WordEnd => return true,
             .Cat | .Alt => {
                 work.push(n.a)
                 work.push(n.b)
@@ -282,18 +295,17 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                     continue
                 }
                 if lo > MAX_REPEAT || (hi != NONE && (hi > MAX_REPEAT || hi < lo)) { fail Defer {} }
-                // glibc drops the piece, and then reads the rest of the pattern in another way.
-                if hi == 0u32 { fail Defer {} }
+                if hi == 0u32 { last = t.node(Node { kind: .Empty }); r.at = after; continue }
                 if t.has_anchor(last) { fail Defer {} }
                 last = t.node(Node { kind: .Repeat, a: last, lo, hi })
                 r.at = after
                 continue
             }
             if !repeatable {
-                if !(r.syntax is .Basic && tok is .Star) { fail Defer {} }
-                r.at += 1
+                if !(r.syntax is .Basic) { fail Defer {} }
+                r.at += width
                 done = t.join(done, last)
-                last = t.char(42u32)
+                last = t.char(if tok is .Star { 42u32 } else if tok is .Plus { 43u32 } else { 63u32 })
                 repeatable = true
                 first = false
                 continue
@@ -433,7 +445,7 @@ priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
         r.at += 1
         return (t.node(Node { kind: .Reference, a: group }), true)
     }
-    if c == '`' || c == '\'' || c == 'B' || c >= 128u8 { fail Defer {} }
+    if c == '`' || c == '\'' || c >= 128u8 { fail Defer {} }
     if c == '{' || c == '}' {
         if r.syntax is .Basic { fail Defer {} }
     }
@@ -444,12 +456,12 @@ priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
         t.sets.push(CharSet { neg: c == 'W' || c == 'S', classes, lo: [], hi: [] })
         return (t.node(Node { kind: .Set, a: (t.sets.len() - 1).to_u32() }), true)
     }
-    if c == 'b' || c == '<' || c == '>' {
+    if c == 'b' || c == 'B' || c == '<' || c == '>' {
         r.at += 1
         t.edges = true
         t.anchors = true
         t.wide = true
-        let kind: Kind = if c == 'b' { .Edge } else if c == '<' { .WordStart } else { .WordEnd }
+        let kind: Kind = if c == 'b' { .Edge } else if c == 'B' { .NonEdge } else if c == '<' { .WordStart } else { .WordEnd }
         return (t.node(Node { kind }), false)
     }
     // With `-i`, GNU grep finds the exact text of `\a` differently from that of `a`.
@@ -648,6 +660,8 @@ priv fn Tree.write(t: Tree, at: u32, reading: Reading, fold: bool, mut out: std.
         .LineStart => out.push_byte('^'),
         .LineEnd => out.push_byte('$'),
         .Edge => out.push_str("\\b"),
+        .NonEdge => out.push_str("\\B"),
+        .LeftClear | .RightClear => {},
         .WordStart => out.push_str("\\b{start}"),
         .BeginGroup | .EndGroup | .Reference => {},
         .WordEnd => out.push_str("\\b{end}"),

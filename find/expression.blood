@@ -6,7 +6,7 @@ namespace gnufind
 pub struct Defer {}
 
 @derive(Copy, Eq)
-pub enum Test { True, False, And, Or, Comma, Not, Name, FoldName, Path, FoldPath, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Links, Uid, Gid, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
+pub enum Test { True, False, And, Or, Comma, Not, Name, FoldName, Path, FoldPath, Regex, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Links, Uid, Gid, NoUser, NoGroup, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
 
 @derive(Copy, Eq)
 pub enum Compare { Less, Equal, More }
@@ -24,7 +24,7 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
@@ -32,6 +32,10 @@ pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, a
 pub struct Piece { field: Field, text: std.bytes.Bytes }
 
 pub struct Expression {
+    users: Vec<Account>
+    groups: Vec<Account>
+    patterns: Vec<regex.Matcher>
+    extended: bool = false
     terms: Vec<Term>
     texts: Vec<textlib.Glob>
     formats: Vec<Vec<Piece>>
@@ -71,7 +75,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
+    let e: Expression = Expression { users: [], groups: [], patterns: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
     let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
     if from == args.len() {
         e.root = e.add(Term { what: .True })
@@ -79,8 +83,23 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
         e.root = e.sequence(mut r)?
         if r.at < args.len() { fail Defer {} }
     }
+    let users: bool = false
+    let groups: bool = false
+    for term in e.terms {
+        if term.what is .NoUser || (term.what is .Uid && term.b > 0) { users = true }
+        if term.what is .NoGroup || (term.what is .Gid && term.b > 0) { groups = true }
+    }
+    for pieces in e.formats { for piece in pieces {
+        if piece.field is .User { users = true }
+        if piece.field is .Group { groups = true }
+    } }
+    if users { e.users = accounts(b"/etc/passwd")? }
+    if groups { e.groups = accounts(b"/etc/group")? }
     for i in 0..e.terms.len() {
         let t: Term = e.terms[i]
+        if t.b > 0 && (t.what is .Uid | .Gid) {
+            e.terms[i].number = if t.what is .Uid { account_id(e.users, args[t.b])? } else { account_id(e.groups, args[t.b])? }
+        }
         if t.what is .Same | .Newer {
             let st: std.sys.CStat = textlib.stat_path(args[t.b]) catch {
                 std.os.Errno { code } => {
@@ -98,7 +117,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
             }
         }
     }
-    if !e.keeps_order(e.root) { fail Defer {} }
+    if e.changes() && !e.keeps_order(e.root) { fail Defer {} }
     e.root = e.sorted(e.root, false)?
     // With `-delete` alone the original refuses `-prune`, which does nothing when folders come last.
     if e.depth_first && !e.asked_depth { for t in e.terms { if t.what is .Prune { fail Defer {} } } }
@@ -174,7 +193,7 @@ priv fn Expression.sorted(mut e: Expression, at: u64, inside: bool) -> u64 fails
             order.push(q)
             acted = true
         } else if e.is_free(q) {
-            if inside && acted && later.len() > 0 { fail Defer {} }
+            if inside && acted && later.len() > 0 && e.changes() { fail Defer {} }
             order.push(q)
         } else { later.push(q) }
     }
@@ -282,6 +301,25 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-ipath" | "-iwholename" => e.pattern(.FoldPath, name, r.next()?, r.roots, r.utf8)?,
         "-lname" => e.pattern(.Link, name, r.next()?, r.roots, r.utf8)?,
         "-ilname" => e.pattern(.FoldLink, name, r.next()?, r.roots, r.utf8)?,
+        "-nouser" => e.add(Term { what: .NoUser }),
+        "-nogroup" => e.add(Term { what: .NoGroup }),
+        "-user" | "-group" => {
+            let index: u64 = r.at
+            let _ = r.next()?
+            e.add(Term { what: if name == "-user" { .Uid } else { .Gid }, b: index })
+        }
+        "-regextype" => {
+            let syntax: Vec<u8> = r.next()?
+            if std.bytes.eq(syntax, b"emacs") || std.bytes.eq(syntax, b"findutils-default") { e.extended = false }
+            else if std.bytes.eq(syntax, b"posix-extended") { e.extended = true }
+            else { fail Defer {} }
+            e.add(Term { what: .True })
+        }
+        "-regex" | "-iregex" => {
+            let pattern: Vec<u8> = r.next()?
+            e.patterns.push(path_regex(pattern, e.extended, name == "-iregex", r.utf8)?)
+            e.add(Term { what: .Regex, a: e.patterns.len() - 1 })
+        }
         "-empty" => e.add(Term { what: .Empty }),
         "-readable" | "-writable" | "-executable" => e.add(Term { what: .Access, number: if name == "-readable" { 4 } else if name == "-writable" { 2 } else { 1 } }),
         "-newer" | "-cnewer" | "-anewer" | "-samefile" => {
@@ -544,7 +582,7 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         i += 1
         if c == '%' { text.push_byte('%'); continue }
         let field: Field = match c {
-            'n' => .Links,
+            'u' => .User, 'g' => .Group, 'n' => .Links,
             'A' | 'T' | 'C' => {
                 if i == v.len() || v[i] != '@' { fail Defer {} }
                 i += 1
@@ -568,4 +606,64 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
     }
     if text.len() > 0 { out.push(Piece { field: .Text, text }) }
     out
+}
+
+pub struct Account { name: Vec<u8>, id: u64 }
+
+/// Load each local name database once, before any workers start.
+priv fn accounts(path: [u8]) -> Vec<Account> needs { std.os.Libc } fails { Defer } {
+    let data: std.bytes.Bytes = textlib.read_list(path) catch { std.os.Errno { .. } => fail Defer {} }
+    let result: Vec<Account> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end: u64 = std.bytes.find_byte(data, at, data.len(), '\n')
+        let name: u64 = std.bytes.find_byte(data, at, end, ':')
+        if name < end && name > at {
+            let password: u64 = std.bytes.find_byte(data, name + 1, end, ':')
+            if password < end {
+                let stop: u64 = std.bytes.find_byte(data, password + 1, end, ':')
+                let id: u64 = size_number(data.view_range(password + 1, stop))?
+                result.push(Account { name: data.view_range(at, name).to_vec(), id })
+            }
+        }
+        at = end + 1
+    }
+    result
+}
+
+priv fn account_id(entries: [Account], value: [u8]) -> u64 fails { Defer } {
+    for entry in entries { if std.bytes.eq(entry.name, value) { return entry.id } }
+    size_number(value)?
+}
+
+/// Find matches a whole path. Its default Emacs syntax quotes grouping and
+/// alternation, and treats braces as literals. Reject engine-specific escapes.
+priv fn path_regex(pattern: [u8], extended: bool, fold: bool, utf8: bool) -> regex.Matcher fails { Defer } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    if fold { text.push_str("(?i)") }
+    if extended { text.push_str("(?s)") }
+    text.push_str("^(?:")
+    let i: u64 = 0
+    let bracket: bool = false
+    while i < pattern.len {
+        let c: u8 = pattern[i]
+        i += 1
+        if c == '\\' {
+            if i == pattern.len || bracket { fail Defer {} }
+            let d: u8 = pattern[i]
+            i += 1
+            if (d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') { fail Defer {} }
+            if extended || !(d == '(' || d == ')' || d == '|') { text.push_byte('\\') }
+            text.push_byte(d)
+            continue
+        }
+        if c == '[' { if bracket { fail Defer {} }; bracket = true }
+        if c == ']' { bracket = false }
+        if !bracket && !extended && (c == '(' || c == ')' || c == '|' || c == '{' || c == '}') { text.push_byte('\\') }
+        if c == '?' && i >= 2 && pattern[i - 2] == '(' { fail Defer {} }
+        text.push_byte(c)
+    }
+    text.push_str(")$")
+    let source: str = std.bytes.to_str(text) catch { std.Malformed { .. } => fail Defer {} }
+    regex.Matcher.compile(source, unicode: utf8, longest: true, budget: .Runtime) catch { regex.Refused { .. } => fail Defer {} }
 }

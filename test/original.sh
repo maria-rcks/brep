@@ -2,7 +2,7 @@
 # Compare both programs with GNU, trapping even absolute handoffs in older builds.
 set -eu
 exec uv run --no-project python - "$1" <<'PY'
-import os, subprocess, sys, tempfile, itertools
+import os, subprocess, sys, tempfile, itertools, pwd, grp
 from pathlib import Path
 tools = Path(sys.argv[1]).resolve()
 failed = False
@@ -31,8 +31,8 @@ with tempfile.TemporaryDirectory() as work:
             if name=='grep':
                 Path('refs').write_text('aa\nbaaa\nababc\nfoo foo\nfoO fOO\nÉééé\nabab\nxxaa\naabbccddeeffgghhii\n')
                 cases=[opts+[pat]+files for opts,pat,files in itertools.product(
-                    [[],['-n'],['-v'],['-E'],['-c'],['-i'],['-A','1'],['-o'],['-q'],['-ino'],['-rl']],
-                    ['foo','été',r'\<foo\>','s','missing'],[['tree/a'],['tree/sub/b'],['tree/a','tree/sub/b'],['tree']])]
+                    [[],['-n'],['-v'],['-E'],['-c'],['-i'],['-A','1'],['-o'],['-q'],['-ino'],['-rl'],['-w'],['-iwno']],
+                    ['foo','été',r'\<foo\>','s','missing',r'\Boo',r'\+',r'[a-z]\{0\}'],[['tree/a'],['tree/sub/b'],['tree/a','tree/sub/b'],['tree']])]
                 cases += [['-F']+sum((['-e',str(i)] for i in range(80)),[])+['tree/a']]
                 cases += [opts+[pat,'refs'] for opts,pat in itertools.product(
                     [['-E'],['-Eo'],['-Eic'],['-Eino'],['-Ex'],['-Ev']],
@@ -48,8 +48,9 @@ with tempfile.TemporaryDirectory() as work:
                     [[],['-name','*'],['-name',r'a\*'],['-path','*/sub/*'],['-type','f'],['-type','f,d'],['-perm','-400'],['-perm','/111'],['-uid',str(os.getuid())],['-gid','+0'],['-inum','+1'],['-readable'],['-writable'],['-executable'],
                     ['-ctime','0'],['-amin','-5'],['-cmin','-5'],['-empty'],['-samefile','tree/a'],['-newer','tree/a'],
                     ['-xtype','f'],['-xtype','l'],['-lname','a'],['-ilname','MISS*'],['-xdev'],['-mount'],['-links','1'],['-ignore_readdir_race'],
-                    ['-noignore_readdir_race'],['-warn'],['-nowarn'],['-false',',','-true']],
-                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@\n']])]
+                    ['-noignore_readdir_race'],['-warn'],['-nowarn'],['-false',',','-true'],['-user',pwd.getpwuid(os.getuid()).pw_name],['-group',grp.getgrgid(os.getgid()).gr_name],
+                    ['-nouser'],['-nogroup'],['-regex','.*a'],['-iregex','.*A'],['-regex',r'.*/\(a\|link\)'],['-regextype','posix-extended','-regex','.*/(a|link)']],
+                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@%u%g\n']])]
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]

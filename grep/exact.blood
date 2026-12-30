@@ -246,6 +246,9 @@ priv fn check(kind: Kind, line: [u8], at: u64, utf8: bool) -> bool {
     let after: bool = word_at(line, at, utf8)
     match kind {
         .Edge => before != after,
+        .NonEdge => before == after,
+        .LeftClear => !before,
+        .RightClear => !after,
         .WordStart => !before && after,
         .WordEnd => before && !after,
         _ => true,
@@ -315,11 +318,11 @@ priv fn set_has(set: CharSet, c: u32, fold: bool, utf8: bool) -> bool {
 priv fn lists(set: CharSet, c: u32, utf8: bool) -> bool {
     if c < 128u32 { return ascii_in_set(set, c) }
     // In the C locale a byte past ASCII is in no class.
-    if !utf8 { return false }
     if c == PAST_UNICODE { return false }
     for i in 0..set.lo.len() {
         if c >= set.lo[i] && c <= set.hi[i] { return true }
     }
+    if !utf8 { return false }
     if (set.classes & (CLASS_WORD | CLASS_ALPHA)) != 0u32 && is_word_char(c) { return true }
     (set.classes & CLASS_SPACE) != 0u32 && is_space_char(c)
 }

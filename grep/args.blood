@@ -12,6 +12,7 @@ priv struct Given {
     have_pattern: bool = false
     fold: bool = false
     whole_line: bool = false
+    word: bool = false
     /// 1 with `-H`, -1 with `-h`.
     names: i32 = 0
     listing: Listing = .None
@@ -137,7 +138,8 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else if b == 'E' { g.use_syntax(.Extended)? }
     else if b == 'F' { g.use_syntax(.Fixed)? }
     else if b == 'G' { g.use_syntax(.Basic)? }
-    else if b == 'i' { g.fold = true }
+    else if b == 'i' || b == 'y' { g.fold = true }
+    else if b == 'w' { g.word = true }
     else if b == 'v' { c.invert = true }
     else if b == 'r' { c.recursive = true }
     else if b == 'o' { c.only_matching = true }
@@ -177,6 +179,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "no-filename" => 'h',
         "with-filename" => 'H',
         "line-regexp" => 'x',
+        "word-regexp" => 'w',
         "text" => 'a',
         "null" => 'Z',
         _ => 0u8,
@@ -302,7 +305,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     // The original still prints matches from the lines after the last one.
     if spans && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
     // Then nothing can be selected, and the original doesn't even open the files.
-    let all: bool = !(c.listing is .Others) && (if g.patterns.len() == 0 { !c.invert } else { c.invert && !g.whole_line })
+    let all: bool = !(c.listing is .Others) && (if g.patterns.len() == 0 { !c.invert } else { c.invert && !g.whole_line && !g.word })
     // Several empty lines are one empty pattern.
     for p in g.patterns { for b in std.bytes.of_str(p) { all = all && b == '\n' } }
     if all { textlib.Sys.exit_now(1) }
@@ -312,6 +315,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         // Without any pattern the original turns `-v` round and lets every line match, one by one.
         c.invert = !c.invert
         g.whole_line = false
+        g.word = false
         g.syntax = .Some(.Fixed)
         g.patterns.push("")
     }
@@ -321,6 +325,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
+    if g.word && !g.whole_line { tree.whole_word() }
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
     Plan { settings: c, matching, rules, files }
 }

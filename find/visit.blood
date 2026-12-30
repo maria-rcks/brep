@@ -96,6 +96,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Comma => { let _ = e.holds(t.a, mut v, utf8, mut o); e.holds(t.b, mut v, utf8, mut o) }
         .Or => e.holds(t.a, mut v, utf8, mut o) || e.holds(t.b, mut v, utf8, mut o),
         .Not => !e.holds(t.a, mut v, utf8, mut o),
+        .Regex => e.patterns[t.a].find_bytes_at(v.path, 0) is .Some(_),
         .Name => e.texts[t.a].matches(v.name(), false, utf8),
         .FoldName => e.texts[t.a].matches(v.name(), true, utf8),
         .Path => e.texts[t.a].matches(v.path, false, utf8),
@@ -142,6 +143,16 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             if list.error != 0 { o.message(trouble(v.path, list.error, utf8), true); return false }
             list.entries.len() == 0
         }
+        .NoUser | .NoGroup => {
+            if !v.status(utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            if t.what is .NoUser {
+                for x in e.users { if x.id == std.sys.stat_uid(st).to_u64() { return false } }
+            } else {
+                for x in e.groups { if x.id == std.sys.stat_gid(st).to_u64() { return false } }
+            }
+            true
+        }
         .Inode | .Links | .Uid | .Gid | .Perm => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
@@ -186,9 +197,9 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 let f: Field = e.formats[t.a][i].field
-                if f is .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
+                if f is .User | .Group | .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
-            for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o, e.shown, utf8) }
+            for i in 0..e.formats[t.a].len() { v.print(e, e.formats[t.a][i], mut o, e.shown, utf8) }
             if e.shown { o.room() } else if e.serial { o.spill() }
             true
         }
@@ -246,7 +257,7 @@ priv fn put(mut o: textlib.Out, name: [u8], shown: bool, utf8: bool) {
 }
 
 /// `shown` on a terminal.
-priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: bool) needs { std.os.Libc, textlib.Sys } {
+priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut o: textlib.Out, shown: bool, utf8: bool) needs { std.os.Libc, textlib.Sys } {
     match p.field {
         .Text => o.data.push_bytes(p.text),
         .Path => put(mut o, v.path, shown, utf8),
@@ -269,6 +280,16 @@ priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: b
         }
         .Link => { let target: std.bytes.Bytes = v.link(utf8, mut o); put(mut o, target, shown, utf8) }
         .Root => put(mut o, v.path.view_range(0, v.root_len), shown, utf8),
+        .User | .Group => {
+            let .Some(st) = v.stat else { return }
+            let id: u64 = if p.field is .User { std.sys.stat_uid(st).to_u64() } else { std.sys.stat_gid(st).to_u64() }
+            if p.field is .User {
+                for x in e.users { if x.id == id { o.data.push_bytes(x.name); return } }
+            } else {
+                for x in e.groups { if x.id == id { o.data.push_bytes(x.name); return } }
+            }
+            o.data.push_u64(id)
+        }
         .Modified | .Accessed | .Changed => {
             let .Some(st) = v.stat else { return }
             let tm: std.os.Timespec = if p.field is .Accessed { std.sys.stat_atime(st) } else if p.field is .Changed { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
