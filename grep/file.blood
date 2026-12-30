@@ -323,8 +323,7 @@ priv fn Search.print_all(mut s: Search, c: Settings, mut o: textlib.Out, hits: V
             o.number(s.lines)
             o.data.push_byte(':')
         }
-        o.data.push_bytes(s.buf.view_range(a, b))
-        o.room()
+        o.put_line(s.buf.view_range(a, b))
         s.last_out = .Some(b)
     }
     s.name.truncate(name_len)

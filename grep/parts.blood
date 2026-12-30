@@ -10,6 +10,9 @@ pub const SPLIT_FROM: u64 = 2162688
 /// Read at a time. More would no longer fit the processor's cache.
 priv const READ: u64 = 393216
 
+/// One read, with space for a short partial line and the final newline.
+priv const FIRST_BUFFER: u64 = READ + 4096
+
 /// The least that is worth giving away.
 priv const LEAST: u64 = 1081344
 
@@ -43,9 +46,7 @@ pub struct PartRun {
 
 /// Begins the part of the open file `fd` that `f` says.
 pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32, f: textlib.FilePart) -> PartRun needs { std.os.Libc, textlib.Sys } {
-    // A read usually leaves part of a line for the next one. Reserve a page for
-    // it and the final newline so a few bytes do not double the first buffer.
-    if !c.tight && s.buf.len() == 0 { s.buf.reserve(READ + 4096) }
+    if !c.tight && s.buf.len() == 0 { s.buf.reserve(FIRST_BUFFER) }
     s.have = 0
     s.last_out = .None
     s.pending = 0
@@ -75,8 +76,17 @@ pub fn Search.part_step(mut s: Search, c: Settings, m: Matching, mut o: textlib.
     let smaller: bool = !c.quiet && (c.only_matching || m.needles.len() > 1)
     let most: u64 = if c.tight { PIECE } else if smaller { 2 * PIECE } else { READ }
     let want: u64 = if p.at < p.to { if p.to - p.at < most { p.to - p.at } else { most } } else if s.have > READ { most } else { PIECE }
-    if c.tight { s.make_room(s.have + want + 1, .Some(if p.size > p.at { p.size - p.at } else { PIECE })) }
-    if s.buf.len() < s.have + want + 1 { s.buf.resize(s.have + want + 1, 0) }
+    let need: u64 = s.have + want + 1
+    if c.tight { s.make_room(need, .Some(if p.size > p.at { p.size - p.at } else { PIECE })) }
+    if s.buf.len() < need {
+        if s.have >= PIECE && s.buf.len() <= FIRST_BUFFER && need > FIRST_BUFFER {
+            // A long line outgrew the first buffer. Skip the intermediate
+            // doublings (the heap keeps blocks under 1 MiB) and copy it once.
+            // Reserve address space only, touching pages a read at a time.
+            s.buf.reserve(16 * READ - s.buf.len())
+        }
+        s.buf.resize(need, 0)
+    }
     let fresh: u64 = s.have
     p.fresh = fresh
     let got: u64 = 0

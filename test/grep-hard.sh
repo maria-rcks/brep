@@ -22,6 +22,11 @@ chk "2>&1 files" 'g foo t/a/f3 nope t/b/f1 t/c/f2 t t/a/f6 2>&1'
 chk "12000 entries" 'g -r foo many; g -rl . many; g -rc foo many'
 chk "deep path" 'g -rc foo deep; g -r foo deep 2>&1'
 chk "hole" 'g foo hole; g -c foo hole; g -a foo hole | cksum'
+# Cross eight 384 KiB reads, then end the next match without a newline.
+{ printf 'line\n'; head -c 3145728 /dev/zero | tr '\0' z; printf 'needle_here\nneedle_here'; } > long
+chk "long line" 'g -n needle_here long; g -no needle_here long; g -n absent long'
+chk "long line order" 'g -n needle_here long nope long 2>&1'
+chk "long line write error" 'g -n needle_here long > /dev/full'
 chk "late nul" 'g 9999 late0; g -c 9999 late0; g -n 59999 late0; g -l 7 late0; g -v 1 late0 | cksum; g -A2 5999 late0'
 chk "big" 'g 77 big | cksum; g -c 1 big; g -vc 1 big; g -n "99$" big | cksum; g -C3 12345 big | cksum; g -o "[0-9]*7" big | cksum; g -m3 5 big; g -E "(1|2)3+4" big | cksum'
 chk "dev full" 'g foo t/a/f3 > /dev/full; g -r foo t > /dev/full'

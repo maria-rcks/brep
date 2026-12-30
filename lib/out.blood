@@ -253,12 +253,39 @@ pub fn Out.keep_up(mut o: Out) needs { std.os.Libc, Sys } {
 /// files: when the reader is gone, or a signal comes, the record goes as far as the changes do.
 pub fn Out.spill(mut o: Out) needs { std.os.Libc, Sys } {
     if !o.direct || o.data.len() <= BLOCK { return }
-    let n: u64 = (o.data.len() - 1) / BLOCK * BLOCK
+    let n: u64 = o.spill_size(o.data.len())
     o.written = true
-    // Early lines come early, and more at a time once there are many.
-    if o.full_at == BLOCK && o.sent >= FLUSH_AT && !o.stops { o.full_at = FLUSH_AT }
     let code: i32 = o.write(n)
     o.data.consume(n)
+    if code != 0 { o.broke(code) }
+}
+
+priv fn Out.spill_size(mut o: Out, size: u64) -> u64 {
+    // Early lines come early, and more at a time once there are many.
+    if o.full_at == BLOCK && o.sent >= FLUSH_AT && !o.stops { o.full_at = FLUSH_AT }
+    (size - 1) / BLOCK * BLOCK
+}
+
+/// Append a line and make room. For a long line, write its middle straight
+/// from the input. Keep the same initial pipe blocks and buffered tail.
+@inline
+pub fn Out.put_line(mut o: Out, line: [u8]) needs { std.os.Libc, Sys } {
+    if line.len <= FLUSH_AT || !o.direct || line.len <= o.in_blocks + BLOCK {
+        o.data.push_bytes(line)
+        o.room()
+        return
+    }
+    let size: u64 = o.data.len() + line.len
+    let n: u64 = if o.full_at == BLOCK { o.spill_size(size) } else { size }
+    let from: u64 = if o.in_blocks > o.data.len() { o.in_blocks - o.data.len() } else { 0 }
+    let to: u64 = n - o.data.len()
+    o.data.push_bytes(line[..from])
+    o.written = true
+    let code: i32 = o.write(o.data.len())
+    o.sent += to - from
+    if code == 0 { code = write_out(line[from..to]) }
+    o.data.clear()
+    o.data.push_bytes(line[to..])
     if code != 0 { o.broke(code) }
 }
 
