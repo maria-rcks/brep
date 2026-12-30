@@ -51,10 +51,6 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     let expression: Expression = read_expression(args, i, roots, utf8)?
     expression.follow = expression.follow || follow
     expression.follow_root = expression.follow || roots_only
-    if expression.follow_root && expression.changes() {
-        std.os.write_stderr("find: following links with command or delete actions is unsupported\n")
-        textlib.Sys.exit_now(1)
-    }
     for c in expression.commands { if c.in_folder { check_path(utf8, c.asks) } }
     if expression.files_from is .Some(source) {
         if roots.len() != 0 { fail Defer {} }

@@ -78,11 +78,21 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
         return false
     }
     let dir: std.os.DirFd = std.os.DirFd.from_raw(raw)
-    let list: textlib.Listing = textlib.Listing.new()
-    list.fill(dir, textlib.Keep {})
-    let fd: i32 = dir.into_raw()
+    let fd: i32 = dir.raw_fd()
     let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
     let _ = std.os.Libc.fstat(fd, mut st) catch { std.os.Errno { .. } => 0 }
+    // A command or rename may have replaced the directory since stat.
+    // Check the descriptor before accepting even one entry from it.
+    if v.followed { if v.stat is .Some(expected) {
+        if std.sys.stat_dev(st) != std.sys.stat_dev(expected) || std.sys.stat_ino(st) != std.sys.stat_ino(expected) {
+            std.os.DirFd.close_quiet(move dir)
+            o.message(trouble(v.path, GONE, r.utf8), true)
+            return false
+        }
+    } }
+    let list: textlib.Listing = textlib.Listing.new()
+    list.fill(dir, textlib.Keep {})
+    let _ = dir.into_raw()
     let slash: bool = v.path.byte(v.path.len() - 1) != '/'
     levels.push(Open {
         fd, device: std.sys.stat_dev(st), number: std.sys.stat_ino(st), list, next: 0, self_len: v.path.len(),
@@ -98,6 +108,8 @@ priv fn Run.open(r: Run, mut v: Visit, mut levels: Vec<Open>, mut o: textlib.Out
 priv fn close_far(mut levels: Vec<Open>, keep: u64) -> bool needs { std.os.Libc } {
     for i in 0..levels.len() {
         if i + keep >= levels.len() { return false }
+        // A followed link's physical parent need not be its lexical parent.
+        if levels[i + 1].followed { continue }
         if levels[i].fd >= 0 {
             std.os.close_quiet(std.os.from_raw(levels[i].fd))
             levels[i].fd = -1
@@ -138,7 +150,7 @@ priv fn Run.leave(r: Run, mut v: Visit, mut levels: Vec<Open>, mut held: u64, mu
     v.stat_failed = false
     v.pruned = false
     let wrong: i32 = 0
-    let checks: bool = held == 0 && r.expression.changes()
+    let checks: bool = held == 0 && !v.followed && r.expression.changes()
     if held > 0 { held -= 1 }
     if top > 0 && (levels[top - 1].fd < 0 || checks) {
         let here: std.os.DirFd = std.os.DirFd.from_raw(levels[top].fd)
@@ -200,11 +212,18 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
             v.stat = .None
             v.stat_failed = false
             v.pruned = false
-            if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR {
+            if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR || (r.expression.follow && r.expression.changes()) {
                 let code: i32 = try { v.stat = .Some(v.lstat()?); 0 } catch { std.os.Errno { code } => code }
                 // The original looks at it first, then lets waiting programs run, and then speaks.
                 let _ = r.turn(mut v, mut o, false)
-                if v.stat is .Some(st) { v.kind = kind_of_mode(std.sys.stat_mode(st)) } else {
+                if v.stat is .Some(st) {
+                    let actual: u8 = kind_of_mode(std.sys.stat_mode(st))
+                    if r.expression.follow && r.expression.changes() && actual == textlib.DT_LNK && e.kind != textlib.DT_LNK && e.kind != textlib.DT_UNKNOWN {
+                        o.message(trouble(v.path, GONE, r.utf8), true)
+                        continue
+                    }
+                    v.kind = actual
+                } else {
                     if code == GONE && r.expression.ignore_gone { continue }
                     v.stat_failed = true
                     v.why = code
