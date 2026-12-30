@@ -47,6 +47,8 @@ pub struct Settings {
     paint: Paint
     /// Show each line at once: on a terminal, and with `--line-buffered`.
     live: bool = false
+    delimiter: u8 = '\n'
+    follow: bool = false
     recursive: bool = false
     /// No file was named, so this searches `.`.
     implied_root: bool = false
@@ -59,6 +61,7 @@ pub struct Settings {
 /// One thread's buffers, and where it is in the current file.
 pub struct Search {
     buf: std.bytes.Bytes
+    delimiter: u8 = '\n'
     hits: Vec<Hit>
     /// Bytes of `buf` in use.
     have: u64
@@ -110,7 +113,7 @@ pub fn Search.make_room(mut s: Search, need: u64, known: Option<u64>) {
 
 pub fn Search.count_to(mut s: Search, to: u64) {
     if to > s.counted_to {
-        s.lines += std.bytes.count_byte(s.buf.view_range(s.counted_to, to), '\n')
+        s.lines += std.bytes.count_byte(s.buf.view_range(s.counted_to, to), s.delimiter)
         s.counted_to = to
     }
 }
@@ -179,7 +182,7 @@ priv fn Search.parts(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out
         }
         if !s.head(c, mut o, from + h.from, from + h.to, to, sep) { return false }
         c.paint.put(mut o.data, if c.invert { c.paint.context_match } else { c.paint.selected_match }, s.buf.view_range(from + h.from, from + h.to))
-        o.data.push_byte('\n')
+        o.data.push_byte(s.delimiter)
         o.room()
         at = h.to
     }
@@ -192,7 +195,7 @@ priv fn Search.finish_context(mut s: Search, c: Settings, m: Matching, mut o: te
     while s.pending > 0 {
         let at: u64 = s.last_out ?? 0
         if at >= limit { break }
-        let nl: u64 = std.bytes.find_byte(s.buf, at, s.have, '\n')
+        let nl: u64 = std.bytes.find_byte(s.buf, at, s.have, s.delimiter)
         let to: u64 = if nl < s.have { nl + 1 } else { s.have }
         s.line(c, m, mut o, at, to, false)
         s.pending -= 1
@@ -205,7 +208,7 @@ priv fn Search.back(s: Search, from: u64, n: i64, floor: u64) -> u64 {
     let i: i64 = 0
     while i < n && p > floor {
         p -= 1
-        while p > 0 && s.buf.byte(p - 1) != '\n' { p -= 1 }
+        while p > 0 && s.buf.byte(p - 1) != s.delimiter { p -= 1 }
         i += 1
     }
     p
@@ -219,7 +222,7 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
         let touching: bool = match s.last_out { .Some(l) => l == p, .None => false }
         if (c.before >= 0 || c.after >= 0) && !touching && c.group.len() > 0 { o.separate(c.group) }
         while p < from {
-            let nl: u64 = std.bytes.find_byte(s.buf, p, from, '\n') + 1
+            let nl: u64 = std.bytes.find_byte(s.buf, p, from, s.delimiter) + 1
             s.line(c, m, mut o, p, nl, false)
             p = nl
         }
@@ -227,7 +230,7 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
     let n: u64 = 0
     let p: u64 = from
     while p < to && n < s.left {
-        let nl: u64 = std.bytes.find_byte(s.buf, p, to, '\n') + 1
+        let nl: u64 = std.bytes.find_byte(s.buf, p, to, s.delimiter) + 1
         if !s.quiet { s.line(c, m, mut o, p, nl, true) }
         n += 1
         p = nl
@@ -242,10 +245,30 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
 /// Searches the whole lines in `from..to`. Returns how many it selected.
 pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
     if s.nothing { return 0 }
+    // Embedded newlines are ordinary characters under -z. Give the matcher
+    // one whole record at a time, excluding its terminating NUL.
+    if s.delimiter == 0u8 {
+        let choice: Choice = s.work.use_exact(m)
+        let start: u64 = from
+        let selected: u64 = 0
+        while start < to && s.left > 0 {
+            let end: u64 = std.bytes.find_byte(s.buf, start, to, 0u8)
+            let matched: bool = m.find_span(choice, mut s.work, s.buf.view_range(start, end), 0) is .Some(_)
+            if matched != c.invert {
+                selected += s.select(c, m, mut o, start, end + 1)
+                if s.first_only {
+                    if c.exit_on_match { o.quit = true }
+                    break
+                }
+            }
+            start = end + 1
+        }
+        return selected
+    }
     // Counting needs no positions.
     if s.quiet && !s.first_only && s.left == std.u64.MAX {
         let n: u64 = m.count(mut s.work, s.buf.view_range(from, to))
-        let all: u64 = if c.invert { std.bytes.count_byte(s.buf.view_range(from, to), '\n') } else { 0 }
+        let all: u64 = if c.invert { std.bytes.count_byte(s.buf.view_range(from, to), s.delimiter) } else { 0 }
         let used: u64 = if c.invert { all - n } else { n }
         if used > 0 { o.used = true }
         return used
@@ -350,6 +373,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     s.left = c.most
     s.lines = 0
     s.counted_to = 0
+    s.delimiter = c.delimiter
     s.quiet = c.quiet
     s.first_only = c.first_only
     s.bad_text = false
@@ -440,8 +464,8 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
             }
         }
         // Most files hold nothing to print, and one pass tells.
-        if first && ended && !c.invert && m.nothing_in(s.buf.view_range(0, s.have)) { return Outcome { selected: 0, at_end: true } }
-        if before_nul is .None && !c.text {
+        if s.delimiter != 0u8 && first && ended && !c.invert && m.nothing_in(s.buf.view_range(0, s.have)) { return Outcome { selected: 0, at_end: true } }
+        if s.delimiter != 0u8 && before_nul is .None && !c.text {
             let z: u64 = std.bytes.find_byte(s.buf, fresh, s.have, 0)
             // A hole reads as NULs, so where this read all of the file and found none, there is none.
             let hole: bool = first && (if z < s.have { z >= fresh + PIECE } else { !ended }) && has_hole(fd, size, start)
@@ -473,7 +497,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
         first = false
         if before_nul is .Some(_) { clear_nuls(mut s.buf.slice_mut(fresh, s.have)) }
         let upto: u64 = s.line_start(fresh, s.have)
-        if upto == fresh && !(fresh > 0 && s.buf.byte(fresh - 1) == '\n') { upto = todo }
+        if upto == fresh && !(fresh > 0 && s.buf.byte(fresh - 1) == s.delimiter) { upto = todo }
         if upto > todo {
             if s.left > 0 { n += s.block(c, m, mut o, todo, upto) }
             if o.quit { return Outcome { selected: n, at_end: false } }
@@ -499,7 +523,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     }
     if at_end && todo < s.have {
         if s.buf.len() < s.have + 1 { s.buf.resize(s.have + 1, 0) }
-        s.buf.set(s.have, '\n')
+        s.buf.set(s.have, s.delimiter)
         s.have += 1
         s.offset += 1
         if s.left > 0 { n += s.block(c, m, mut o, todo, s.have) }
@@ -525,7 +549,7 @@ priv fn Search.leaves(mut s: Search, fd: i32, size: Option<u64>) -> bool needs {
 
 /// Past the last newline in `from..to`, or `from`.
 pub fn Search.line_start(s: Search, from: u64, to: u64) -> u64 {
-    match std.bytes.rfind_byte(s.buf.view_range(from, to), '\n') { .Some(i) => from + i + 1, .None => from }
+    match std.bytes.rfind_byte(s.buf.view_range(from, to), s.delimiter) { .Some(i) => from + i + 1, .None => from }
 }
 
 pub fn clear_nuls(mut d: [u8]) {
@@ -607,7 +631,7 @@ priv fn open_in(named: bool, folder: i32, name: [u8], path: [u8], flags: i32) ->
 /// With `-r`, a folder named on the command line is left to the caller.
 pub fn Search.path_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, r: Rules, path: [u8], named: bool, folder: i32, name: [u8]) -> Found needs { std.os.Libc, textlib.Sys } {
     s.large = 0
-    let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
+    let flags: i32 = O_NOCTTY_LINUX | O_CLOEXEC_LINUX | (if named { 0 } else if c.follow { O_NONBLOCK_LINUX } else { O_NOFOLLOW_LINUX | O_NONBLOCK_LINUX })
     let fd: i32 = open_in(named, folder, name, path, flags) catch {
         std.os.Errno { code } => {
             if named || code != std.os.ELOOP { s.trouble(c, mut o, code) }

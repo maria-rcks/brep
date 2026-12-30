@@ -141,7 +141,8 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else if b == 'i' || b == 'y' { g.fold = true }
     else if b == 'w' { g.word = true }
     else if b == 'v' { c.invert = true }
-    else if b == 'r' { c.recursive = true }
+    else if b == 'r' || b == 'R' { c.recursive = true; c.follow = b == 'R' }
+    else if b == 'z' { c.delimiter = 0u8 }
     else if b == 'o' { c.only_matching = true }
     else if b == 'l' { g.listing = .Matching }
     else if b == 'L' { g.listing = .Others }
@@ -168,6 +169,8 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "basic-regexp" => 'G',
         "ignore-case" => 'i',
         "invert-match" => 'v',
+        "dereference-recursive" => 'R',
+        "null-data" => 'z',
         "recursive" => 'r',
         "only-matching" => 'o',
         "files-with-matches" => 'l',
@@ -319,13 +322,14 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         g.syntax = .Some(.Fixed)
         g.patterns.push("")
     }
-    if (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
+    if (c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
         for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
         let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
     if g.word && !g.whole_line { tree.whole_word() }
+    tree.records = c.delimiter == 0u8
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
     Plan { settings: c, matching, rules, files }
 }

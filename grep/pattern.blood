@@ -61,6 +61,7 @@ pub struct Tree {
     non_ascii: bool
     /// Holds `i` or `s`, whose other cases include `ı` and `ſ`.
     odd_case: bool
+    records: bool = false
     named_classes: bool = false
     captures: bool = false
     word: bool = false

@@ -20,14 +20,14 @@ pub fn search_tree(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.O
     needs { std.os.Libc, textlib.Sys, std.tasks.Tasks }
 {
     let manner: textlib.Manner = MANNER
-    manner.keep = rules.files.keep()
+    if !c.follow { manner.keep = rules.files.keep() }
     let w: textlib.Walker = textlib.Walker.new(manner, std.mem.replace(mut o, textlib.Out.empty()))
     let end: u64 = root.len
     while end > 2 && root[end - 1] == '/' && root[end - 2] == '/' { end -= 1 }
     w.path.push_bytes(root[..end])
     w.enter(1, true, .None)
     if w.is_cold() { warm(rules, w) }
-    hunt(c, mut m, mut s, mut o, rules, move w, if hide_dot { 2 } else { 0 }, c.with_name ?? true, false, last)
+    hunt(c, mut m, mut s, mut o, rules, move w, if hide_dot { 2 } else { 0 }, c.with_name ?? true, c.follow, last)
 }
 
 /// Searches the large file `name`, which was named by itself, in parts.
@@ -117,12 +117,21 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
                 let why: i32 = try { kind = textlib.kind_of(w.folder(), w.path.view_range(w.name_from, w.path.len()))?; 0 } catch { std.os.Errno { code } => code }
                 if why != 0 { h.refuse(mut w, why) }
             }
+            let linked: bool = h.c.follow && kind == textlib.DT_LNK
+            if linked {
+                let dir: std.os.DirFd = std.os.DirFd.from_raw(w.folder())
+                let target: std.sys.CStat = dir.fstatat_bytes(w.path.view_range(w.name_from, w.path.len()), 0) catch {
+                    std.os.Errno { code } => { let _ = dir.into_raw(); h.refuse(mut w, code); return !w.out.quit }
+                }
+                let _ = dir.into_raw()
+                kind = ((std.sys.stat_mode(target).to_u32() & 0xf000u32) >> 12u32).to_u8()
+            }
             let name: [u8] = w.path.view_range(w.name_from, w.path.len())
             if kind == textlib.DT_DIR {
                 if h.rules.folders.skips(name, false) {
                     if h.is_closed(mut w) { h.refuse(mut w, CLOSED) }
                 } else {
-                    w.enter(w.depth + 1, false, .None)
+                    w.enter(w.depth + 1, linked, .None)
                     // In a folder that can't be searched the original doesn't know that this is one.
                     if w.trouble == CLOSED && h.is_closed(mut w) { w.trouble = 0; h.refuse(mut w, CLOSED) }
                     if w.is_cold() { warm(h.rules, w) }

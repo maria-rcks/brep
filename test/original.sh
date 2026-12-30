@@ -82,6 +82,16 @@ with tempfile.TemporaryDirectory() as work:
             bad=0
             extras=[]
             if name=='grep':
+                Path('records').write_bytes('ab\ncd\0\0foo\0foo\nbar\0Été\nfoo\0bar'.encode())
+                Path('links').mkdir()
+                Path('links/file').symlink_to('../tree/a')
+                Path('links/folder').symlink_to('../tree/sub')
+                Path('links/cycle').symlink_to('.')
+                Path('links/missing').symlink_to('missing-target')
+                cases += [[flag,'foo','links'] for flag in ['-R','-r','-Rn','-Rl','--dereference-recursive']]
+                cases += [[flag,pat,'records'] for flag,pat in itertools.product(
+                    ['-z','--null-data','-zv','-zno','-zo','-zvo','-zc','-ziv','-zE','-zA1','-zB1','-zq','-zx'],
+                    ['foo','^foo','foo$','^$','^ab.cd$','[[:space:]]','^','bar$','Été','.*'])]
                 Path('classes').write_text('ABCabc_01 9\t\r!\nÉté ſıΠπ中٣ßǅ\n\u2003€😀\n\x01\x7f\n')
                 for cls,locale,option,form in itertools.product(
                         'upper lower alpha alnum digit xdigit blank space cntrl graph print punct'.split(),

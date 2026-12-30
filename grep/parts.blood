@@ -18,7 +18,7 @@ priv const LEAST: u64 = 1081344
 
 /// Whether the settings let parts of a file be searched apart: nothing may depend on how many lines
 /// came before, or on lines around.
-pub fn Settings.splits(c: Settings) -> bool { c.before < 0 && c.after < 0 && c.most == std.u64.MAX && !c.first_only && !c.exit_on_match }
+pub fn Settings.splits(c: Settings) -> bool { c.delimiter != 0u8 && c.before < 0 && c.after < 0 && c.most == std.u64.MAX && !c.first_only && !c.exit_on_match }
 
 /// The part one thread is at.
 pub struct PartRun {

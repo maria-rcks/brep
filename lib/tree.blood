@@ -289,7 +289,13 @@ pub fn Walker.is_cold(mut w: Walker) -> bool needs { Sys } {
 /// caller has looked for a loop. Only the starting folder, at depth 1, is opened by its path, and with `follow`
 /// through a link.
 pub fn Walker.enter(mut w: Walker, depth: u64, follow: bool, known: Option<FolderId>) needs { std.os.Libc, Sys } {
-    if w.ahead < 0 && depth > 1 { w.open_ahead() }
+    if w.ahead < 0 && depth > 1 {
+        if follow {
+            let place: i32 = w.folder()
+            w.near = false
+            w.ahead = if place < 0 { place } else { open_in(place, w.path.view_range(w.name_from, w.path.len()), FOLDER_FLAGS - 0x20000) }
+        } else { w.open_ahead() }
+    }
     let near: bool = w.ahead >= 0 && w.near
     if w.ahead < 0 && depth > 1 { w.trouble = 0 - w.ahead; return }
     let dir: std.os.DirFd = if w.ahead >= 0 { std.os.DirFd.from_raw(w.ahead) } else {
