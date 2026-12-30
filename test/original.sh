@@ -82,6 +82,12 @@ with tempfile.TemporaryDirectory() as work:
             bad=0
             extras=[]
             if name=='grep':
+                Path('classes').write_text('ABCabc_01 9\t\r!\nÉté ſıΠπ中٣ßǅ\n\u2003€😀\n\x01\x7f\n')
+                for cls,locale,option,form in itertools.product(
+                        'upper lower alpha alnum digit xdigit blank space cntrl graph print punct'.split(),
+                        ['C','C.UTF-8'],['-o','-Eo','-Eio','-in'],['[[:%s:]]','[^[:%s:]]','[[:%s:][:digit:]_]']):
+                    repeat = '+' if 'E' in option else r'\+'
+                    extras.append(([option,form%cls+repeat,'classes'],dict(LC_ALL=locale)))
                 extras += [(['--color=always','-ino','foo','tree/a'],settings) for settings in
                            [dict(GREP_COLOR='36'),dict(GREP_COLORS='mt=01;36:ne:ln=35'),dict(GREP_COLOR='33',GREP_COLORS='mt=32')]]
                 extras += [(['foo','-n','tree/a'],dict(POSIXLY_CORRECT='1')),(['-f','-','tree/a'],{})]

@@ -25,6 +25,13 @@ pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edg
 @derive(Copy)
 pub struct Node { kind: Kind, a: u32 = 0, b: u32 = 0, lo: u32 = 0, hi: u32 = 0 }
 
+pub const CLASS_UPPER: u32 = 32u32
+pub const CLASS_LOWER: u32 = 64u32
+pub const CLASS_BLANK: u32 = 128u32
+pub const CLASS_CNTRL: u32 = 256u32
+pub const CLASS_GRAPH: u32 = 512u32
+pub const CLASS_PRINT: u32 = 1024u32
+pub const CLASS_PUNCT: u32 = 2048u32
 pub const CLASS_WORD: u32 = 1u32
 pub const CLASS_SPACE: u32 = 2u32
 pub const CLASS_ALPHA: u32 = 4u32
@@ -54,6 +61,7 @@ pub struct Tree {
     non_ascii: bool
     /// Holds `i` or `s`, whose other cases include `ı` and `ſ`.
     odd_case: bool
+    named_classes: bool = false
     captures: bool = false
     word: bool = false
 }
@@ -492,8 +500,12 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
                 let end: u64 = std.bytes.find(r.text, r.at + 2, n, b":]")
                 if end >= n { fail Defer {} }
                 let name: Vec<u8> = r.text.slice(r.at + 2, end)
-                if !add_class(mut set, name) { fail Defer {} }
+                if r.fold && (std.bytes.eq(name, b"upper") || std.bytes.eq(name, b"lower")) {
+                    set.classes = set.classes | CLASS_ALPHA
+                    t.wide = true
+                } else if !add_class(mut set, name) { fail Defer {} }
                 if std.bytes.eq(name, b"alpha") || std.bytes.eq(name, b"alnum") || std.bytes.eq(name, b"space") { t.wide = true }
+                if set.classes >= 32u32 { t.named_classes = true; t.wide = true }
                 r.at = end + 2
                 // A class can't start a range.
                 if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
@@ -542,6 +554,13 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
 
 /// Adds a named class. False for one whose members past ASCII aren't known here.
 priv fn add_class(mut set: CharSet, name: [u8]) -> bool {
+    if std.bytes.eq(name, b"upper") { set.classes = set.classes | CLASS_UPPER; return true }
+    if std.bytes.eq(name, b"lower") { set.classes = set.classes | CLASS_LOWER; return true }
+    if std.bytes.eq(name, b"blank") { set.classes = set.classes | CLASS_BLANK; return true }
+    if std.bytes.eq(name, b"cntrl") { set.classes = set.classes | CLASS_CNTRL; return true }
+    if std.bytes.eq(name, b"graph") { set.classes = set.classes | CLASS_GRAPH; return true }
+    if std.bytes.eq(name, b"print") { set.classes = set.classes | CLASS_PRINT; return true }
+    if std.bytes.eq(name, b"punct") { set.classes = set.classes | CLASS_PUNCT; return true }
     if std.bytes.eq(name, b"alpha") { set.classes = set.classes | CLASS_ALPHA; return true }
     if std.bytes.eq(name, b"space") { set.classes = set.classes | CLASS_SPACE; return true }
     if std.bytes.eq(name, b"alnum") {
@@ -579,6 +598,7 @@ pub fn ascii_in_set(set: CharSet, c: u32) -> bool {
     for i in 0..set.lo.len() {
         if c >= set.lo[i] && c <= set.hi[i] { return true }
     }
+    if set.classes >= 32u32 && named_member(set.classes, c) { return true }
     let word: bool = is_ascii_letter(c) || (c >= 48u32 && c <= 57u32) || c == 95u32
     if (set.classes & CLASS_WORD) != 0u32 && word { return true }
     if (set.classes & CLASS_SPACE) != 0u32 && (c == 32u32 || (c >= 9u32 && c <= 13u32)) { return true }

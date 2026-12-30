@@ -71,7 +71,7 @@ pub enum Choice { Bytes, Wide, Exact }
 pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching needs { textlib.Sys } fails { Defer } {
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
     let options: bgrep.Options = base_options(fold, true)
-    let exact_only: bool = tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
+    let exact_only: bool = tree.named_classes || tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
     if !exact_only && tree.all_literal && !whole_line {
         options.fixed = true
         for l in tree.literals { options.patterns.push(l.clone()) }
