@@ -88,3 +88,15 @@ int core_can_start(void) {
   pthread_join(t, 0);
   return 1;
 }
+
+/* Blood's FFI uses fixed signatures. The format parser supplies one
+   conversion, with literal width and precision and no positional arguments. */
+extern int snprintf(char *, ul, const char *, ...);
+int core_format(char *out, ul size, const char *format, const char *value, ul number, double ratio) {
+  switch (format[__builtin_strlen(format)-1]) {
+    case 'o': return snprintf(out, size, format, (unsigned)number);
+    case 'd': return snprintf(out, size, format, (int)number);
+    case 'g': return snprintf(out, size, format, ratio);
+    default: return snprintf(out, size, format, value);
+  }
+}

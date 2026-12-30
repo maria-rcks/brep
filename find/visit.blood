@@ -172,10 +172,11 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             let .Some(st) = v.stat else { return false }
             if t.what is .Perm {
                 let mode: u64 = std.sys.stat_mode(st).to_u64() & 4095
+                let mask: u64 = if v.kind == textlib.DT_DIR { t.a } else { t.number }
                 return match t.compare {
-                    .Equal => mode == t.number,
-                    .More => (mode & t.number) == t.number,
-                    .Less => t.number == 0 || (mode & t.number) != 0,
+                    .Equal => mode == mask,
+                    .More => (mode & mask) == mask,
+                    .Less => mask == 0 || (mode & mask) != 0,
                 }
             }
             let n: u64 = if t.what is .Inode { std.sys.stat_ino(st) } else if t.what is .Links { std.sys.stat_nlink(st) } else if t.what is .Uid { std.sys.stat_uid(st).to_u64() } else { std.sys.stat_gid(st).to_u64() }
@@ -224,15 +225,16 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 let f: Field = e.formats[t.a][i].field
-                if f is .FileSystem | .Listing | .Permissions | .User | .Group | .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
+                if f is .Sparse | .FileSystem | .Listing | .Permissions | .User | .Group | .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
             let target: std.bytes.Bytes = std.bytes.Bytes.new()
             let data: std.bytes.Bytes = std.bytes.Bytes.new()
             let shown: bool = if t.b == 0 { e.shown } else { textlib.Sys.is_terminal(e.outputs[t.b - 1].fd) != 0 }
             for piece in e.formats[t.a] {
                 if piece.field is .Link | .Listing { target = v.link(utf8, mut o) }
-                if t.b == 0 { v.print(e, piece, mut o.data, target, shown, utf8) }
-                else { v.print(e, piece, mut data, target, shown, utf8) }
+                if piece.field is .Context { target = v.context(utf8, mut o) }
+                if t.b == 0 { v.formatted(e, piece, mut o.data, target, shown, utf8) }
+                else { v.formatted(e, piece, mut data, target, shown, utf8) }
             }
             if t.b > 0 {
                 let d: Destination = e.outputs[t.b - 1]
@@ -315,9 +317,56 @@ priv fn put(mut data: std.bytes.Bytes, name: [u8], shown: bool, utf8: bool) {
 }
 
 /// `shown` on a terminal.
+priv fn Visit.context(v: Visit, utf8: bool, mut o: textlib.Out) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.resize(65536, 0)
+    provide { std.mem.Arena } {
+        try {
+            let path: std.ffi.CStr = std.ffi.CStr.from_bytes(v.path)?
+            let n: u64 = textlib.Sys.security_label(path, b"security.selinux\0", mut buf.slice_mut(0, 65536), 65536)?.to_u64()
+            buf.truncate(if n > 0 && buf.byte(n - 1) == 0u8 { n - 1 } else { n })
+        } catch {
+            std.os.Errno { code } => {
+                buf.clear()
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("getfilecon failed: ")
+                textlib.push_quoted(mut t, v.path, utf8)
+                o.message(said(t, code), true)
+            }
+            std.Malformed { .. } => buf.clear(),
+        }
+    }
+    buf
+}
+
+priv fn Visit.formatted(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) needs { textlib.Sys, std.os.Libc } {
+    if p.field is .Text || p.text.len() == 0 { v.print(e, p, mut data, target, shown, utf8); return }
+    let value: std.bytes.Bytes = std.bytes.Bytes.new()
+    let number: u64 = v.depth
+    let ratio: f64 = 1.0
+    if p.field is .Mode | .Sparse {
+        let .Some(st) = v.stat else { return }
+        number = std.sys.stat_mode(st).to_u64() & 4095
+        if v.size() > 0 { ratio = std.sys.stat_blocks(st).to_u64().to_f64() * 512.0 / v.size().to_f64() }
+    } else { v.print(e, p, mut value, target, shown, utf8) }
+    value.push_byte(0u8)
+    let at: u64 = data.len()
+    let room: u64 = 128
+    while true {
+        data.resize(at + room, 0)
+        let n: i32 = textlib.Sys.format_field(mut data.slice_mut(at, at + room), room, p.text, value, number, ratio)
+        if n < 0 { std.os.write_stderr("find: format conversion failed\n"); textlib.Sys.exit_now(1) }
+        if n.to_u64() < room { data.truncate(at + n.to_u64()); return }
+        room = n.to_u64() + 1
+    }
+}
+
 priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) needs { textlib.Sys, std.os.Libc } {
     match p.field {
         .Text => data.push_bytes(p.text),
+        .Context => data.push_bytes(target),
+        .Sparse => {},
+        .Birth => { if p.date == '@' { data.push_str("-1.-000000010") } }
         .Path => put(mut data, v.path, shown, utf8),
         // A starting point keeps one trailing slash.
         .Name => {

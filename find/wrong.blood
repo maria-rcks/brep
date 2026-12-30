@@ -39,7 +39,8 @@ priv fn is_digits(d: [u8]) -> bool {
 pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.os.Libc } {
     let unsure: Fault = Fault { text: std.bytes.Bytes.new(), unsure: true }
     let i: u64 = 0
-    if i < args.len() && (std.bytes.eq(args[i], b"-P") || std.bytes.eq(args[i], b"-L") || std.bytes.eq(args[i], b"-H") || std.bytes.eq(args[i], b"-D") || std.bytes.starts_with(args[i], b"-O")) { return unsure }
+    while i < args.len() && is_one_of(args[i], ["-P", "-L", "-H"]) { i += 1 }
+    if i < args.len() && (std.bytes.eq(args[i], b"-D") || std.bytes.starts_with(args[i], b"-O")) { return unsure }
     while i < args.len() && !begins_expression(args[i]) { i += 1 }
     // Each word that stands for itself: an operator, or `-` for a test or action.
     let words: Vec<std.bytes.Bytes> = []
@@ -79,7 +80,15 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
             if std.bytes.eq(w, b"-help") || std.bytes.eq(w, b"-version") || std.bytes.eq(w, b"-d") || std.bytes.eq(w, b"-xautofs") { return unsure }
             continue
         }
-        if std.bytes.eq(w, b"--help") || std.bytes.eq(w, b"--version") || std.bytes.starts_with(w, b"-newer") && w.len() == 8 && !std.bytes.eq(w, b"-newermt") { return unsure }
+        if std.bytes.eq(w, b"--help") || std.bytes.eq(w, b"--version") { return unsure }
+        if std.bytes.starts_with(w, b"-newer") && w.len() == 8 {
+            let x: u8 = w.byte(6)
+            let y: u8 = w.byte(7)
+            if x == 'B' || y == 'B' { return wrong("This system does not provide a way to find the birth time of a file.\nfind: invalid predicate `", w, "'") }
+            if !(x == 'a' || x == 'c' || x == 'm') || !(y == 'a' || y == 'c' || y == 'm' || y == 't') { return wrong("invalid predicate `", w, "'") }
+            if i >= args.len() { return wrong("missing argument to `", w, "'") }
+            return unsure
+        }
         if !is_one_of(w, ONE) {
             // `--name` counts as `-name`.
             if w.byte(1) == '-' { return unsure }
@@ -128,8 +137,11 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
     if is_one_of(w, ["-mtime", "-atime", "-ctime", "-mmin", "-amin", "-cmin"]) {
         let d: [u8] = if v.len > 0 && (v[0] == '+' || v[0] == '-') { v[1..] } else { v }
         if is_digits(d) { return if d.len > 9 { .Unsure } else { .Fine } }
-        // It also takes fractions and what `strtod` takes.
-        for b in d { if (b >= '0' && b <= '9') || b == '.' || b == '+' || b == '-' || b == 'n' || b == 'N' || b == 'i' || b == 'I' { return .Unsure } }
+        if d.len == 3 && (d[0] == 'n' || d[0] == 'N') && (d[1] == 'a' || d[1] == 'A') && (d[2] == 'n' || d[2] == 'N') {
+            return .Wrong(wrong("invalid not-a-number argument: `", d, "'"))
+        }
+        if d.len > 0 && ((d[0] >= '0' && d[0] <= '9') || d[0] == '.') { return .Unsure }
+        if is_one_of(d, ["inf", "infinity", "INF", "INFINITY"]) { return .Unsure }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         t.push_str("find: invalid argument `")
         t.push_bytes(v)
@@ -159,7 +171,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
             let t: std.bytes.Bytes = std.bytes.Bytes.new()
             if !known {
                 // `D` is a door, which this system hasn't.
-                if v[k] == 'D' { return .Unsure }
+                if v[k] == 'D' { return .Wrong(wrong("", w, " D is not supported because Solaris doors are not supported on the platform find was compiled on.")) }
                 t.push_str("find: Unknown argument to ")
                 t.push_bytes(w)
                 t.push_str(": ")
@@ -167,7 +179,14 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
                 t.push_byte('\n')
                 return .Wrong(Fault { text: t })
             }
-            for x in seen { if x == v[k] { return .Unsure } }
+            for x in seen { if x == v[k] {
+                t.push_str("find: Duplicate file type '")
+                t.push_byte(x)
+                t.push_str("' in the argument list to ")
+                t.push_bytes(w)
+                t.push_str(".\n")
+                return .Wrong(Fault { text: t })
+            } }
             seen.push(v[k])
             k += 1
             if k == v.len { break }
@@ -179,11 +198,34 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
     }
     if std.bytes.eq(w, b"-perm") {
         let d: [u8] = if v.len > 0 && (v[0] == '-' || v[0] == '/') { v[1..] } else { v }
-        let octal: bool = d.len > 0 && d.len < 5
-        let letters: bool = d.len > 0
-        for b in d { octal = octal && b >= '0' && b <= '7'; letters = letters && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) }
-        if octal { return .Fine }
-        return if letters || v.len == 0 { .Wrong(quoted("invalid mode ", v, utf8)) } else { .Unsure }
+        let valid: bool = try { let _ = permission(d, false)?; true } catch { Defer { .. } => false }
+        return if valid { .Fine } else { .Wrong(quoted("invalid mode ", v, utf8)) }
+    }
+    if is_one_of(w, ["-uid", "-gid", "-links", "-inum", "-used"]) {
+        let digits: [u8] = if v.len > 0 && (v[0] == '+' || v[0] == '-') { v[1..] } else { v }
+        if is_digits(digits) { return .Fine }
+        if std.bytes.eq(w, b"-used") { return .Wrong(wrong("Invalid argument ", v, " to -used")) }
+        let line: std.bytes.Bytes = std.bytes.Bytes.new()
+        line.push_str("find: non-numeric argument to ")
+        line.push_bytes(w)
+        line.push_str(": ")
+        textlib.push_quoted(mut line, v, utf8)
+        line.push_byte(10u8)
+        return .Wrong(Fault { text: line })
+    }
+    if std.bytes.eq(w, b"-regextype") {
+        let valid: bool = try { let _ = dialect(v)?; true } catch { Defer { .. } => false }
+        if valid { return .Fine }
+        let line: std.bytes.Bytes = std.bytes.Bytes.new()
+        line.push_str("find: Unknown regular expression type ")
+        textlib.push_quoted(mut line, v, utf8)
+        line.push_str("; valid types are ")
+        for name in ["findutils-default", "ed", "emacs", "gnu-awk", "grep", "posix-awk", "awk", "posix-basic", "posix-egrep", "egrep", "posix-extended", "posix-minimal-basic", "sed"] {
+            textlib.push_quoted(mut line, std.bytes.of_str(name), utf8)
+            if name != "sed" { line.push_str(", ") }
+        }
+        line.push_str(".\n")
+        return .Wrong(Fault { text: line })
     }
     if is_one_of(w, ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname"]) { return .Fine }
     if std.bytes.eq(w, b"-printf") {

@@ -68,6 +68,20 @@ with tempfile.TemporaryDirectory() as work:
                 Path('many').mkdir()
                 for i in range(720): Path('many',str(i)+'x'*200).touch()
                 cases += [['many','-type','f',cmd,'sh','-c','echo "$#"','_', '{}','+'] for cmd in ['-exec','-execdir']]
+                Path('modes').mkdir()
+                for mode in [0,0o400,0o644,0o755,0o600,0o777,0o1777,0o4755,0o2755,0o555,0o444]:
+                    entry=Path('modes',str(mode));entry.touch();entry.chmod(mode)
+                cases += [['modes','-perm',prefix+mode] for prefix,mode in itertools.product(['','-','/'],
+                    ['a+r','u=rw,g=r,o=r','u+r-w','u+x','u+s','g+s','+t','a+X','u=rx,go=u','o=w','u=rwx,g=rx,o=rx','a=rw','u=rw,g=u,o=g','u=','000','644','u=rwX,go=rX'])]
+                cases += [['tree','-printf',fmt] for fmt in ['%S %B@ %B+ %BZ %y\\n','%04m %08s %05d %#m %.2f %y %10y %.0s %010i\\n','%#m %+.2d %-.3p %15.8f %7.3S\\n','%q','%Z\\n','%T+ %TT %TS %TZ %Tz %T@\\n']]
+                cases += [['tree','-newermt',date] for date in ['now','today','yesterday','tomorrow','1 day ago','-2 weeks','last month','3 hours ago','10 minutes ago','@-0.25','2001-01-01T00:00:00.123Z','2001-01-01 00:00:00+01:00','2020-02-30','invalid']]
+                cases += [['tree','-newer'+a+b,'tree/a'] for a,b in itertools.product('acm',repeat=2)]
+                cases += [['tree','-regextype',syntax,'-regex',pat] for syntax,pat in itertools.product(
+                    'findutils-default ed emacs gnu-awk grep posix-awk awk posix-basic posix-egrep egrep posix-extended posix-minimal-basic sed'.split(),
+                    [r'.*',r'.*/a+',r'.*/(a|link)',r'.*/\(a\|link\)',r'.*/a{1}',r'.*/a\{1\}',r'.*/a\+',r'.*/[a-z]*'])]
+                cases += [[flag,'alias','-type','f',cmd,'printf',r'%s\0','{}',end] for flag,cmd,end in itertools.product(['-H','-L'],['-exec','-execdir'],[';','+'])]
+                cases += [[flag,'remove-link','-print','-delete'] for flag in ['-L','-H']]
+                cases += [['tree',flag,arg] for flag,arg in [('-type','f,f'),('-xtype','D'),('-mtime','nope'),('-mmin','nan'),('-newerBm','tree/a'),('-newerxy','tree/a')]]
                 cases += [['delete','-depth','-print','-delete']]
                 Path('roots').write_bytes(b'tree/a\0tree/sub/-x\ny\0')
                 cases.append(['-files0-from','roots','-print0'])
@@ -75,10 +89,6 @@ with tempfile.TemporaryDirectory() as work:
                 for flag in ['-P','--perl-regexp','-inP']:
                     p=subprocess.run([name,flag,'(?=x)'],executable=exe,env=env,input=b'x\n',capture_output=True,timeout=10)
                     assert p.returncode==2 and b'Perl-compatible' in p.stderr and not p.stdout
-            else:
-                for args in [['-L','alias','-delete'],['-H','alias','-exec','true','{}',';']]:
-                    p=subprocess.run([name]+args,executable=exe,env=env,capture_output=True,timeout=10)
-                    assert p.returncode==1 and b'unsupported' in p.stderr and Path('tree/a').exists()
             bad=0
             extras=[]
             if name=='grep':
@@ -102,6 +112,8 @@ with tempfile.TemporaryDirectory() as work:
                            [dict(GREP_COLOR='36'),dict(GREP_COLORS='mt=01;36:ne:ln=35'),dict(GREP_COLOR='33',GREP_COLORS='mt=32')]]
                 extras += [(['foo','-n','tree/a'],dict(POSIXLY_CORRECT='1')),(['-f','-','tree/a'],{})]
             else:
+                extras += [(['tree',flag,'nosuchuser'],dict(LC_ALL=locale)) for flag,locale in itertools.product(
+                    ['-user','-group','-uid','-gid','-inum','-links','-used','-regextype','-perm','-newermt','-maxdepth','-type','-size'], ['C','C.UTF-8'])]
                 extras += [(['tree','-maxdepth','0','-execdir','true','{}',';'],dict(PATH=path)) for path in
                            ['','.:/usr/bin','/usr/bin:','/usr/bin::/bin','relative:/bin']]
             for args,settings in extras:
@@ -112,12 +124,17 @@ with tempfile.TemporaryDirectory() as work:
                 if got[0]!=got[1]: bad+=1; print(args,settings,got)
             for args in cases:
                 def run(path):
+                    if 'remove-link' in args:
+                        Path('victim/sub').mkdir(parents=True,exist_ok=True)
+                        Path('victim/sub/-name\n').touch()
+                        if not Path('remove-link').is_symlink(): Path('remove-link').symlink_to('victim')
                     if args[0]=='delete':
                         Path('delete/sub').mkdir(parents=True)
                         Path('delete/sub/-a\nb').touch()
                         Path('delete/link').symlink_to('../tree',target_is_directory=True)
                     if 'out' in args: Path('out').write_bytes(b'old contents')
                     p=subprocess.run([name]+args, executable=path,env=env,capture_output=True,timeout=10)
+                    if 'remove-link' in args: assert Path('remove-link').is_symlink() and not list(Path('victim').iterdir())
                     if 'out' in args: return p.returncode,p.stdout,p.stderr,Path('out').read_bytes()
                     if args[0]=='delete': assert not Path('delete').exists() and Path('tree/a').exists()
                     return p.returncode,p.stdout,p.stderr

@@ -54,9 +54,9 @@ When the output can't be written any more, because the reader is gone or the dis
 
 Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
-- grep rejects Perl patterns (-P), null-delimited input (-z), recursive symlink dereferencing (-R), some bracket expressions and invalid or ambiguous repetitions. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
-- find follows symlinks for read-only searches. Combining -H, -L or -follow with commands or deletion fails before traversal. Some expressions with tests after commands also fail validation.
-- find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and SELinux contexts are unsupported. Permissions take octal modes. Date arguments take local ISO dates or positive epoch timestamps. Path regexes cover a subset of Emacs and POSIX extended syntax. Field widths, precision and some printf directives are unsupported.
+- grep rejects Perl patterns (-P), some bracket expressions and invalid or ambiguous repetitions. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
+- find accepts -H, -L and -follow with commands and deletion. These options can act on entries outside the starting tree. For linked directories the walk checks the opened directory against the target it inspected and keeps the parent open for the return trip. Commands passed to -exec resolve paths themselves. Some expressions with tests after commands fail validation.
+- find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and the -context predicate are unsupported. Permissions take octal and symbolic modes. Date arguments accept ISO timestamps, epoch seconds and common relative dates. Free-form dates and named time zones are limited. All 13 regex types are recognized, with restrictions on backreferences, escapes and bracket expressions. Print widths and precisions are capped at 1 MiB. Birth times are unavailable on this build.
 
 ## Known differences
 

@@ -24,7 +24,7 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group, Permissions, Listing, FileSystem, TargetKind }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group, Permissions, Listing, FileSystem, TargetKind, Sparse, Birth, Context }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
@@ -36,7 +36,7 @@ pub struct Expression {
     users: Vec<NamedId>
     groups: Vec<NamedId>
     patterns: Vec<regex.Matcher>
-    extended: bool = false
+    syntax: Dialect = .Emacs
     terms: Vec<Term>
     texts: Vec<textlib.Glob>
     outputs: Vec<Destination>
@@ -108,7 +108,16 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     for i in 0..e.terms.len() {
         let t: Term = e.terms[i]
         if t.b > 0 && (t.what is .Uid | .Gid) {
-            e.terms[i].number = if t.what is .Uid { account_id(e.users, args[t.b])? } else { account_id(e.groups, args[t.b])? }
+            let id: Option<u64> = try { .Some(if t.what is .Uid { account_id(e.users, args[t.b])? } else { account_id(e.groups, args[t.b])? }) } catch { Defer { .. } => .None }
+            if id is .None || (id ?? 0) > 4294967295 {
+                let error: std.bytes.Bytes = std.bytes.Bytes.new()
+                error.push_str(if t.what is .Uid { "find: invalid user name or UID argument to -user: " } else { "find: invalid group name or GID argument to -group: " })
+                textlib.push_quoted(mut error, args[t.b], utf8)
+                error.push_byte(10u8)
+                std.os.write_stderr(error)
+                textlib.Sys.exit_now(1)
+            }
+            e.terms[i].number = id ?? 0
         }
         if t.what is .Age && t.b == 1 {
             let seconds: [i64; 1] = [now.sec]
@@ -120,7 +129,15 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
             e.terms[i].at = textlib.TimeSpec { sec: base - (t.number * t.unit).to_i64(), nsec: 0 }
         }
         if t.what is .Newer && t.unit == 2 {
-            e.terms[i].at = date_argument(args[t.b])?
+            e.terms[i].at = date_argument(args[t.b], now) catch { Defer { .. } => {
+                let error: std.bytes.Bytes = std.bytes.Bytes.new()
+                error.push_str("find: I cannot figure out how to interpret ")
+                textlib.push_quoted(mut error, args[t.b], utf8)
+                error.push_str(" as a date or time\n")
+                std.os.write_stderr(error)
+                textlib.Sys.exit_now(1)
+                fail Defer {}
+            } }
             continue
         }
         if t.what is .Same | .Newer {
@@ -135,7 +152,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
                 e.terms[i].number = std.sys.stat_ino(st)
                 e.terms[i].unit = std.sys.stat_dev(st)
             } else {
-                let mt: std.os.Timespec = std.sys.stat_mtime(st)
+                let mt: std.os.Timespec = if t.unit == 3 { std.sys.stat_atime(st) } else if t.unit == 4 { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
                 e.terms[i].at = textlib.TimeSpec { sec: mt.sec, nsec: mt.nsec }
             }
         }
@@ -315,6 +332,13 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         if !std.bytes.eq(r.next()?, b")") { fail Defer {} }
         return a
     }
+    if w.len() == 8 && std.bytes.starts_with(w, b"-newer") {
+        let field: u64 = match w[6] { 'm' => 0, 'a' => 2, 'c' => 1, _ => fail Defer {} }
+        let reference: u64 = match w[7] { 'm' => 1, 't' => 2, 'a' => 3, 'c' => 4, _ => fail Defer {} }
+        let index: u64 = r.at
+        let _ = r.next()?
+        return e.add(Term { what: .Newer, a: field, b: index, unit: reference, compare: .More })
+    }
     let name: str = std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }
     match name {
         "-name" => e.pattern(.Name, name, r.next()?, r.roots, r.utf8)?,
@@ -337,14 +361,12 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         }
         "-regextype" => {
             let syntax: Vec<u8> = r.next()?
-            if std.bytes.eq(syntax, b"emacs") || std.bytes.eq(syntax, b"findutils-default") { e.extended = false }
-            else if std.bytes.eq(syntax, b"posix-extended") { e.extended = true }
-            else { fail Defer {} }
+            e.syntax = dialect(syntax)?
             e.add(Term { what: .True })
         }
         "-regex" | "-iregex" => {
             let pattern: Vec<u8> = r.next()?
-            e.patterns.push(path_regex(pattern, e.extended, name == "-iregex", r.utf8)?)
+            e.patterns.push(path_regex(pattern, e.syntax, name == "-iregex", r.utf8)?)
             e.add(Term { what: .Regex, a: e.patterns.len() - 1 })
         }
         "-empty" => e.add(Term { what: .Empty }),
@@ -354,11 +376,6 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-used" => {
             let (compare, digits) = compared(r.next()?)
             e.add(Term { what: .Used, compare, number: whole(digits)? * 86400 })
-        }
-        "-newermt" | "-newerat" | "-newerct" => {
-            let index: u64 = r.at
-            let _ = r.next()?
-            e.add(Term { what: .Newer, a: if name == "-newerat" { 2 } else if name == "-newerct" { 1 } else { 0 }, b: index, unit: 2, compare: .More })
         }
         "-newer" | "-cnewer" | "-anewer" | "-samefile" => {
             let index: u64 = r.at
@@ -419,13 +436,14 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
             let compare: Compare = if v.len() > 0 && v[0] == '-' { .More } else if v.len() > 0 && v[0] == '/' { .Less } else { .Equal }
             let start: u64 = if compare is .Equal { 0 } else { 1 }
             if start >= v.len() { fail Defer {} }
-            let mode: u64 = 0
-            for b in v[start..] {
-                if b < '0' || b > '7' { fail Defer {} }
-                mode = mode * 8 + (b - '0').to_u64()
-                if mode > 4095 { fail Defer {} }
+            let mode: u64 = permission(v[start..], false)?
+            let directory: u64 = permission(v[start..], true)?
+            if compare is .Less && mode == 0 && directory == 0 {
+                e.warnings.push_str("find: warning: you have specified a mode pattern ")
+                e.warnings.push_bytes(v)
+                e.warnings.push_str(" (which is equivalent to /000). The meaning of -perm /000 has now been changed to be consistent with -perm -000; that is, while it used to match no files, it now matches all files.\n")
             }
-            e.add(Term { what: .Perm, compare, number: mode })
+            e.add(Term { what: .Perm, compare, number: mode, a: directory })
         }
         "-files0-from" => {
             if e.files_from is .Some(_) { fail Defer {} }
@@ -638,21 +656,44 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
         }
         if b != '%' { text.push_byte(b); continue }
         if i >= v.len() { fail Defer {} }
+        if v[i] == '%' { text.push_byte('%'); i += 1; continue }
+        let start: u64 = i
+        while i < v.len() && (v[i] == '#' || v[i] == '-' || v[i] == '+' || v[i] == ' ') { i += 1 }
+        for part in 0..2 {
+            if part == 1 {
+                if i == v.len() || v[i] != '.' { break }
+                i += 1
+            }
+            let width: u64 = 0
+            while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+                width = width * 10 + (v[i] - '0').to_u64()
+                if width > 1048576 { fail Defer {} }
+                i += 1
+            }
+        }
+        if i >= v.len() { fail Defer {} }
         let c: u8 = v[i]
+        let format: std.bytes.Bytes = std.bytes.Bytes.new()
+        if i != start || c == 'S' {
+            format.push_byte('%')
+            format.push_bytes(v[start..i])
+            format.push_byte(if c == 'm' { 'o' } else if c == 'd' { 'd' } else if c == 'S' { 'g' } else { 's' })
+            format.push_byte(0u8)
+        }
         i += 1
-        if c == '%' { text.push_byte('%'); continue }
         let date: u8 = 0u8
         let field: Field = match c {
             'F' => .FileSystem, 'M' => .Permissions,
             'a' => .Accessed, 'c' => .Changed, 't' => .Modified,
             'u' => .User, 'g' => .Group, 'n' => .Links,
-            'A' | 'T' | 'C' => {
+            'S' => .Sparse, 'Z' => .Context,
+            'A' | 'T' | 'C' | 'B' => {
                 if i == v.len() { fail Defer {} }
                 date = v[i]
                 let allowed: Vec<u8> = std.bytes.of_str("@+aAbBcCdDeFgGhHIjklmMpPrRsSTuUVwWxXyYzZ")
                 if std.bytes.find_byte(allowed, 0, allowed.len(), date) == allowed.len() { fail Defer {} }
                 i += 1
-                if c == 'A' { .Accessed } else if c == 'T' { .Modified } else { .Changed }
+                if c == 'B' { .Birth } else if c == 'A' { .Accessed } else if c == 'T' { .Modified } else { .Changed }
             }
             'l' => .Link, 'H' => .Root, 'i' => .Inode, 'D' => .Device,
             'U' => .Uid, 'G' => .Gid, 'b' => .Blocks, 'k' => .KBytes, 'm' => .Mode,
@@ -663,12 +704,21 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
             's' => .Size,
             'Y' => .TargetKind, 'y' => .Kind,
             'd' => .Depth,
-            _ => fail Defer {},
+            _ => {
+                warnings.push_str("find: warning: unrecognized format directive ")
+                warnings.push_byte(96u8)
+                warnings.push_byte('%')
+                warnings.push_byte(c)
+                warnings.push_str("'\n")
+                text.push_byte('%')
+                text.push_byte(c)
+                continue
+            }
         }
         if text.len() > 0 {
             out.push(Piece { field: .Text, text: std.mem.replace(mut text, std.bytes.Bytes.new()) })
         }
-        out.push(Piece { field, date, text: std.bytes.Bytes.new() })
+        out.push(Piece { field, date, text: format })
     }
     if text.len() > 0 { out.push(Piece { field: .Text, text }) }
     out
@@ -702,31 +752,69 @@ priv fn account_id(entries: [NamedId], value: [u8]) -> u64 fails { Defer } {
     size_number(value)?
 }
 
-/// Find matches a whole path. Its default Emacs syntax quotes grouping and
-/// alternation, and treats braces as literals. Reject engine-specific escapes.
-priv fn path_regex(pattern: [u8], extended: bool, fold: bool, utf8: bool) -> regex.Matcher fails { Defer } {
+@derive(Copy, Eq)
+pub enum Dialect { Emacs, Default, Basic, Minimal, Extended, Awk, PosixAwk }
+
+pub fn dialect(value: [u8]) -> Dialect fails { Defer } {
+    let name: str = std.bytes.to_str(value) catch { std.Malformed { .. } => fail Defer {} }
+    match name {
+        "emacs" => .Emacs,
+        "findutils-default" => .Default,
+        "ed" | "sed" | "grep" | "posix-basic" => .Basic,
+        "posix-minimal-basic" => .Minimal,
+        "awk" => .Awk,
+        "posix-awk" => .PosixAwk,
+        "gnu-awk" | "egrep" | "posix-egrep" | "posix-extended" => .Extended,
+        _ => fail Defer {},
+    }
+}
+
+/// Translate the dialect's quoting rules before compiling the whole path.
+priv fn path_regex(pattern: [u8], syntax: Dialect, fold: bool, utf8: bool) -> regex.Matcher fails { Defer } {
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     if fold { text.push_str("(?i)") }
-    if extended { text.push_str("(?s)") }
+    if !(syntax is .Emacs) { text.push_str("(?s)") }
+    let basic: bool = syntax is .Basic | .Minimal
+    let emacs: bool = syntax is .Emacs | .Default
     text.push_str("^(?:")
     let i: u64 = 0
     let bracket: bool = false
     while i < pattern.len {
         let c: u8 = pattern[i]
         i += 1
-        if c == '\\' {
-            if i == pattern.len || bracket { fail Defer {} }
-            let d: u8 = pattern[i]
-            i += 1
-            if (d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') { fail Defer {} }
-            if extended || !(d == '(' || d == ')' || d == '|') { text.push_byte('\\') }
-            text.push_byte(d)
+        if bracket {
+            if c == '[' && i < pattern.len && pattern[i] == ':' {
+                if emacs { fail Defer {} }
+                let end: u64 = std.bytes.find(pattern, i, pattern.len, b":]")
+                if end == pattern.len { fail Defer {} }
+                text.push_bytes(pattern[i-1..end+2])
+                i = end + 2
+                continue
+            }
+            if c == ']' { bracket = false }
+            if c == '\\' { fail Defer {} }
+            text.push_byte(c)
             continue
         }
-        if c == '[' { if bracket { fail Defer {} }; bracket = true }
-        if c == ']' { bracket = false }
-        if !bracket && !extended && (c == '(' || c == ')' || c == '|' || c == '{' || c == '}') { text.push_byte('\\') }
-        if c == '?' && i >= 2 && pattern[i - 2] == '(' { fail Defer {} }
+        let escaped: bool = c == '\\'
+        if escaped {
+            if i == pattern.len { fail Defer {} }
+            c = pattern[i]
+            i += 1
+        }
+        if c == '(' || c == ')' || c == '|' || c == '+' || c == '?' || c == '{' || c == '}' {
+            let quoted: bool = if c == '+' || c == '?' { basic } else if c == '{' || c == '}' { basic } else { basic || emacs }
+            let literal: bool = ((c == '{' || c == '}') && (emacs || syntax is .Awk)) || (syntax is .Minimal && (c == '+' || c == '?' || c == '|'))
+            if literal || quoted != escaped { text.push_byte('\\') }
+            else if c == '(' && i < pattern.len && pattern[i] == '?' { fail Defer {} }
+        } else if escaped {
+            if c >= '0' && c <= '9' { fail Defer {} }
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+                if syntax is .Awk | .PosixAwk { fail Defer {} }
+                if !(c == 'w' || c == 'W' || c == 'b' || c == 'B' || c == 's' || c == 'S') { fail Defer {} }
+            }
+            text.push_byte('\\')
+        } else if c == '[' { bracket = true }
         text.push_byte(c)
     }
     text.push_str(")$")
@@ -734,11 +822,39 @@ priv fn path_regex(pattern: [u8], extended: bool, fold: bool, utf8: bool) -> reg
     regex.Matcher.compile(source, unicode: utf8, longest: true, budget: .Runtime) catch { regex.Refused { .. } => fail Defer {} }
 }
 
-/// Epoch seconds or a local ISO calendar date with optional time.
-priv fn date_argument(raw: [u8]) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
+/// Relative dates use a single clock sample for every test in the expression.
+priv fn date_argument(value: [u8], now: textlib.TimeSpec) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
+    let raw: [u8] = value
+    if std.bytes.eq(raw, b"now") || std.bytes.eq(raw, b"today") { return now }
+    if std.bytes.eq(raw, b"yesterday") || std.bytes.eq(raw, b"tomorrow") {
+        return relative_day(now, if raw[0] == 'y' { -1 } else { 1 }, 3)?
+    }
+    if raw.len > 0 && raw[0] != '@' && !(raw.len >= 10 && raw[4] == '-' && raw[7] == '-') {
+        let split: u64 = std.bytes.find_byte(raw, 0, raw.len, ' ')
+        if split == raw.len { fail Defer {} }
+        let amount: [u8] = raw[..split]
+        let unit: [u8] = raw[split+1..]
+        let sign: i64 = 1
+        if unit.len > 4 && std.bytes.eq(unit[unit.len-4..], b" ago") { sign = -1; unit = unit[..unit.len-4] }
+        if unit.len > 1 && unit[unit.len - 1] == 's' { unit = unit[..unit.len-1] }
+        let n: i64 = if std.bytes.eq(amount, b"last") { -1 } else if std.bytes.eq(amount, b"next") { 1 }
+            else if amount.len > 0 && amount[0] == '-' { 0 - whole(amount[1..].to_vec())?.to_i64() }
+            else { whole(amount.to_vec())?.to_i64() }
+        n *= sign
+        if n < -10000000 || n > 10000000 { fail Defer {} }
+        if std.bytes.eq(unit, b"day") { return relative_day(now, n.to_i32(), 3)? }
+        if std.bytes.eq(unit, b"week") { return relative_day(now, (n * 7).to_i32(), 3)? }
+        if std.bytes.eq(unit, b"month") { return relative_day(now, n.to_i32(), 4)? }
+        if std.bytes.eq(unit, b"year") { return relative_day(now, n.to_i32(), 5)? }
+        let seconds: i64 = if std.bytes.eq(unit, b"hour") { 3600 } else if std.bytes.eq(unit, b"min") || std.bytes.eq(unit, b"minute") { 60 } else if std.bytes.eq(unit, b"sec") || std.bytes.eq(unit, b"second") { 1 } else { fail Defer {} }
+        return textlib.TimeSpec { sec: now.sec + n * seconds, nsec: now.nsec }
+    }
     if raw.len > 1 && raw[0] == '@' {
         let dot: u64 = std.bytes.find_byte(raw, 1, raw.len, '.')
-        let seconds: u64 = size_number(raw[1..dot])?
+        let negative: bool = raw[1] == '-'
+        let start: u64 = if negative { 2 } else { 1 }
+        if dot <= start { fail Defer {} }
+        let seconds: u64 = size_number(raw[start..dot])?
         if seconds > 0x7fffffffffffffff { fail Defer {} }
         let nanos: i64 = 0
         if dot < raw.len {
@@ -747,7 +863,30 @@ priv fn date_argument(raw: [u8]) -> textlib.TimeSpec needs { textlib.Sys } fails
             nanos = size_number(raw[dot+1..])?.to_i64()
             for _i in digits..9 { nanos *= 10 }
         }
+        if negative {
+            if nanos == 0 { return textlib.TimeSpec { sec: 0 - seconds.to_i64(), nsec: 0 } }
+            return textlib.TimeSpec { sec: -1 - seconds.to_i64(), nsec: 1000000000 - nanos }
+        }
         return textlib.TimeSpec { sec: seconds.to_i64(), nsec: nanos }
+    }
+    let utc: bool = false
+    let offset: i64 = 0
+    if raw.len > 0 && raw[raw.len - 1] == 'Z' { utc = true; raw = raw[..raw.len-1] }
+    else if raw.len > 4 && std.bytes.eq(raw[raw.len-4..], b" UTC") { utc = true; raw = raw[..raw.len-4] }
+    else if raw.len >= 22 && raw[raw.len-3] == ':' && (raw[raw.len-6] == '+' || raw[raw.len-6] == '-') {
+        let hour: u64 = whole(raw[raw.len-5..raw.len-3].to_vec())?
+        let minute: u64 = whole(raw[raw.len-2..].to_vec())?
+        if hour > 23 || minute > 59 { fail Defer {} }
+        offset = (hour * 3600 + minute * 60).to_i64()
+        if raw[raw.len-6] == '-' { offset = 0 - offset }
+        utc = true
+        raw = raw[..raw.len-6]
+    }
+    let fraction: i64 = 0
+    if raw.len > 20 && raw.len <= 29 && raw[19] == '.' {
+        fraction = whole(raw[20..].to_vec())?.to_i64()
+        for _i in raw.len..29 { fraction *= 10 }
+        raw = raw[..19]
     }
     if raw.len != 10 && raw.len != 16 && raw.len != 19 { fail Defer {} }
     if raw[4] != '-' || raw[7] != '-' { fail Defer {} }
@@ -766,9 +905,18 @@ priv fn date_argument(raw: [u8]) -> textlib.TimeSpec needs { textlib.Sys } fails
     }
     tm[8] = -1
     let want: [i32; 16] = tm
-    let sec: i64 = textlib.Sys.mktime(mut tm)
+    let sec: i64 = if utc { textlib.Sys.timegm(mut tm) } else { textlib.Sys.mktime(mut tm) }
     for i in 0..6 { if tm[i] != want[i] { fail Defer {} } }
-    textlib.TimeSpec { sec, nsec: 0 }
+    textlib.TimeSpec { sec: sec - offset, nsec: fraction }
+}
+
+priv fn relative_day(now: textlib.TimeSpec, amount: i32, part: u64) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
+    let seconds: [i64; 1] = [now.sec]
+    let tm: [i32; 16] = [0; 16]
+    if textlib.Sys.localtime(seconds, mut tm) == 0 { fail Defer {} }
+    tm[part] += amount
+    tm[8] = -1
+    textlib.TimeSpec { sec: textlib.Sys.mktime(mut tm), nsec: now.nsec }
 }
 
 /// Mountinfo gives Linux device numbers directly. No mount path or
@@ -797,4 +945,62 @@ priv fn mount_types() -> Vec<NamedId> needs { std.os.Libc } fails { Defer } {
         at = end + 1
     }
     result
+}
+
+/// Like chmod starting at mode zero. X depends on the file type and
+/// execute bits already set by earlier operations in the same expression.
+pub fn permission(v: [u8], directory: bool) -> u64 fails { Defer } {
+    if v.len == 0 { fail Defer {} }
+    let mode: u64 = 0
+    if v[0] >= '0' && v[0] <= '7' {
+        for b in v {
+            if b < '0' || b > '7' { fail Defer {} }
+            mode = mode * 8 + (b - '0').to_u64()
+            if mode > 4095 { fail Defer {} }
+        }
+        return mode
+    }
+    let i: u64 = 0
+    while i < v.len {
+        let who: u64 = 0
+        while i < v.len {
+            let c: u8 = v[i]
+            if c == 'a' { who = 4095 }
+            else if c == 'u' { who = who | 2496 }
+            else if c == 'g' { who = who | 1080 }
+            else if c == 'o' { who = who | 519 }
+            else { break }
+            i += 1
+        }
+        if who == 0 { who = 4095 }
+        if i == v.len || v[i] == ',' { fail Defer {} }
+        while i < v.len && v[i] != ',' {
+            let op: u8 = v[i]
+            if op != '+' && op != '-' && op != '=' { fail Defer {} }
+            i += 1
+            let bits: u64 = 0
+            if i < v.len && (v[i] == 'u' || v[i] == 'g' || v[i] == 'o') {
+                let shift: u64 = if v[i] == 'u' { 64 } else if v[i] == 'g' { 8 } else { 1 }
+                bits = (mode / shift % 8) * 73
+                i += 1
+            } else {
+                while i < v.len {
+                    let c: u8 = v[i]
+                    if c == 'r' { bits = bits | 292 }
+                    else if c == 'w' { bits = bits | 146 }
+                    else if c == 'x' { bits = bits | 73 }
+                    else if c == 'X' { if directory || (mode & 73) != 0 { bits = bits | 73 } }
+                    else if c == 's' { bits = bits | 3072 }
+                    else if c == 't' { bits = bits | 512 }
+                    else { break }
+                    i += 1
+                }
+            }
+            bits = bits & who
+            if op == '=' { mode = mode & (4095 - who) }
+            if op == '-' { mode = mode & (4095 - bits) } else { mode = mode | bits }
+        }
+        if i < v.len { i += 1; if i == v.len { fail Defer {} } }
+    }
+    mode
 }
