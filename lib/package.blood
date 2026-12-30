@@ -1,5 +1,5 @@
 /// What the text tools share: ordered output and directory traversal.
 Package {
     name: "textlib"
-    ffi: Ffi { symbols: ["strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "unshare", "getrlimit", "core_run", "fcntl", "unlinkat", "faccessat", "readlinkat", "poll", "raise", "openat", "syscall", "close", "getrusage", "write", "core_warm_add", "core_warm_go", "core_can_start"] }
+    ffi: Ffi { symbols: ["strerror_r", "__xpg_strerror_r", "isatty", "lseek", "usleep", "_exit", "clock_gettime", "localtime_r", "strftime", "mktime", "unshare", "getrlimit", "core_run", "fcntl", "unlinkat", "faccessat", "readlinkat", "poll", "raise", "openat", "syscall", "close", "getrusage", "write", "core_warm_add", "core_warm_go", "core_can_start"] }
 }

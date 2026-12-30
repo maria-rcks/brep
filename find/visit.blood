@@ -143,6 +143,15 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             if list.error != 0 { o.message(trouble(v.path, list.error, utf8), true); return false }
             list.entries.len() == 0
         }
+        .FileSystem => {
+            if !v.status(utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            for fs in e.mounts {
+                if fs.id == std.sys.stat_dev(st) { return std.bytes.eq(fs.name, e.texts[t.a].text) }
+            }
+            o.message(b"find: file system missing from mount table\n", true)
+            false
+        }
         .NoUser | .NoGroup => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
@@ -173,6 +182,19 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             let units: u64 = size / t.unit + (if size % t.unit != 0 { 1 } else { 0 })
             match t.compare { .More => units > t.number, .Less => units < t.number, .Equal => units == t.number }
         }
+        .Used => {
+            if !v.status(utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            let a: std.os.Timespec = std.sys.stat_atime(st)
+            let c: std.os.Timespec = std.sys.stat_ctime(st)
+            if a.sec < c.sec || (a.sec == c.sec && a.nsec < c.nsec) { return false }
+            let elapsed: u64 = (a.sec - c.sec).to_u64() - (if a.nsec < c.nsec { 1 } else { 0 })
+            match t.compare {
+                .More => elapsed > t.number || (elapsed == t.number && a.nsec != c.nsec),
+                .Less => elapsed < t.number,
+                .Equal => elapsed < t.number && elapsed + 86400 >= t.number,
+            }
+        }
         .Newer | .Age => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
@@ -197,13 +219,13 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 let f: Field = e.formats[t.a][i].field
-                if f is .User | .Group | .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
+                if f is .FileSystem | .Listing | .Permissions | .User | .Group | .Size | .Links | .Modified | .Accessed | .Changed | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
             let target: std.bytes.Bytes = std.bytes.Bytes.new()
             let data: std.bytes.Bytes = std.bytes.Bytes.new()
             let shown: bool = if t.b == 0 { e.shown } else { textlib.Sys.is_terminal(e.outputs[t.b - 1].fd) != 0 }
             for piece in e.formats[t.a] {
-                if piece.field is .Link { target = v.link(utf8, mut o) }
+                if piece.field is .Link | .Listing { target = v.link(utf8, mut o) }
                 if t.b == 0 { v.print(e, piece, mut o.data, target, shown, utf8) }
                 else { v.print(e, piece, mut data, target, shown, utf8) }
             }
@@ -269,7 +291,7 @@ priv fn put(mut data: std.bytes.Bytes, name: [u8], shown: bool, utf8: bool) {
 }
 
 /// `shown` on a terminal.
-priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) {
+priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes, target: [u8], shown: bool, utf8: bool) needs { textlib.Sys } {
     match p.field {
         .Text => data.push_bytes(p.text),
         .Path => put(mut data, v.path, shown, utf8),
@@ -302,9 +324,31 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
             }
             data.push_u64(id)
         }
+        .FileSystem => {
+            let .Some(st) = v.stat else { return }
+            for fs in e.mounts {
+                if fs.id == std.sys.stat_dev(st) { data.push_bytes(fs.name); return }
+            }
+            data.push_str("unknown")
+        }
+        .Listing | .Permissions => {
+            let .Some(st) = v.stat else { return }
+            if p.field is .Permissions { permissions(mut data, st) }
+            else { v.listing(e, st, target, mut data) }
+        }
         .Modified | .Accessed | .Changed => {
             let .Some(st) = v.stat else { return }
             let tm: std.os.Timespec = if p.field is .Accessed { std.sys.stat_atime(st) } else if p.field is .Changed { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
+            if p.date != '@' {
+                let fmt: std.bytes.Bytes = std.bytes.Bytes.new()
+                if p.date == 0u8 { fmt.push_str("%a %b %e %H:%M:%S") }
+                else if p.date == '+' { fmt.push_str("%Y-%m-%d+%H:%M:%S") }
+                else { fmt.push_byte('%'); fmt.push_byte(p.date) }
+                calendar(mut data, tm.sec, fmt)
+                if p.date == 0u8 || p.date == '+' || p.date == 'S' || p.date == 'T' || p.date == 'X' { fraction(mut data, tm.nsec) }
+                if p.date == 0u8 { calendar(mut data, tm.sec, b" %Y") }
+                return
+            }
             let seconds: i64 = tm.sec
             let nanos: i64 = tm.nsec
             if seconds < 0 {
@@ -313,10 +357,7 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
                 if nanos != 0 { seconds -= 1; nanos = 1000000000 - nanos }
             }
             data.push_u64(seconds.to_u64())
-            data.push_byte('.')
-            let place: u64 = 100000000
-            while place > 0 { data.push_byte('0' + ((nanos.to_u64() / place) % 10).to_u8()); place /= 10 }
-            data.push_byte('0')
+            fraction(mut data, nanos)
         }
         .Links | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode => {
             let .Some(st) = v.stat else { return }
@@ -339,4 +380,93 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
         .Kind => data.push_byte(match v.kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' }),
         .Depth => data.push_u64(v.depth),
     }
+}
+
+priv fn fraction(mut data: std.bytes.Bytes, nanos: i64) {
+    data.push_byte('.')
+    let place: u64 = 100000000
+    while place > 0 { data.push_byte('0' + ((nanos.to_u64() / place) % 10).to_u8()); place /= 10 }
+    data.push_byte('0')
+}
+
+priv fn calendar(mut data: std.bytes.Bytes, sec: i64, fmt: [u8]) needs { textlib.Sys } {
+    let time: [i64; 1] = [sec]
+    let tm: [i32; 16] = [0; 16]
+    let buf: [u8; 256] = [0u8; 256]
+    let format: std.bytes.Bytes = std.bytes.Bytes.from_vec(fmt.to_vec())
+    format.push_byte(0u8)
+    if textlib.Sys.localtime(time, mut tm) != 0 {
+        let n: u64 = textlib.Sys.strftime(mut buf, 256, format, tm)
+        data.push_bytes(buf[..n])
+    }
+}
+
+priv fn permissions(mut data: std.bytes.Bytes, st: std.sys.CStat) {
+    let mode: u64 = std.sys.stat_mode(st).to_u64()
+    data.push_byte(match kind_of_mode(std.sys.stat_mode(st)) { 8u8 => '-', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => '?' })
+    for i in 0..3 {
+        let bits: u64 = mode >> ((2 - i) * 3)
+        data.push_byte(if (bits & 4) != 0 { 'r' } else { '-' })
+        data.push_byte(if (bits & 2) != 0 { 'w' } else { '-' })
+        let execute: bool = (bits & 1) != 0
+        if (mode & (2048u64 >> i)) != 0 {
+            data.push_byte(if i == 2 { if execute { 't' } else { 'T' } } else { if execute { 's' } else { 'S' } })
+        } else { data.push_byte(if execute { 'x' } else { '-' }) }
+    }
+}
+
+priv fn column(mut data: std.bytes.Bytes, n: u64, width: u64) {
+    let v: u64 = n
+    let digits: u64 = 1
+    while v >= 10 { digits += 1; v /= 10 }
+    while digits < width { data.push_byte(' '); digits += 1 }
+    data.push_u64(n)
+}
+
+priv fn owner(mut data: std.bytes.Bytes, accounts: [NamedId], id: u64) {
+    let start: u64 = data.len()
+    for x in accounts { if x.id == id { data.push_bytes(x.name); break } }
+    if data.len() == start { data.push_u64(id) }
+    while data.len() < start + 8 { data.push_byte(' ') }
+    data.push_byte(' ')
+}
+
+priv fn list_name(mut data: std.bytes.Bytes, name: [u8]) {
+    for b in name {
+        if b == ' ' || b == '\\' || b == '"' { data.push_byte('\\'); data.push_byte(b) }
+        else if b == '\n' { data.push_str("\\n") }
+        else if b == '\t' { data.push_str("\\t") }
+        else if b < 32u8 || b >= 127u8 {
+            data.push_byte('\\')
+            data.push_byte('0' + (b >> 6))
+            data.push_byte('0' + ((b >> 3) & 7u8))
+            data.push_byte('0' + (b & 7u8))
+        } else { data.push_byte(b) }
+    }
+}
+
+priv fn Visit.listing(v: Visit, e: Expression, st: std.sys.CStat, target: [u8], mut data: std.bytes.Bytes) needs { textlib.Sys } {
+    column(mut data, std.sys.stat_ino(st), 9)
+    data.push_byte(' ')
+    let blocks: u64 = std.sys.stat_blocks(st).to_u64()
+    column(mut data, if e.posix_blocks { blocks } else { (blocks + 1) / 2 }, 6)
+    data.push_byte(' ')
+    permissions(mut data, st)
+    data.push_byte(' ')
+    column(mut data, std.sys.stat_nlink(st), 3)
+    data.push_byte(' ')
+    owner(mut data, e.users, std.sys.stat_uid(st).to_u64())
+    owner(mut data, e.groups, std.sys.stat_gid(st).to_u64())
+    if v.kind == 2u8 || v.kind == 6u8 {
+        let dev: u64 = std.sys.stat_rdev(st)
+        column(mut data, (dev >> 8) & 4095, 3)
+        data.push_str(", ")
+        column(mut data, (dev & 255) | ((dev >> 12) & 0xfffff00), 3)
+    } else { column(mut data, v.size(), 8) }
+    let sec: i64 = std.sys.stat_mtime(st).sec
+    if sec < e.now.sec - 15778476 || sec > e.now.sec { calendar(mut data, sec, b" %b %e  %Y ") }
+    else { calendar(mut data, sec, b" %b %e %H:%M ") }
+    list_name(mut data, v.path)
+    if v.kind == textlib.DT_LNK { data.push_str(" -> "); list_name(mut data, target) }
+    data.push_byte('\n')
 }

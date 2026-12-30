@@ -60,6 +60,7 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
             at = end + 1
         }
     }
+    expression.posix_blocks = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
     expression.english = locale.english
     expression.serial = expression.is_serial()
     expression.shown = textlib.Sys.is_terminal(1) != 0

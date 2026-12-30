@@ -15,6 +15,9 @@ pub struct Limit { now: u64, most: u64 }
 pub struct Fate { status: i32, why: i32 }
 
 pub shareable extern service Sys {
+    fn localtime(@ptr seconds: [i64], @ptr mut result: [i32]) -> u64 = "localtime_r";
+    fn strftime(@ptr mut out: [u8], capacity: u64, @ptr format: [u8], @ptr date: [i32]) -> u64 = "strftime";
+    fn mktime(@ptr mut date: [i32]) -> i64 = "mktime";
     fn access_at(folder: i32, name: std.ffi.CStr, mode: i32, flags: i32) -> i32 = "faccessat";
     fn link_at(folder: i32, name: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
     fn seek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";

@@ -6,7 +6,7 @@ namespace gnufind
 pub struct Defer {}
 
 @derive(Copy, Eq)
-pub enum Test { True, False, And, Or, Comma, Not, Name, FoldName, Path, FoldPath, Regex, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Links, Uid, Gid, NoUser, NoGroup, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
+pub enum Test { True, False, And, Or, Comma, Not, Name, FoldName, Path, FoldPath, Regex, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Links, Uid, Gid, NoUser, NoGroup, FileSystem, Perm, Newer, Age, Used, Print, Print0, Printf, Prune, Quit, Exec, Delete }
 
 @derive(Copy, Eq)
 pub enum Compare { Less, Equal, More }
@@ -24,16 +24,17 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link, Links, Modified, Changed, Accessed, User, Group, Permissions, Listing, FileSystem }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
 
-pub struct Piece { field: Field, text: std.bytes.Bytes }
+pub struct Piece { field: Field, text: std.bytes.Bytes, date: u8 = 0u8 }
 
 pub struct Expression {
-    users: Vec<Account>
-    groups: Vec<Account>
+    mounts: Vec<NamedId>
+    users: Vec<NamedId>
+    groups: Vec<NamedId>
     patterns: Vec<regex.Matcher>
     extended: bool = false
     terms: Vec<Term>
@@ -45,8 +46,10 @@ pub struct Expression {
     /// The folder that find began in, open, or -1.
     home: i32 = -1
     files_from: Option<std.bytes.Bytes> = .None
+    day_start: bool = false
     one_device: bool = false
     ignore_gone: bool = false
+    posix_blocks: bool = false
     /// Messages, and so answers, are those of en_US.
     english: bool = false
     /// One file at a time: see [[Expression.is_serial]].
@@ -76,7 +79,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { users: [], groups: [], patterns: [], outputs: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
+    let e: Expression = Expression { mounts: [], users: [], groups: [], patterns: [], outputs: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
     let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
     if from == args.len() {
         e.root = e.add(Term { what: .True })
@@ -84,22 +87,39 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
         e.root = e.sequence(mut r)?
         if r.at < args.len() { fail Defer {} }
     }
+    let mounts: bool = false
     let users: bool = false
     let groups: bool = false
     for term in e.terms {
+        if term.what is .FileSystem { mounts = true }
         if term.what is .NoUser || (term.what is .Uid && term.b > 0) { users = true }
         if term.what is .NoGroup || (term.what is .Gid && term.b > 0) { groups = true }
     }
     for pieces in e.formats { for piece in pieces {
-        if piece.field is .User { users = true }
-        if piece.field is .Group { groups = true }
+        if piece.field is .FileSystem { mounts = true }
+        if piece.field is .User | .Listing { users = true }
+        if piece.field is .Group | .Listing { groups = true }
     } }
+    if mounts { e.mounts = mount_types()? }
     if users { e.users = accounts(b"/etc/passwd")? }
     if groups { e.groups = accounts(b"/etc/group")? }
     for i in 0..e.terms.len() {
         let t: Term = e.terms[i]
         if t.b > 0 && (t.what is .Uid | .Gid) {
             e.terms[i].number = if t.what is .Uid { account_id(e.users, args[t.b])? } else { account_id(e.groups, args[t.b])? }
+        }
+        if t.what is .Age && t.b == 1 {
+            let seconds: [i64; 1] = [now.sec]
+            let tm: [i32; 16] = [0; 16]
+            if textlib.Sys.localtime(seconds, mut tm) == 0 { fail Defer {} }
+            tm[0] = 0; tm[1] = 0; tm[2] = 0; tm[8] = -1
+            let midnight: i64 = textlib.Sys.mktime(mut tm)
+            let base: i64 = if t.unit == 86400 && !(t.compare is .More) { midnight } else { midnight + 86400 }
+            e.terms[i].at = textlib.TimeSpec { sec: base - (t.number * t.unit).to_i64(), nsec: 0 }
+        }
+        if t.what is .Newer && t.unit == 2 {
+            e.terms[i].at = date_argument(args[t.b])?
+            continue
         }
         if t.what is .Same | .Newer {
             let st: std.sys.CStat = textlib.stat_path(args[t.b]) catch {
@@ -134,7 +154,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
 priv fn Expression.keeps_order(e: Expression, at: u64) -> bool {
     let t: Term = e.terms[at]
     match t.what {
-        .And => e.keeps_order(t.a) && e.keeps_order(t.b) && !(e.acts(t.a, false) && !e.acts(t.b, true)),
+        .And => e.keeps_order(t.a) && e.keeps_order(t.b) && !(e.acts(t.a, false) && !e.acts(t.b, true) && !(e.terms[t.b].what is .True)),
         .Or | .Comma => e.keeps_order(t.a) && e.keeps_order(t.b),
         .Not => e.keeps_order(t.a),
         _ => true,
@@ -302,6 +322,10 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-ipath" | "-iwholename" => e.pattern(.FoldPath, name, r.next()?, r.roots, r.utf8)?,
         "-lname" => e.pattern(.Link, name, r.next()?, r.roots, r.utf8)?,
         "-ilname" => e.pattern(.FoldLink, name, r.next()?, r.roots, r.utf8)?,
+        "-fstype" => {
+            e.texts.push(textlib.Glob.new(r.next()?))
+            e.add(Term { what: .FileSystem, a: e.texts.len() - 1 })
+        }
         "-nouser" => e.add(Term { what: .NoUser }),
         "-nogroup" => e.add(Term { what: .NoGroup }),
         "-user" | "-group" => {
@@ -323,6 +347,16 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         }
         "-empty" => e.add(Term { what: .Empty }),
         "-readable" | "-writable" | "-executable" => e.add(Term { what: .Access, number: if name == "-readable" { 4 } else if name == "-writable" { 2 } else { 1 } }),
+        "-daystart" => { e.day_start = true; e.add(Term { what: .True }) }
+        "-used" => {
+            let (compare, digits) = compared(r.next()?)
+            e.add(Term { what: .Used, compare, number: whole(digits)? * 86400 })
+        }
+        "-newermt" | "-newerat" | "-newerct" => {
+            let index: u64 = r.at
+            let _ = r.next()?
+            e.add(Term { what: .Newer, a: if name == "-newerat" { 2 } else if name == "-newerct" { 1 } else { 0 }, b: index, unit: 2, compare: .More })
+        }
         "-newer" | "-cnewer" | "-anewer" | "-samefile" => {
             let index: u64 = r.at
             let _ = r.next()?
@@ -358,14 +392,15 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         // `a` is 1 when folders were to come last before this was read.
         "-prune" => e.add(Term { what: .Prune, a: if e.depth_first { 1 } else { 0 } }),
         "-quit" => e.add(Term { what: .Quit }),
-        "-printf" | "-fprintf" | "-fprint" | "-fprint0" => {
+        "-printf" | "-fprintf" | "-fprint" | "-fprint0" | "-ls" | "-fls" => {
             e.prints = true
             let destination: u64 = 0
-            if name != "-printf" {
+            if name != "-printf" && name != "-ls" {
                 e.outputs.push(Destination { path: std.bytes.Bytes.from_vec(r.next()?), fd: -1 })
                 destination = e.outputs.len()
             }
-            let f: Vec<Piece> = if name == "-fprint" { read_format(std.bytes.of_str("%p\\n"))? }
+            let f: Vec<Piece> = if name == "-ls" || name == "-fls" { [Piece { field: .Listing, text: std.bytes.Bytes.new() }] }
+                else if name == "-fprint" { read_format(std.bytes.of_str("%p\\n"))? }
                 else if name == "-fprint0" { read_format(std.bytes.of_str("%p\\0"))? }
                 else { read_format(r.next()?)? }
             e.formats.push(f)
@@ -547,7 +582,7 @@ priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64, a: u64) -> u64 
     let at: textlib.TimeSpec = textlib.TimeSpec { sec: from - (n * unit).to_i64(), nsec: e.now.nsec }
     // Older is a smaller time, so the comparison turns round.
     let turned: Compare = match compare { .Less => .More, .More => .Less, .Equal => .Equal }
-    e.add(Term { what: .Age, a, compare: turned, unit, at })
+    e.add(Term { what: .Age, a, b: if e.day_start { 1 } else { 0 }, number: n, compare: turned, unit, at })
 }
 
 priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
@@ -589,10 +624,16 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         let c: u8 = v[i]
         i += 1
         if c == '%' { text.push_byte('%'); continue }
+        let date: u8 = 0u8
         let field: Field = match c {
+            'F' => .FileSystem, 'M' => .Permissions,
+            'a' => .Accessed, 'c' => .Changed, 't' => .Modified,
             'u' => .User, 'g' => .Group, 'n' => .Links,
             'A' | 'T' | 'C' => {
-                if i == v.len() || v[i] != '@' { fail Defer {} }
+                if i == v.len() { fail Defer {} }
+                date = v[i]
+                let allowed: Vec<u8> = std.bytes.of_str("@+aAbBcCdDeFgGhHIjklmMpPrRsSTuUVwWxXyYzZ")
+                if std.bytes.find_byte(allowed, 0, allowed.len(), date) == allowed.len() { fail Defer {} }
                 i += 1
                 if c == 'A' { .Accessed } else if c == 'T' { .Modified } else { .Changed }
             }
@@ -610,18 +651,18 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         if text.len() > 0 {
             out.push(Piece { field: .Text, text: std.mem.replace(mut text, std.bytes.Bytes.new()) })
         }
-        out.push(Piece { field, text: std.bytes.Bytes.new() })
+        out.push(Piece { field, date, text: std.bytes.Bytes.new() })
     }
     if text.len() > 0 { out.push(Piece { field: .Text, text }) }
     out
 }
 
-pub struct Account { name: Vec<u8>, id: u64 }
+pub struct NamedId { name: Vec<u8>, id: u64 }
 
 /// Load each local name database once, before any workers start.
-priv fn accounts(path: [u8]) -> Vec<Account> needs { std.os.Libc } fails { Defer } {
+priv fn accounts(path: [u8]) -> Vec<NamedId> needs { std.os.Libc } fails { Defer } {
     let data: std.bytes.Bytes = textlib.read_list(path) catch { std.os.Errno { .. } => fail Defer {} }
-    let result: Vec<Account> = []
+    let result: Vec<NamedId> = []
     let at: u64 = 0
     while at < data.len() {
         let end: u64 = std.bytes.find_byte(data, at, data.len(), '\n')
@@ -631,7 +672,7 @@ priv fn accounts(path: [u8]) -> Vec<Account> needs { std.os.Libc } fails { Defer
             if password < end {
                 let stop: u64 = std.bytes.find_byte(data, password + 1, end, ':')
                 let id: u64 = size_number(data.view_range(password + 1, stop))?
-                result.push(Account { name: data.view_range(at, name).to_vec(), id })
+                result.push(NamedId { name: data.view_range(at, name).to_vec(), id })
             }
         }
         at = end + 1
@@ -639,7 +680,7 @@ priv fn accounts(path: [u8]) -> Vec<Account> needs { std.os.Libc } fails { Defer
     result
 }
 
-priv fn account_id(entries: [Account], value: [u8]) -> u64 fails { Defer } {
+priv fn account_id(entries: [NamedId], value: [u8]) -> u64 fails { Defer } {
     for entry in entries { if std.bytes.eq(entry.name, value) { return entry.id } }
     size_number(value)?
 }
@@ -674,4 +715,69 @@ priv fn path_regex(pattern: [u8], extended: bool, fold: bool, utf8: bool) -> reg
     text.push_str(")$")
     let source: str = std.bytes.to_str(text) catch { std.Malformed { .. } => fail Defer {} }
     regex.Matcher.compile(source, unicode: utf8, longest: true, budget: .Runtime) catch { regex.Refused { .. } => fail Defer {} }
+}
+
+/// Epoch seconds or a local ISO calendar date with optional time.
+priv fn date_argument(raw: [u8]) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
+    if raw.len > 1 && raw[0] == '@' {
+        let dot: u64 = std.bytes.find_byte(raw, 1, raw.len, '.')
+        let seconds: u64 = size_number(raw[1..dot])?
+        if seconds > 0x7fffffffffffffff { fail Defer {} }
+        let nanos: i64 = 0
+        if dot < raw.len {
+            let digits: u64 = raw.len - dot - 1
+            if digits == 0 || digits > 9 { fail Defer {} }
+            nanos = size_number(raw[dot+1..])?.to_i64()
+            for _i in digits..9 { nanos *= 10 }
+        }
+        return textlib.TimeSpec { sec: seconds.to_i64(), nsec: nanos }
+    }
+    if raw.len != 10 && raw.len != 16 && raw.len != 19 { fail Defer {} }
+    if raw[4] != '-' || raw[7] != '-' { fail Defer {} }
+    let tm: [i32; 16] = [0; 16]
+    tm[5] = whole(raw[..4].to_vec())?.to_i32() - 1900
+    tm[4] = whole(raw[5..7].to_vec())?.to_i32() - 1
+    tm[3] = whole(raw[8..10].to_vec())?.to_i32()
+    if raw.len > 10 {
+        if (raw[10] != ' ' && raw[10] != 'T') || raw[13] != ':' { fail Defer {} }
+        tm[2] = whole(raw[11..13].to_vec())?.to_i32()
+        tm[1] = whole(raw[14..16].to_vec())?.to_i32()
+        if raw.len == 19 {
+            if raw[16] != ':' { fail Defer {} }
+            tm[0] = whole(raw[17..19].to_vec())?.to_i32()
+        }
+    }
+    tm[8] = -1
+    let want: [i32; 16] = tm
+    let sec: i64 = textlib.Sys.mktime(mut tm)
+    for i in 0..6 { if tm[i] != want[i] { fail Defer {} } }
+    textlib.TimeSpec { sec, nsec: 0 }
+}
+
+/// Mountinfo gives Linux device numbers directly. No mount path or
+/// directory entry is followed when determining a file system's name.
+priv fn mount_types() -> Vec<NamedId> needs { std.os.Libc } fails { Defer } {
+    let data: std.bytes.Bytes = textlib.read_list(b"/proc/self/mountinfo") catch { std.os.Errno { .. } => fail Defer {} }
+    let result: Vec<NamedId> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end: u64 = std.bytes.find_byte(data, at, data.len(), '\n')
+        let pos: u64 = at
+        for _i in 0..2 {
+            pos = std.bytes.find_byte(data, pos, end, ' ')
+            if pos == end { fail Defer {} }
+            pos += 1
+        }
+        let colon: u64 = std.bytes.find_byte(data, pos, end, ':')
+        let space: u64 = std.bytes.find_byte(data, pos, end, ' ')
+        let sep: u64 = std.bytes.find(data, space, end, b" - ")
+        if colon >= space || sep >= end { fail Defer {} }
+        let major: u64 = size_number(data.view_range(pos, colon))?
+        let minor: u64 = size_number(data.view_range(colon + 1, space))?
+        let id: u64 = ((major & 4095) << 8) | ((major >> 12) << 44) | (minor & 255) | ((minor >> 8) << 20)
+        let name_end: u64 = std.bytes.find_byte(data, sep + 3, end, ' ')
+        result.push(NamedId { id, name: data.view_range(sep + 3, name_end).to_vec() })
+        at = end + 1
+    }
+    result
 }

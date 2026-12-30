@@ -49,12 +49,15 @@ with tempfile.TemporaryDirectory() as work:
                     ['-ctime','0'],['-amin','-5'],['-cmin','-5'],['-empty'],['-samefile','tree/a'],['-newer','tree/a'],
                     ['-xtype','f'],['-xtype','l'],['-lname','a'],['-ilname','MISS*'],['-xdev'],['-mount'],['-links','1'],['-ignore_readdir_race'],
                     ['-noignore_readdir_race'],['-warn'],['-nowarn'],['-false',',','-true'],['-user',pwd.getpwuid(os.getuid()).pw_name],['-group',grp.getgrgid(os.getgid()).gr_name],
-                    ['-nouser'],['-nogroup'],['-regex','.*a'],['-iregex','.*A'],['-regex',r'.*/\(a\|link\)'],['-regextype','posix-extended','-regex','.*/(a|link)']],
-                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@%u%g\n']])]
+                    ['-fstype','tmpfs'],['-fstype','ext4'],['-nouser'],['-nogroup'],['-daystart','-mtime','0'],['-newermt','2000-01-01'],['-newermt','@9999999999'],
+                    ['-newermt','2020-02-29 16:30:00'],['-used','1'],['-used','-1'],['-used','+0'],['-regex','.*a'],['-iregex','.*A'],['-regex',r'.*/\(a\|link\)'],['-regextype','posix-extended','-regex','.*/(a|link)']],
+                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l%n%T@%C@%u%g\n'],
+                     ['-printf',r'%F %M %t %TY-%Tm-%Td %TH:%TM:%TS %T+ %T@\n'],['-ls']])]
+                cases += [['tree','-maxdepth','1','-exec','true',';','-depth','-print']]
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]
-                cases += [['tree','-fprint','out'],['tree','-fprint0','out'],['tree','-fprintf','out',r'%y %p %s %l\n'],
+                cases += [['tree','-fls','out'],['tree','-fprint','out'],['tree','-fprint0','out'],['tree','-fprintf','out',r'%y %p %s %l\n'],
                           ['tree','-false','-fprint','out'],['tree','-fprint','missing/out']]
                 Path('many').mkdir()
                 for i in range(720): Path('many',str(i)+'x'*200).touch()
