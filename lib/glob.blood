@@ -16,7 +16,7 @@ pub fn Glob.new(text: [u8]) -> Glob {
 
 /// Whether `d` has nothing in it that a pattern reads in its own way.
 priv fn plain(d: [u8]) -> bool {
-    for b in d { if b == '*' || b == '?' || b == '[' { return false } }
+    for b in d { if b == '*' || b == '?' || b == '[' || b == '\\' { return false } }
     true
 }
 
@@ -33,7 +33,7 @@ pub fn Glob.matches(g: Glob, name: [u8], fold: bool, utf8: bool) -> bool {
     }
 }
 
-/// `fnmatch` for ASCII patterns without escapes or named classes. `*` crosses `/`, and `fold`
+/// `fnmatch` for patterns without named classes. `*` crosses `/`, and `fold`
 /// ignores the case of ASCII letters. `utf8` is the locale's.
 ///
 /// Like glibc it compares by characters, and when that doesn't match, or the name isn't text in the
@@ -64,7 +64,15 @@ priv fn matches_by(pattern: [u8], name: [u8], fold: bool, wide: bool) -> bool {
                 n += width
                 continue
             }
-            if c == '[' {
+            if c == '\\' {
+                if p + 1 == pattern.len { return false }
+                let literal: u8 = pattern[p + 1]
+                if literal == name[n] || (fold && lower(literal).to_u32() == char_at(name, n, width, true)) {
+                    p += 2
+                    n += if literal == name[n] { 1 } else { width }
+                    continue
+                }
+            } else if c == '[' {
                 let (closed, hit, after) = glob_set(pattern, p, char_at(name, n, width, fold), fold)
                 if closed {
                     if hit { p = after; n += width; continue }
@@ -114,11 +122,13 @@ priv fn glob_set(pattern: [u8], open: u64, c: u32, fold: bool) -> (bool, bool, u
     let hit: bool = false
     let first: u64 = i
     while i < pattern.len && pattern[i] != ']' {
+        if pattern[i] == '\\' && i + 1 < pattern.len { i += 1 }
         let lo: u8 = pattern[i]
         let hi: u8 = lo
         if i + 2 < pattern.len && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
-            hi = pattern[i + 2]
             i += 2
+            if pattern[i] == '\\' && i + 1 < pattern.len { i += 1 }
+            hi = pattern[i]
         }
         if fold { lo = lower(lo); hi = lower(hi) }
         if c >= lo.to_u32() && c <= hi.to_u32() { hit = true }

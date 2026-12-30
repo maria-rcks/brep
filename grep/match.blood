@@ -23,10 +23,6 @@ pub struct Matching {
     plan: Option<ScanPlan>
     /// Whole lines to look up instead of all that.
     lines: Option<Lines>
-    /// The options and patterns to ask the original with about some lines, or nothing when it has no say.
-    asks: Vec<str>
-    /// Matches within lines are wanted too.
-    spans: bool
 }
 
 /// A run that reads less than this never repays building the engine.
@@ -57,22 +53,20 @@ pub struct MatchWork {
     exact: Vec<Exact>
     exact_work: Vec<ExactWork>
     lazy: Vec<Lazy>
-    asked: Asked
 }
 
 pub fn MatchWork.new() -> MatchWork {
     MatchWork {
         spent: 0, spent_on_spans: 0, engine: .None, engine_refused: false,
         wide_options: base_options(false, false), wide: .None, wide_refused: false,
-        span_bytes: .None, span_wide: .None, exact: [], exact_work: [], lazy: [], asked: Asked.new(),
+        span_bytes: .None, span_wide: .None, exact: [], exact_work: [], lazy: [],
     }
 }
 
 @derive(Copy, Eq)
-pub enum Choice { Bytes, Wide, Exact, Asked }
+pub enum Choice { Bytes, Wide, Exact }
 
 pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching needs { textlib.Sys } fails { Defer } {
-    if fold && tree.non_ascii { fail Defer {} }
     if !utf8 && tree.non_ascii && !tree.all_literal { fail Defer {} }
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
     let options: bgrep.Options = base_options(fold, true)
@@ -86,11 +80,12 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     let text: Option<Vec<u8>> = if tree.all_literal && !whole_line && !fold && tree.literals.len() == 1 && tree.literals[0].len() > 0 {
         .Some(std.bytes.of_str(tree.literals[0]))
     } else { .None }
-    let needles: Vec<Needle> = tree.needles(fold)
+    let unicode_fold: bool = fold && utf8 && tree.non_ascii
+    let needles: Vec<Needle> = if unicode_fold { [] } else { tree.needles(fold) }
     let second: Vec<u8> = tree.second(needles, fold)
     let every: bool = !whole_line && tree.nodes[tree.root.to_u64()].kind is .Empty
-    let plan: Option<ScanPlan> = tree.plan(fold)
-    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, every, needles, second, plan, lines: .None, asks: [], spans: false }
+    let plan: Option<ScanPlan> = if unicode_fold { .None } else { tree.plan(fold) }
+    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, every, needles, second, plan, lines: .None }
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
@@ -104,13 +99,13 @@ pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.S
 /// Whether `data` surely holds neither a match nor a zero byte.
 pub fn Matching.nothing_in(m: Matching, data: [u8]) -> bool {
     if m.lines is .Some(_) { return false }
-    if m.plan is .Some(p) { p.nothing(data) && !m.is_uneven(data) } else { false }
+    if m.plan is .Some(p) { p.nothing(data) } else { false }
 }
 
 /// The same, and then `lines` is how many newlines it has.
 pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool {
     if m.lines is .Some(_) { return false }
-    if m.plan is .Some(p) { p.count_nothing(data, mut lines) && !m.is_uneven(data) } else { false }
+    if m.plan is .Some(p) { p.count_nothing(data, mut lines) } else { false }
 }
 
 /// Builds the engine now, for threads to share.
@@ -156,6 +151,7 @@ priv fn has_disputed(data: [u8], from: u64) -> bool {
 
 /// Builds the matcher `choice` needs, and settles on the exact one if the engine refuses.
 priv fn MatchWork.ready(mut w: MatchWork, m: Matching, choice: Choice, spans: bool, size: u64) -> Choice {
+    if m.fold && m.utf8 && m.tree.non_ascii { return w.use_exact(m) }
     if spans {
         // Every place in a line may have to be tried, so the engine pays off sooner.
         w.spent_on_spans += size
@@ -199,7 +195,7 @@ pub fn MatchWork.use_exact(mut w: MatchWork, m: Matching) -> Choice {
     if w.exact.len() == 0 {
         let matcher: Exact = Exact.build(m.tree, m.fold, m.utf8, m.whole_line)
         w.exact_work.push(ExactWork.new(matcher))
-        if !m.tree.edges { w.lazy.push(Lazy.new(matcher, m.tree)) }
+        if !m.tree.edges && !(m.fold && m.tree.non_ascii) { w.lazy.push(Lazy.new(matcher, m.tree)) }
         w.exact.push(matcher)
     }
     .Exact
@@ -235,9 +231,9 @@ pub fn Matching.lines(m: Matching, mut w: MatchWork, data: [u8], most: Option<u6
 priv const HIT_BATCH: u64 = 512
 
 /// Finds whole lines for immediate printing. True if the caller should resume
-/// at the end of the last hit. Keep requests to the original together.
+/// at the end of the last hit.
 pub fn Matching.line_batch(m: Matching, mut w: MatchWork, data: [u8], mut out: Vec<Hit>) -> bool needs { textlib.Sys, std.os.Libc } {
-    let batch: bool = m.needles.len() > 1 && m.asks.len() == 0
+    let batch: bool = m.needles.len() > 1
     let spent: u64 = w.spent
     m.lines_into(mut w, data, if batch { .Some(HIT_BATCH) } else { .None }, mut out)
     if !batch || out.len() < HIT_BATCH { return false }
@@ -252,7 +248,6 @@ pub fn Matching.line_batch(m: Matching, mut w: MatchWork, data: [u8], mut out: V
 pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys, std.os.Libc } {
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
-    if m.is_uneven(data) { return m.ask_lines(mut w, data, most, mut out) }
     if m.every {
         let at: u64 = 0
         while at < data.len {
@@ -328,7 +323,6 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 
 /// How many lines of `data` match.
 pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys, std.os.Libc } {
-    if m.is_uneven(data) { return m.lines(mut w, data, .None).len() }
     if m.every && m.lines is .None { return std.bytes.count_byte(data, '\n') }
     if m.lines is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
@@ -355,7 +349,6 @@ pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { 
 
 /// Readies the matcher for spans of `line`, to pass to [[Matching.find_span]].
 pub fn Matching.span_choice(m: Matching, mut w: MatchWork, line: [u8]) -> Choice needs { textlib.Sys, std.os.Libc } {
-    if m.is_uneven(line) { m.ready_asked(mut w, line); return .Asked }
     if m.lines is .Some(_) { .Exact } else { w.ready(m, m.choose(line), true, line.len) }
 }
 
@@ -363,7 +356,6 @@ pub fn Matching.span_choice(m: Matching, mut w: MatchWork, line: [u8]) -> Choice
 pub fn Matching.find_span(m: Matching, choice: Choice, mut w: MatchWork, line: [u8], from: u64) -> Option<Hit> {
     if from > line.len { return .None }
     if m.lines is .Some(l) { return if from == 0 && l.holds(line) { .Some(Hit { from: 0, to: line.len }) } else { .None } }
-    if choice is .Asked { return w.asked.find(from) }
     if choice is .Exact { return w.exact_find(m, line, from) }
     let found: Option<regex.Span> = if choice is .Wide {
         match w.span_wide { .Some(r) => r.find_bytes_at(line, from), .None => .None }

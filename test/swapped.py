@@ -6,7 +6,7 @@ the grep beside it only look, while folders are swapped, moved and deleted: noth
 nothing may be missing from the folders that nobody touches."""
 import os,shutil,subprocess,sys,tempfile,threading,time
 f0,who,secs=sys.argv[1],sys.argv[2],float(sys.argv[3]); b=open(f0,'rb').read(); f=tempfile.mkdtemp()+'/find'; open(f,'wb').write(b.replace(b'/bin/find\0',b'/nil/find\0')); os.chmod(f,0o755)
-exe=f if who=='ours' else '/usr/bin/find.real'; top=tempfile.mkdtemp(prefix='swap.',dir='/dev/shm'); E={'LC_ALL':'C.UTF-8','PATH':'/usr/bin:/bin'}
+exe=f if who=='ours' else '/usr/bin/find.real'; top=tempfile.mkdtemp(prefix='swap.'); E={'LC_ALL':'C.UTF-8','PATH':'/usr/bin:/bin'}
 def fill(d,k):
     for i in range(6):
         p=f'{d}/s{i}'; os.makedirs(p); [open(f'{p}/k{j}','w').close() for j in range(12)]
@@ -36,7 +36,7 @@ while time.time()<end:
 print(who,'runs',runs,'swaps',swaps,'second tree changed',lost); shutil.rmtree(top,ignore_errors=True)
 if who!='ours': sys.exit(lost>0)
 g=os.path.dirname(f)+'/grep'; open(g,'wb').write(open(os.path.dirname(f0)+'/grep','rb').read().replace(b'/bin/grep\0',b'/nil/grep\0')); os.chmod(g,0o755)
-top=tempfile.mkdtemp(prefix='look.',dir='/dev/shm'); t=top+'/t'; os.makedirs(top+'/out/in'); open(top+'/out/in/outside','w').write('foo outside\n'); left=short=runs=0; stop=False
+top=tempfile.mkdtemp(prefix='look.'); t=top+'/t'; os.makedirs(top+'/out/in'); open(top+'/out/in/outside','w').write('foo outside\n'); left=short=runs=0; stop=False
 for i in range(8):
     for d in (f'still{i}/a/b',f'move{i}/in'): os.makedirs(f'{t}/{d}'); open(f'{t}/{d}/f','w').write('foo\n')
 # Folders so large that several threads share them: each has to find its way there again, while a link may be in it.

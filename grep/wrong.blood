@@ -1,5 +1,4 @@
-/// What is wrong with a call, in GNU grep's words. This runs only when we can't answer a call and there
-/// is no original, so nothing here can change an answer.
+/// Diagnose invalid arguments when the main parser declines a call.
 namespace gnugrep
 
 /// `text` ends with a newline. Without text the call is right, or `unsure` whether it is.

@@ -1,13 +1,13 @@
-/// `find`, as GNU find 4.10 does it. What it doesn't cover, it hands to the original.
+/// `find`, as GNU find 4.10 does it.
 namespace gnufind
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
-        let plan: Option<Plan> = if textlib.is_set(textlib.OFF) { .None } else { try { .Some(read_args(args)?) } catch { Defer { .. } => .None } }
+        let plan: Option<Plan> = try { .Some(read_args(args)?) } catch { Defer { .. } => .None }
         match move plan {
-            .Some(p) => p.run(args),
-            .None => without_us(args),
+            .Some(p) => p.run(),
+            .None => diagnose(args),
         }
     }
 }
@@ -15,15 +15,13 @@ pub fn main() -> u8 {
 /// Whether a word ends the starting points. `)` and `,` are names there, and so is a lone `-`.
 pub fn begins_expression(a: [u8]) -> bool { (a.len > 1 && a[0] == '-') || std.bytes.eq(a, b"(") || std.bytes.eq(a, b"!") }
 
-/// Hands the call to the original. Without one, says what is wrong with it, or that we can't answer it.
-priv fn without_us(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
-    textlib.try_original("find", args)
+/// Report invalid arguments separately from unsupported features.
+priv fn diagnose(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
     let utf8: bool = match textlib.read_locale() { .Some(l) => l.utf8, .None => true }
     let f: Fault = find_fault(args, utf8)
     if f.text.len() > 0 { std.os.write_stderr(f.text); return 1 }
-    textlib.say_missing("find")
-    // To a script 127 means that the call may be right.
-    if f.unsure { 1 } else { 127 }
+    std.os.write_stderr("find: unsupported expression, option or locale\n")
+    1
 }
 
 priv struct Plan { roots: Vec<std.bytes.Bytes>, expression: Expression, utf8: bool }
@@ -52,7 +50,7 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     Plan { roots, expression, utf8 }
 }
 
-priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let quoted: str = if p.utf8 { "find: \u{2018}standard output\u{2019}: " } else { "find: 'standard output': " }
     let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "find: write error", status: 1, goes_on: true })
     let e: Expression = p.expression
@@ -60,15 +58,13 @@ priv fn Plan.run(move p: Plan, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.
     // Before the first folder is opened: with the output closed that may get its number.
     let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
     o.shut = try { let _ = std.os.Libc.fstat(1, mut st)?; false } catch { std.os.Errno { .. } => true }
-    // What changes files stays with the original where there is one, until this is proven.
     if e.changes() {
-        textlib.try_original("find", args)
         e.home = textlib.open_path(b".", 0x90000) catch { std.os.Errno { .. } => -1 }
     }
     if e.shown { o.show_at_once() }
     if e.warnings.len() > 0 { o.message(e.warnings, false) }
     for i in 0..p.roots.len() {
-        e = walk(args, mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
+        e = walk(mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
     }
     let waiting: Pending = std.mem.replace(mut e.pending, Pending.new())
     e.complete_all(mut waiting, false, p.utf8, mut o)

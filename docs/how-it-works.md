@@ -1,14 +1,14 @@
 # How it works
 
-Both programs read the command line first. Anything they don't cover, they hand to the original in `/usr/bin` before a byte is read or written, so the answer is always the original's. `BLOOD_TOOLS_OFF=1` hands over everything.
+All three tools run independently. The only commands find starts are those requested by its actions.
 
 | Folder | Contents |
 |---|---|
 | `grep/` | GNU grep's command line, patterns and output on the matching engine of Blood's bgrep |
-| `find/` | GNU find's read-only expressions, reading folders on several threads |
-| `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns, becoming the original |
+| `find/` | GNU find's expressions and actions, reading folders on several threads |
+| `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns |
 | `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
-| `ask.c` | having the original judge a few lines for grep |
+| `run.c` | running commands for find in an open directory |
 | `scan.c`, `files.c`, `warm.c` | telling in one pass that a file holds no match, opening files in an open folder, and loading files ahead from a slow disk |
 | `test/` | fuzzers, hard cases and measurements, see [its README](../test/README.md) |
 
@@ -46,29 +46,20 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 ## What changes files
 
-`-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` are new here. While they are, an original that is there gets these calls, and brep answers them only where there is none.
 
 They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. It keeps up to 100 folders open, always with the last two among them. A program that waits for more files has a number of its own for its folder, and before it runs, and before each deletion, find makes sure that the folder is the one it read. `run.c` starts the programs.
 
 When the output can't be written any more, because the reader is gone or the disk is full, find ends before it changes the next file. GNU find goes on to the end on a full disk. brep also writes what it printed before each deletion, so a record is never behind.
 
-## The original, or none
+## Unsupported calls
 
-A call that brep doesn't cover starts the original, before anything is printed or read. Only patterns from a pipe, as in `-f -` or `-f <(...)`, are read before that is known. A file in memory with the same content then takes the pipe's number, so the original finds them. Without one it says so and ends with 127, which grep never uses for an answer. brep is never taken for the original: `start.c` puts a mark into the file, and a file with that mark is passed over. So is a script that leads to such a file. A packed program or one that can't be read is started: if it is brep, it notices that it would start the file it runs from.
+Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
-## What the originals still answer
-
-- **grep:** `-P`, `-w`, `-b`, `-z`, `-R`, `-y`, `-T`, `-U`, `-d`, `-D`, `GREP_COLOR` with colour, `--label`, back-references, `\B`, `\<` and `\>` in UTF-8, `` \` ``, `\'`, rare classes such as `[[:upper:]]` and `[[.x.]]`, ranges past ASCII, `-i` with letters past ASCII or a backslash before a letter, `*` with nothing before it, anchors in a group that repeats, `{0}`, several patterns with word edges under `-o` or `-x`, `-o -v` with `-m` and context, and every pattern GNU grep rejects.
-- **find:** `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` where there is an original, `-ls`, `-newer`, `-newermt`, `-perm`, `-links`, `-user`, `-regex`, `-L`, dates in `-printf`, and tests that follow an action.
-- **both:** other locales than C, C.UTF-8 and en_US.UTF-8; in en_US.UTF-8 also every range, such as `[a-z]` and `[0-9]`, and `[[=a=]]`, because only glibc knows a language's order of characters, and `-i` with classes; `--help`, `--version`, and any error in the command line.
-
-## Many patterns
-
-With more than 56 words (40 with `-i`) or 8 other patterns for single files, or 64 for folders, grep goes to the original, which is quicker there. Without an original brep answers, only slowly: 500 regular expressions over 6 MB take seconds.
+Remaining gaps include Perl patterns, null-delimited grep input, following symlinks with find, and some predicates and format directives. Large pattern sets can take longer than GNU grep.
 
 ## Known differences
 
-- `grep -i` on lines with one of about 60 letters whose other case takes more or fewer bytes, such as `ı`, `ſ` and `ɐ`: with patterns such as `\w` or `[^a]`, and with `-o` or colour, the original judges these lines, which brep asks for them (`grep/asked.blood`). Without an original grep ends with 127 when it meets one. GNU grep itself gives now one answer, now another for a few of them.
+- grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep.
 - grep, a file whose first NUL byte or broken text comes after 96 KiB: which lines are printed before `binary file matches` can differ, and with context also which lines around them, and where `--` stands. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.

@@ -67,7 +67,7 @@ priv fn hunt(c: Settings, mut m: Matching, mut s: Search, mut o: textlib.Out, ru
     m.build()
     let h: Hunt = Hunt { c, m, rules, hide, named, follow }
     let threads: u64 = textlib.helpers(1, false) + 1
-    let crew: textlib.Crew = textlib.Crew.new(w, threads, c.group, .None)
+    let crew: textlib.Crew = textlib.Crew.new(w, threads, c.group)
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { h.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)

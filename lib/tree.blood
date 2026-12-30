@@ -39,12 +39,6 @@ pub struct Manner {
     deepest: u64 = END
 }
 
-/// The program to run instead when something `odd` turns up before anything is written: the one with
-/// this name in `/usr/bin`.
-pub struct Original { name: str, args: Vec<std.bytes.Bytes> }
-
-priv fn Original.run(p: Original) needs { std.os.Libc, Sys } { try_original(p.name, p.args) }
-
 /// A folder being gone through. `path_len` is the length of its path with the slash.
 pub struct Level { list: Listing, next: u64, path_len: u64, slash: bool, depth: u64, note: i32, folder: i32 }
 
@@ -429,7 +423,6 @@ pub struct Crew {
     desk: std.sync.Mutex<Desk>
     /// Between groups of context lines.
     group: std.bytes.Bytes
-    original: Option<Original>
     /// The starting folder as [[Walker.root]], what it is, and its path.
     root: i32
     root_id: FolderId
@@ -442,7 +435,7 @@ priv struct Piece { out: Out, after: u64 }
 pub struct Desk { out: Option<Out>, done: Map<u64, Piece>, spare: Vec<Out> }
 
 /// For going on with the walk in `w`.
-pub fn Crew.new(w: Walker, size: u64, group: [u8], move original: Option<Original>) -> Crew needs { std.os.Libc } {
+pub fn Crew.new(w: Walker, size: u64, group: [u8]) -> Crew needs { std.os.Libc } {
     let m: Manner = w.manner
     let path: std.bytes.Bytes = std.bytes.Bytes.new()
     path.push_bytes(w.path.view_range(0, if w.below < w.path.len() { w.below } else { w.path.len() }))
@@ -451,7 +444,7 @@ pub fn Crew.new(w: Walker, size: u64, group: [u8], move original: Option<Origina
     Crew {
         size: std.sync.Atomic.new(size), began: std.sync.Atomic.new(std.perf.now_ns()), manner: m, rest: std.sync.Mutex.new(Vec.new<Job>()), stocked: std.sync.Atomic.new(false), jobs: std.sync.Channel.unbounded<Job>(), hungry: std.sync.Atomic.new(0u64), ids: std.sync.Atomic.new(1u64),
         turn: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64),
-        desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new(), spare: [] }), group: g, original,
+        desk: std.sync.Mutex.new(Desk { out: .None, done: Map.new(), spare: [] }), group: g,
         root: w.root, root_id: if w.root >= 0 { FolderId.of_open(w.root) } else { UNKNOWN }, root_path: path,
     }
 }
@@ -563,14 +556,8 @@ pub fn Crew.grow(c: Crew, w: Walker) -> u64 needs { std.os.Libc, Sys, std.tasks.
     more
 }
 
-/// Runs the original if `o` met something odd and nothing was written yet.
-priv fn Crew.retreat(c: Crew, odd: bool, written: bool) needs { std.os.Libc, Sys } {
-    if odd && !written { if c.original is .Some(p) { p.run() } }
-}
-
 /// Writes what this thread held so far to the real output `o`, and goes on with that.
 priv fn Crew.take_over(c: Crew, mut w: Walker, move o: Out) needs { std.os.Libc, Sys } {
-    c.retreat(w.out.odd, o.written)
     o.replay(w.out, c.group)
     w.out.forget()
     std.mem.swap(mut w.out, mut o)
@@ -772,7 +759,6 @@ pub fn Crew.finish(c: Crew, mut w: Walker) -> bool needs { std.os.Libc, Sys } {
         }
         let .Some(p) = move ready else { break }
         let _ = c.held.fetch_sub(p.out.size(), .Relaxed)
-        c.retreat(p.out.odd, w.out.written)
         w.out.replay(p.out, c.group)
         p.out.forget()
         let _ = c.desk.with { mut d => d.spare.push(std.mem.replace(mut p.out, Out.empty())) }

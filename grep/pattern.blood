@@ -1,10 +1,10 @@
 /// Reads GNU basic, extended and fixed patterns into a small tree.
 ///
 /// Anything whose meaning in GNU grep is unusual, an error or a warning fails with [[Defer]],
-/// and the caller runs the original instead.
+/// and the caller diagnoses the arguments.
 namespace gnugrep
 
-/// This call belongs to the original program.
+/// The parser could not accept this call.
 @derive(Copy)
 pub struct Defer {}
 
@@ -426,8 +426,6 @@ priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
         t.sets.push(CharSet { neg: c == 'W' || c == 'S', classes, lo: [], hi: [] })
         return (t.node(Node { kind: .Set, a: (t.sets.len() - 1).to_u32() }), true)
     }
-    // glibc's answer for `\<` and `\>` in UTF-8 can depend on the lines before.
-    if (c == '<' || c == '>') && r.utf8 { fail Defer {} }
     if c == 'b' || c == '<' || c == '>' {
         r.at += 1
         t.edges = true

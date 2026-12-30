@@ -157,7 +157,7 @@ priv fn Exact.find_starts(mut x: Exact, t: Tree) {
             .Done | .Any => { x.any_start = true; return }
             .Char => {
                 // Past ASCII any lead byte will do.
-                if s.a >= 128u32 { x.add_high() } else {
+                if s.a >= 128u32 { if x.fold && x.utf8 { x.any_start = true; return }; x.add_high() } else {
                     x.starts[s.a.to_u64()] = true
                     if x.fold {
                         let low: u32 = fold_char(s.a)
@@ -285,7 +285,8 @@ priv fn Exact.add(x: Exact, mut into: Threads, mut stack: Vec<u32>, pc: u32, lin
 
 priv fn same_folded(a: u32, b: u32) -> bool {
     if a == b { return true }
-    fold_char(a) == fold_char(b)
+    if a < 128u32 && b < 128u32 { return fold_char(a) == fold_char(b) }
+    uppercase(a) == uppercase(b)
 }
 
 priv fn fold_char(c: u32) -> u32 {
@@ -412,7 +413,7 @@ priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View
 @inline
 pub fn Exact.takes(x: Exact, t: Tree, s: Step, v: u32, regex: bool) -> bool {
     match s.op {
-        .Char => if x.fold { same_folded(s.a, v) } else { s.a == v },
+        .Char => if x.fold && (x.utf8 || (s.a < 128u32 && v < 128u32)) { same_folded(s.a, v) } else { s.a == v },
         .Any => v < PAST_UNICODE || regex,
         .Set => {
             set_has(t.sets[s.a.to_u64()], v, x.fold, x.utf8)

@@ -31,9 +31,7 @@ one() { # name, package
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags $lto"' "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   # What our own messages begin with, and the code for an error.
   say="-DTOOL=\"$1\" -DFAILED=$([ "$1" = find ] && echo 1 || echo 2)"
-  local gate=()
-  if [ "$1" = rg ]; then gate=(-DNATIVE_ONLY); fi
-  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables "${gate[@]}" -DTOOL="\"$1\"" start.c -o "$w/o/start.o"
+  clang -c -O2 -march=x86-64 -mno-sse -ffreestanding -fno-stack-protector -fno-pic -fno-jump-tables -DTOOL="\"$1\"" start.c -o "$w/o/start.o"
   # musl copies memory a word at a time, and its allocator has one lock for all threads.
   clang -c -O2 -march=x86-64-v3 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic copy.c -o "$w/o/copy.o"
   clang -c -O2 -march=x86-64-v3 -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free -fno-stack-protector -fno-pic $say heap.c -o "$w/o/heap.o"

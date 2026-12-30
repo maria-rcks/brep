@@ -99,7 +99,21 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .FoldName => e.texts[t.a].matches(v.name(), true, utf8),
         .Path => e.texts[t.a].matches(v.path, false, utf8),
         .FoldPath => e.texts[t.a].matches(v.path, true, utf8),
-        .Type => v.kind.to_u64() == t.number,
+        .Type => (t.number & (1u64 << v.kind.to_u64())) != 0,
+        .Inode | .Uid | .Gid | .Perm => {
+            if !v.status(utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            if t.what is .Perm {
+                let mode: u64 = std.sys.stat_mode(st).to_u64() & 4095
+                return match t.compare {
+                    .Equal => mode == t.number,
+                    .More => (mode & t.number) == t.number,
+                    .Less => t.number == 0 || (mode & t.number) != 0,
+                }
+            }
+            let n: u64 = if t.what is .Inode { std.sys.stat_ino(st) } else if t.what is .Uid { std.sys.stat_uid(st).to_u64() } else { std.sys.stat_gid(st).to_u64() }
+            match t.compare { .More => n > t.number, .Less => n < t.number, .Equal => n == t.number }
+        }
         .Size => {
             if !v.status(utf8, mut o) { return false }
             let size: u64 = v.size()
@@ -130,7 +144,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Printf => {
             for i in 0..e.formats[t.a].len() {
                 let f: Field = e.formats[t.a][i].field
-                if f is .Size || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
+                if f is .Size | .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode || (f is .Kind && v.kind == textlib.DT_UNKNOWN) { if !v.status(utf8, mut o) { return false } }
             }
             for i in 0..e.formats[t.a].len() { v.print(e.formats[t.a][i], mut o, e.shown, utf8) }
             if e.shown { o.room() } else if e.serial { o.spill() }
@@ -185,6 +199,23 @@ priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: b
             let from: u64 = v.root_len
             if from < v.path.len() && v.path.byte(from) == '/' { from += 1 }
             put(mut o, v.path.view_range(if from < v.path.len() { from } else { v.path.len() }, v.path.len()), shown, utf8)
+        }
+        .Root => put(mut o, v.path.view_range(0, v.root_len), shown, utf8),
+        .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode => {
+            let .Some(st) = v.stat else { return }
+            let n: u64 = match p.field {
+                .Inode => std.sys.stat_ino(st),
+                .Device => std.sys.stat_dev(st),
+                .Uid => std.sys.stat_uid(st).to_u64(),
+                .Gid => std.sys.stat_gid(st).to_u64(),
+                .Blocks => std.sys.stat_blocks(st).to_u64(),
+                .KBytes => (std.sys.stat_blocks(st).to_u64() + 1) / 2,
+                _ => {
+                    let m: u64 = std.sys.stat_mode(st).to_u64()
+                    (m / 512 % 8) * 1000 + (m / 64 % 8) * 100 + (m / 8 % 8) * 10 + m % 8
+                }
+            }
+            o.data.push_u64(n)
         }
         .Size => o.data.push_u64(v.size()),
         .Kind => o.data.push_byte(match v.kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' }),

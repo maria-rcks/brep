@@ -1,8 +1,5 @@
-/// The C library calls the tools make beyond Blood's own, and handing a call to the original.
+/// The C library calls the tools make beyond Blood's own.
 namespace textlib
-
-/// Set to anything to hand every call to the original.
-pub const OFF: str = "BLOOD_TOOLS_OFF"
 
 @derive(Copy)
 @repr(C)
@@ -18,7 +15,6 @@ pub struct Limit { now: u64, most: u64 }
 pub struct Fate { status: i32, why: i32 }
 
 pub shareable extern service Sys {
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn seek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";
     fn pause(micros: u32) -> i32 = "usleep";
     fn clock(id: i32, mut at: TimeSpec) -> i32 = "clock_gettime";
@@ -26,9 +22,6 @@ pub shareable extern service Sys {
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
     fn unshare(flags: i32) -> i32 = "unshare";
-    /// From start.c: becomes the original, or returns when there is none.
-    @target(os = "linux")
-    fn hand_over(@ptr argv: [u64]) = "core_hand_over";
     /// From run.c: runs a program in an open folder, or here if `folder` is negative.
     @target(os = "linux")
     fn run(@ptr argv: [u64], folder: i32, no_input: i32, mut fate: Fate) = "core_run";
@@ -55,13 +48,7 @@ pub shareable extern service Sys {
     @target(os = "linux")
     fn c_signal(sig: i32, handler: u64) -> u64 = "signal";
     @target(os = "linux")
-    fn c_fork() -> i32 fails { std.os.Errno } = "fork";
-    @target(os = "linux")
-    fn c_open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open";
-    @target(os = "linux")
     fn c_dup2(oldfd: i32, newfd: i32) -> i32 = "dup2";
-    @target(os = "linux")
-    fn c_waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     /// From warm.c: has a file or folder loaded into memory, once `warm_go` follows.
     @target(os = "linux")
     fn warm_add(@ptr path: [u8], size: u64, folder: i32) = "core_warm_add";
@@ -80,36 +67,6 @@ pub shareable extern service Sys {
 pub fn is_set(name: str) -> bool needs { std.sys.Env } {
     match std.os.env_bytes(name) { .Some(v) => v.len() > 0, .None => false }
 }
-
-/// Runs the real program `name` in this process, and returns only when there is none. Another tool
-/// written in Blood in its place doesn't count: they would start each other without end.
-pub fn try_original(name: str, args: Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
-    provide { std.mem.Arena } {
-        try {
-            let words: Vec<u64> = Vec.with_capacity(args.len() + 2)
-            words.push(std.ffi.CStr.from_bytes(std.bytes.of_str(name))?.as_ptr())
-            for a in args { words.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
-            words.push(0)
-            if std.os.target() is .Linux { Sys.hand_over(words) } else {
-                let path: str = "/usr/bin/${name}"
-                let _ = Sys.execv(std.ffi.CStr.from_bytes(std.bytes.of_str(path))?, words)?
-            }
-        } catch {
-            std.os.Errno { .. } => {},
-            std.Malformed { .. } => {},
-        }
-    }
-}
-
-/// The same before anything was done, for a call that this program doesn't cover.
-pub fn become_original(name: str, args: Vec<std.bytes.Bytes>) -> u8 needs { std.os.Libc, Sys } {
-    try_original(name, args)
-    // 0 and 1 would be an answer.
-    say_missing(name)
-    127
-}
-
-pub fn say_missing(name: str) needs { std.os.Libc } { std.os.write_stderr("${name}: brep can't do this itself, and there is no original at /usr/bin/${name}\n") }
 
 /// Gives this thread a table of open files of its own. Opening and closing files otherwise takes a
 /// lock that all threads share. Files opened from here on can't be used by the others.

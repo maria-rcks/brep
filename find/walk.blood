@@ -37,7 +37,7 @@ priv fn Expression.narrow(e: Expression, at: u64, mut k: textlib.Keep) -> bool {
     match t.what {
         .And => e.narrow(t.a, mut k) && e.narrow(t.b, mut k),
         .Type => {
-            if k.kind == textlib.DT_UNKNOWN { k.kind = t.number.to_u8() }
+            if k.kind == textlib.DT_UNKNOWN && (t.number & (t.number - 1)) == 0 { k.kind = t.number.trailing_zeros().to_u8() }
             true
         }
         .Name => {
@@ -97,7 +97,6 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
         }
     }
     if failed > 0 {
-        w.out.odd = true
         w.out.message(trouble(v.path, failed, r.utf8), true)
         v.stat_failed = true
         // The original doesn't know what this is, but still applies the expression.
@@ -118,7 +117,6 @@ priv fn Run.look(r: Run, mut v: Visit, mut w: textlib.Walker, kind: u8) -> bool 
     }
     if v.depth >= r.expression.min_depth {
         let _ = r.expression.holds(r.expression.root, mut v, r.utf8, mut w.out)
-        if v.stat_failed { w.out.odd = true }
         if v.quit { return false }
     }
     v.kind == textlib.DT_DIR && v.depth < r.expression.max_depth && !v.pruned
@@ -130,7 +128,7 @@ priv const LONGEST: u64 = 4096
 priv fn fail_long() -> std.sys.CStat fails { std.os.Errno } { fail std.os.Errno { code: 36 } }
 
 /// Walks one starting point, and ends the process after the last.
-pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> Expression needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
+pub fn walk(mut o: textlib.Out, move e: Expression, root: [u8], utf8: bool, last: bool) -> Expression needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let opens: bool = true
     for t in e.terms { if t.what is .Prune { opens = false } }
     let manner: textlib.Manner = MANNER
@@ -176,7 +174,6 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
     let began: u64 = std.perf.now_ns()
     let done: bool = true
     while r.step(mut v, mut w) { if w.wants_help(mut began, false) { done = false; break } }
-    if w.out.odd && !w.out.written { textlib.try_original("find", args) }
     if done {
         w.close_root()
         o = std.mem.replace(mut w.out, textlib.Out.empty())
@@ -184,7 +181,7 @@ pub fn walk(args: Vec<std.bytes.Bytes>, mut o: textlib.Out, move e: Expression, 
         return move r.expression
     }
     let threads: u64 = textlib.helpers(1, true) + 1
-    let crew: textlib.Crew = textlib.Crew.new(w, threads, b"", .Some(textlib.Original { name: "find", args: args.clone() }))
+    let crew: textlib.Crew = textlib.Crew.new(w, threads, b"")
     let mine: std.sync.Mutex<Option<textlib.Walker>> = std.sync.Mutex.new(.Some(w))
     let _done: Vec<bool> = std.tasks.run_workers<bool>(threads, |i: u64| -> bool { r.work(i, mine, crew, last); true })
     let _ = std.sync.Mutex.into_inner(move mine)
