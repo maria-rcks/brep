@@ -88,6 +88,11 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
         if i >= args.len() { return wrong("missing argument to `", w, "'") }
         let v: std.bytes.Bytes = args[i].clone()
         i += 1
+        if std.bytes.eq(w, b"-context") {
+            let enabled: bool = try { let _ = textlib.stat_path(b"/sys/fs/selinux/enforce")?; true } catch { std.os.Errno { .. } => false }
+            if !enabled { return wrong("invalid predicate -context: SELinux is not enabled.", b"", "") }
+            return wrong("unsupported predicate: ", w, "")
+        }
         match value_fault(w, v, utf8) {
             .Wrong(f) => return f,
             .Unsure => doubt = true,

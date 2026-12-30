@@ -63,12 +63,22 @@ with tempfile.TemporaryDirectory() as work:
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]
                 cases += [['tree','-fls','out'],['tree','-fprint','out'],['tree','-fprint0','out'],['tree','-fprintf','out',r'%y %p %s %l\n'],
                           ['tree','-false','-fprint','out'],['tree','-fprint','missing/out']]
+                cases += [['tree','-printf',fmt] for fmt in [r'%f\q',r'%p\cignored',r'\141\42\7\0777','end\\']]
+                if not Path('/sys/fs/selinux/enforce').exists(): cases.append(['tree','-context','*'])
                 Path('many').mkdir()
                 for i in range(720): Path('many',str(i)+'x'*200).touch()
                 cases += [['many','-type','f',cmd,'sh','-c','echo "$#"','_', '{}','+'] for cmd in ['-exec','-execdir']]
                 cases += [['delete','-depth','-print','-delete']]
                 Path('roots').write_bytes(b'tree/a\0tree/sub/-x\ny\0')
                 cases.append(['-files0-from','roots','-print0'])
+            if name=='grep':
+                for flag in ['-P','--perl-regexp','-inP']:
+                    p=subprocess.run([name,flag,'(?=x)'],executable=exe,env=env,input=b'x\n',capture_output=True,timeout=10)
+                    assert p.returncode==2 and b'Perl-compatible' in p.stderr and not p.stdout
+            else:
+                for args in [['-L','alias','-delete'],['-H','alias','-exec','true','{}',';']]:
+                    p=subprocess.run([name]+args,executable=exe,env=env,capture_output=True,timeout=10)
+                    assert p.returncode==1 and b'unsupported' in p.stderr and Path('tree/a').exists()
             bad=0
             extras=[]
             if name=='grep':

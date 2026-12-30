@@ -403,9 +403,9 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
                 destination = e.outputs.len()
             }
             let f: Vec<Piece> = if name == "-ls" || name == "-fls" { [Piece { field: .Listing, text: std.bytes.Bytes.new() }] }
-                else if name == "-fprint" { read_format(std.bytes.of_str("%p\\n"))? }
-                else if name == "-fprint0" { read_format(std.bytes.of_str("%p\\0"))? }
-                else { read_format(r.next()?)? }
+                else if name == "-fprint" { read_format(mut e.warnings, std.bytes.of_str("%p\\n"))? }
+                else if name == "-fprint0" { read_format(mut e.warnings, std.bytes.of_str("%p\\0"))? }
+                else { read_format(mut e.warnings, r.next()?)? }
             e.formats.push(f)
             e.add(Term { what: .Printf, a: e.formats.len() - 1, b: destination })
         }
@@ -588,7 +588,7 @@ priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64, a: u64) -> u64 
     e.add(Term { what: .Age, a, b: if e.day_start { 1 } else { 0 }, number: n, compare: turned, unit, at })
 }
 
-priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
+priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fails { Defer } {
     let out: Vec<Piece> = []
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     let i: u64 = 0
@@ -596,7 +596,13 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         let b: u8 = v[i]
         i += 1
         if b == '\\' {
-            if i >= v.len() { fail Defer {} }
+            if i >= v.len() {
+                warnings.push_str("find: warning: escape ")
+                warnings.push_byte(96u8)
+                warnings.push_str("\\' followed by nothing at all\n")
+                text.push_byte('\\')
+                break
+            }
             let c: u8 = v[i]
             i += 1
             match c {
@@ -618,7 +624,15 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
                     text.push_byte((value & 255).to_u8())
                 }
                 '\\' => text.push_byte('\\'),
-                _ => fail Defer {},
+                _ => {
+                    warnings.push_str("find: warning: unrecognized escape ")
+                    warnings.push_byte(96u8)
+                    warnings.push_byte('\\')
+                    warnings.push_byte(c)
+                    warnings.push_str("'\n")
+                    text.push_byte('\\')
+                    text.push_byte(c)
+                }
             }
             continue
         }
