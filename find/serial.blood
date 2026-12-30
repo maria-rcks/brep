@@ -44,7 +44,7 @@ priv const HELD: u64 = 4
 priv const GONE: i32 = 2
 
 pub fn Expression.is_serial(e: Expression) -> bool {
-    if e.depth_first || e.one_device || e.ignore_gone { return true }
+    if e.outputs.len() > 0 || e.depth_first || e.one_device || e.ignore_gone { return true }
     e.changes()
 }
 

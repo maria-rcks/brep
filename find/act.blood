@@ -277,3 +277,28 @@ pub fn Visit.delete(v: Visit, utf8: bool, ignore_gone: bool, mut o: textlib.Out)
     o.message(t, true)
     false
 }
+
+
+/// File actions open once after the entire expression has been validated.
+/// O_CLOEXEC keeps output descriptors out of commands launched by find.
+pub struct Destination { path: std.bytes.Bytes, fd: i32 }
+
+pub fn Destination.open(mut d: Destination) needs { textlib.Sys } fails { std.os.Errno } {
+    let path: std.bytes.Bytes = d.path.clone()
+    path.push_byte(0u8)
+    d.fd = textlib.Sys.c_openat(-100, path, 0x80241, 438u32)?
+}
+
+pub fn Destination.write(d: Destination, bytes: [u8]) needs { textlib.Sys } fails { std.os.Errno } {
+    let at: u64 = 0
+    while at < bytes.len {
+        let n: i64 = textlib.Sys.c_write(d.fd, bytes[at..], bytes.len - at) catch {
+            std.os.Errno { code } => {
+                if code == 4 { continue }
+                fail std.os.Errno { code }
+            }
+        }
+        if n == 0 { fail std.os.Errno { code: 5 } }
+        at += n.to_u64()
+    }
+}

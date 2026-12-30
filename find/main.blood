@@ -75,6 +75,12 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
     // Before the first folder is opened: with the output closed that may get its number.
     let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
     o.shut = try { let _ = std.os.Libc.fstat(1, mut st)?; false } catch { std.os.Errno { .. } => true }
+    for i in 0..e.outputs.len() {
+        e.outputs[i].open() catch { std.os.Errno { code } => {
+            o.message(trouble(e.outputs[i].path, code, p.utf8), true)
+            finish(mut o)
+        } }
+    }
     if e.changes() {
         e.home = textlib.open_path(b".", 0x90000) catch { std.os.Errno { .. } => -1 }
     }
@@ -86,6 +92,9 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
     let waiting: Pending = std.mem.replace(mut e.pending, Pending.new())
     e.complete_all(mut waiting, false, p.utf8, mut o)
     waiting.give_back()
+    for d in e.outputs {
+        if textlib.Sys.c_close(d.fd) != 0 { o.message(trouble(d.path, 5, p.utf8), true) }
+    }
     finish(mut o)
     0
 }

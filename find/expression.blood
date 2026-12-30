@@ -38,6 +38,7 @@ pub struct Expression {
     extended: bool = false
     terms: Vec<Term>
     texts: Vec<textlib.Glob>
+    outputs: Vec<Destination>
     formats: Vec<Vec<Piece>>
     commands: Vec<Command>
     pending: Pending
@@ -75,7 +76,7 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { users: [], groups: [], patterns: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
+    let e: Expression = Expression { users: [], groups: [], patterns: [], outputs: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
     let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
     if from == args.len() {
         e.root = e.add(Term { what: .True })
@@ -357,11 +358,18 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         // `a` is 1 when folders were to come last before this was read.
         "-prune" => e.add(Term { what: .Prune, a: if e.depth_first { 1 } else { 0 } }),
         "-quit" => e.add(Term { what: .Quit }),
-        "-printf" => {
+        "-printf" | "-fprintf" | "-fprint" | "-fprint0" => {
             e.prints = true
-            let f: Vec<Piece> = read_format(r.next()?)?
+            let destination: u64 = 0
+            if name != "-printf" {
+                e.outputs.push(Destination { path: std.bytes.Bytes.from_vec(r.next()?), fd: -1 })
+                destination = e.outputs.len()
+            }
+            let f: Vec<Piece> = if name == "-fprint" { read_format(std.bytes.of_str("%p\\n"))? }
+                else if name == "-fprint0" { read_format(std.bytes.of_str("%p\\0"))? }
+                else { read_format(r.next()?)? }
             e.formats.push(f)
-            e.add(Term { what: .Printf, a: e.formats.len() - 1 })
+            e.add(Term { what: .Printf, a: e.formats.len() - 1, b: destination })
         }
         "-inum" | "-links" | "-uid" | "-gid" => {
             let (compare, digits) = compared(r.next()?)

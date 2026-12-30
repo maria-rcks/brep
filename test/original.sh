@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as work:
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]
+                cases += [['tree','-fprint','out'],['tree','-fprint0','out'],['tree','-fprintf','out',r'%y %p %s %l\n'],
+                          ['tree','-false','-fprint','out'],['tree','-fprint','missing/out']]
                 Path('many').mkdir()
                 for i in range(720): Path('many',str(i)+'x'*200).touch()
                 cases += [['many','-type','f',cmd,'sh','-c','echo "$#"','_', '{}','+'] for cmd in ['-exec','-execdir']]
@@ -81,7 +83,9 @@ with tempfile.TemporaryDirectory() as work:
                         Path('delete/sub').mkdir(parents=True)
                         Path('delete/sub/-a\nb').touch()
                         Path('delete/link').symlink_to('../tree',target_is_directory=True)
+                    if 'out' in args: Path('out').write_bytes(b'old contents')
                     p=subprocess.run([name]+args, executable=path,env=env,capture_output=True,timeout=10)
+                    if 'out' in args: return p.returncode,p.stdout,p.stderr,Path('out').read_bytes()
                     if args[0]=='delete': assert not Path('delete').exists() and Path('tree/a').exists()
                     return p.returncode,p.stdout,p.stderr
                 a,b=run('/usr/bin/'+name),run(exe)
