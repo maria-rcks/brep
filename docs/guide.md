@@ -28,8 +28,8 @@ Put grep and find in a folder that comes first on `PATH`. It runs on x86-64 and 
 
 ## What it answers itself
 
-- **grep:** basic, extended and fixed patterns with `-n -i -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
-- **find:** `-name -iname -path -ipath -type -size -perm -inum -uid -gid -mtime -mmin -maxdepth -mindepth -prune -print -print0 -printf -delete -exec -execdir -ok -okdir -quit` with `!`, `-o`, `-a` and parentheses.
+- **grep:** basic, extended and fixed patterns with `-n -i -w -v -o -c -l -L -q -r -x -h -H -s -a -I -Z -m -A -B -C -e -f`, `--color`, `--include`, `--exclude` and `--exclude-dir`, in the C, C.UTF-8 and en_US.UTF-8 locales.
+- **find:** `-name -iname -path -ipath -lname -ilname -regex -iregex -type -xtype -size -empty -perm -inum -links -uid -gid -user -group -mtime -mmin -newer -newermt -maxdepth -mindepth -xdev -prune -print -print0 -printf -ls -fprint -fprint0 -fprintf -fls -delete -exec -execdir -ok -okdir -quit` with `!`, `-o`, `-a` and parentheses.
 
 Unsupported calls fail with a diagnostic. See [limitations and known differences](how-it-works.md#unsupported-calls).
 

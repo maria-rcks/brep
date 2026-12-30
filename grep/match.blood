@@ -9,6 +9,8 @@ pub struct Matching {
     whole_line: bool
     /// Only plain characters and ASCII sets: what surrounds a match, or how it decodes, can't matter.
     plain: bool
+    /// The byte and Unicode engines cannot express this pattern.
+    exact_only: bool
     options: bgrep.Options
     engine: Option<bgrep.Engine>
     /// The pattern, when it is one piece of plain text.
@@ -70,10 +72,10 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
     let options: bgrep.Options = base_options(fold, true)
     let exact_only: bool = tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
-    if exact_only { options.patterns.push("") } else if tree.all_literal && !whole_line {
+    if !exact_only && tree.all_literal && !whole_line {
         options.fixed = true
         for l in tree.literals { options.patterns.push(l.clone()) }
-    } else {
+    } else if !exact_only {
         options.patterns.push(tree.engine_text(.Bytes, fold, whole_line))
     }
     let plain: bool = !tree.wide
@@ -84,7 +86,7 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     let second: Vec<u8> = tree.second(needles, fold)
     let every: bool = !whole_line && tree.nodes[tree.root.to_u64()].kind is .Empty
     let plan: Option<ScanPlan> = if exact_only { .None } else { tree.plan(fold) }
-    Matching { tree, fold, utf8, whole_line, plain, options, engine: .None, text, every, needles, second, plan, lines: .None }
+    Matching { tree, fold, utf8, whole_line, plain, exact_only, options, engine: .None, text, every, needles, second, plan, lines: .None }
 }
 
 /// Finds only the whole lines in `texts`, or nothing when there are none.
@@ -109,7 +111,7 @@ pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool {
 
 /// Builds the engine now, for threads to share.
 pub fn Matching.build(mut m: Matching) {
-    if m.lines is .Some(_) { return }
+    if m.exact_only || m.lines is .Some(_) { return }
     if m.engine is .None { m.engine = try { .Some(bgrep.Engine.new(m.options)?) } catch { regex.Refused { .. } => .None } }
 }
 
@@ -150,7 +152,7 @@ priv fn has_disputed(data: [u8], from: u64) -> bool {
 
 /// Builds the matcher `choice` needs, and settles on the exact one if the engine refuses.
 priv fn MatchWork.ready(mut w: MatchWork, m: Matching, choice: Choice, spans: bool, size: u64) -> Choice {
-    if m.tree.captures || m.tree.word || (m.tree.non_ascii && (m.fold || !m.utf8)) { return w.use_exact(m) }
+    if m.exact_only { return w.use_exact(m) }
     if spans {
         // Every place in a line may have to be tried, so the engine pays off sooner.
         w.spent_on_spans += size
@@ -194,7 +196,7 @@ pub fn MatchWork.use_exact(mut w: MatchWork, m: Matching) -> Choice {
     if w.exact.len() == 0 {
         let matcher: Exact = Exact.build(m.tree, m.fold, m.utf8, m.whole_line)
         w.exact_work.push(ExactWork.new(matcher))
-        if !m.tree.captures && !m.tree.edges && !(m.tree.non_ascii && (m.fold || !m.utf8)) { w.lazy.push(Lazy.new(matcher, m.tree)) }
+        if !m.exact_only && !m.tree.edges { w.lazy.push(Lazy.new(matcher, m.tree)) }
         w.exact.push(matcher)
     }
     .Exact

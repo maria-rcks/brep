@@ -8,7 +8,7 @@ Run these on a VM, never on a machine people work on. `setup.sh` turns a fresh U
 | `fuzz.py` | random calls to both programs, comparing output, errors and exit code |
 | `large.py` | random large files, which threads search in parts: borders, long lines, zero bytes, broken text |
 | `put-back.sh` | `-f` with large lists, slow, shared and repeated pipes, and no room to keep what was read |
-| `pattern-files.py` | `-f` with files, standard input and pipes, also for calls that go to the original after ours read them |
+| `pattern-files.py` | `-f` with files, standard input and pipes |
 | `wrong.py` | broken patterns, options and expressions, without an original: messages, codes, and no file lost |
 | `sets.py` | random `[...]` for grep and for find -name |
 | `locked.py` | find in folders that may be read but not entered: which tests look at a file |

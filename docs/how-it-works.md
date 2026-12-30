@@ -17,8 +17,8 @@ All three tools run independently. The only commands find starts are those reque
 1. `args.blood` reads the command line, `pattern.blood` the pattern, into a tree, by GNU's rules.
 2. `needles.blood` finds text that every match must hold, one for each alternative. Lines without any are skipped at the speed of a plain search.
    They also give the shapes for `scan.c`: neighbouring places with the bytes that may stand there, such as five capitals and four digits. In one pass it looks for them and for zero bytes, and most files are done with that.
-3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` follows glibc to the letter where the others would differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
-   `lines.blood` looks whole lines up in a table, for `-F -x` with eight patterns or more, as in `grep -Fxf list file`.
+3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` handles cases where the other matchers differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
+   `lines.blood` looks whole lines up in a table, for `-F -x` with two patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
    Only a read of nothing ends a file, or an error, which is reported. A short read isn't the end: files in `/proc` come in pieces, and a disk may fail in the middle.
 5. `tree.blood` searches folders with the walk below. `parts.blood` searches files above 2 MB in parts on several threads, cut where GNU grep would begin a new read. A part doesn't know how many lines came before it, so its line numbers are filled in when it is printed.
@@ -46,8 +46,7 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 
 ## What changes files
 
-
-They have a walk of their own, `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. It keeps up to 100 folders open, always with the last two among them. A program that waits for more files has a number of its own for its folder, and before it runs, and before each deletion, find makes sure that the folder is the one it read. `run.c` starts the programs.
+Command and deletion actions use `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. It keeps up to 100 folders open, always with the last two among them. A program that waits for more files has a number of its own for its folder, and before it runs, and before each deletion, find makes sure that the folder is the one it read. `run.c` starts the programs.
 
 When the output can't be written any more, because the reader is gone or the disk is full, find ends before it changes the next file. GNU find goes on to the end on a full disk. brep also writes what it printed before each deletion, so a record is never behind.
 
@@ -55,7 +54,9 @@ When the output can't be written any more, because the reader is gone or the dis
 
 Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
-Remaining gaps include Perl patterns, null-delimited grep input, following symlinks with find, and some predicates and format directives. Large pattern sets can take longer than GNU grep.
+- grep rejects Perl patterns (-P), null-delimited input (-z), recursive symlink dereferencing (-R), some bracket expressions and invalid or ambiguous repetitions. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
+- find follows symlinks for read-only searches. Combining -H, -L or -follow with commands or deletion fails before traversal. Some expressions with tests after commands also fail validation.
+- find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and SELinux contexts are unsupported. Permissions take octal modes. Date arguments take local ISO dates or positive epoch timestamps. Path regexes cover a subset of Emacs and POSIX extended syntax. Field widths, precision and some printf directives are unsupported.
 
 ## Known differences
 

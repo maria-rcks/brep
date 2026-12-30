@@ -133,8 +133,8 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
         s.patterns.push((s.operands[0].clone(), std.bytes.Bytes.new()))
     }
     let all: Fault = Fault { text: std.bytes.Bytes.new(), unsure: s.unsure }
-    if s.syntax == 'P' { all.unsure = true }
-    if s.syntax == 'F' || s.syntax == 'P' || s.unsure { return all }
+    if s.syntax == 'P' { return Fault.of("-P requires a Perl-compatible regular expression engine, which is not supported") }
+    if s.syntax == 'F' || s.unsure { return all }
     // The original looks for this one only when all the rest is right.
     let swapped: bool = false
     let wrong: Vec<std.bytes.Bytes> = []
