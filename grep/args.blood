@@ -22,15 +22,13 @@ priv struct Given {
     operands: Vec<std.bytes.Bytes>
     /// Files to read patterns from, once all options are known.
     sources: Vec<std.bytes.Bytes>
-    /// Numbers of the pipes that patterns were read from. A second read finds nothing more there.
-    emptied: Vec<i32>
 }
 
 pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let posix: bool = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
-    let g: Given = Given { patterns: [], operands: [], sources: [], emptied: [] }
+    let g: Given = Given { patterns: [], operands: [], sources: [] }
     let c: Settings = Settings { group: std.bytes.Bytes.from_vec(std.bytes.of_str("--\n")), paint: Paint.new(), utf8, sorts: locale.sorts }
     let rules: Rules = Rules { files: NameRules.new(utf8, locale.sorts), folders: NameRules.new(utf8, locale.sorts), files_named: NameRules.new(utf8, locale.sorts), folders_named: NameRules.new(utf8, locale.sorts) }
     let i: u64 = 0
@@ -71,29 +69,10 @@ priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
 }
 
 /// `-f`: every line of a file is a pattern, and an empty file has none.
-///
-/// The call may still go to the original, which reads the file again. So what comes out of a pipe is
-/// put back in its place.
 priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let input: bool = std.bytes.eq(name, b"-")
-    let number: Option<i32> = if input { .Some(0) } else { open_number(name) }
-    let st: std.sys.CStat = std.sys.stat_of(0u16, 0)
-    // Opening some things waits, or counts as reading. Only what is open already can be put back.
-    if number is .Some(n) {
-        for x in g.emptied { if x == n { return } }
-        let _ = std.os.Libc.fstat(n, mut st) catch { std.os.Errno { .. } => fail Defer {} }
-    } else { st = textlib.stat_target(name) catch { std.os.Errno { .. } => fail Defer {} } }
-    // A plain file opened by its name starts anew each time.
-    let onto: Option<i32> = if !input && (std.sys.stat_mode(st).to_u32() & 0xF000u32) == 0x8000u32 { .None } else {
-        number
-    }
     let fd: i32 = 0
     if !input { fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} } }
-    let memory: i32 = -1
-    if onto is .Some(_) {
-        memory = textlib.memory_fd()
-        if memory < 0 { fail Defer {} }
-    }
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     let fine: bool = true
     while true {
@@ -104,29 +83,10 @@ priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.S
         if got <= 0 { fine = got == 0; break }
     }
     if !input { std.os.close_quiet(std.os.from_raw(fd)) }
-    if onto is .Some(n) {
-        // Without its input the original would give a wrong answer.
-        if !textlib.put_back(memory, n, text.view_of(), !input) { textlib.Sys.exit_now(2) }
-        g.emptied.push(n)
-    }
     if !fine { fail Defer {} }
     if text.len() == 0 { return }
     if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
     g.pattern(text)?
-}
-
-/// The number in `/dev/fd/N` and its like.
-priv fn open_number(name: [u8]) -> Option<i32> {
-    if std.bytes.eq(name, b"/dev/stdin") { return .Some(0) }
-    for start in ["/dev/fd/", "/proc/self/fd/"] {
-        let s: Vec<u8> = std.bytes.of_str(start)
-        if std.bytes.starts_with(name, s) && name.len > s.len() && name.len < s.len() + 6 {
-            let n: i32 = 0
-            for b in name[s.len()..] { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
-            return .Some(n)
-        }
-    }
-    .None
 }
 
 priv fn Given.use_syntax(mut g: Given, s: Syntax) fails { Defer } {
@@ -278,11 +238,6 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
     }
 }
 
-/// From here on the call stays with us. Input that patterns were read from is at its end, also for a
-/// file named `-`.
-priv fn Given.leave_input(g: Given) needs { textlib.Sys } {
-    for x in g.emptied { if x == 0 { let _ = textlib.Sys.seek(0, 0, 2) } }
-}
 
 /// From this many whole lines on, a table is quicker than looking for each.
 priv const TABLE_FROM: u64 = 2
@@ -319,9 +274,17 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         .Terminal => terminal && (match std.os.env_bytes("TERM") { .Some(t) => !std.bytes.eq(t, b"dumb"), .None => false }),
     }
     if c.paint.on {
-        // It draws a warning.
-        if textlib.is_set("GREP_COLOR") { fail Defer {} }
+        let legacy: Option<std.bytes.Bytes> = std.os.env_bytes("GREP_COLOR")
+        if legacy is .Some(v) {
+            if v.len() > 0 { c.paint.selected_match = v.clone(); c.paint.context_match = v.clone() }
+        }
         if std.os.env_bytes("GREP_COLORS") is .Some(v) { c.paint.read(v) }
+        if legacy is .Some(v) {
+            if v.len() > 0 && !c.paint.explicit_match {
+                let value: str = std.bytes.to_str(v) catch { std.Malformed { .. } => fail Defer {} }
+                std.os.write_stderr("grep: warning: GREP_COLOR='$value' is deprecated; use GREP_COLORS='mt=$value'\n")
+            }
+        }
         c.group.clear()
         c.paint.put(mut c.group, c.paint.sep, b"--")
         c.group.push_byte('\n')
@@ -355,11 +318,9 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     if (lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
         for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
         let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
-        g.leave_input()
         return Plan { settings: c, matching: table, rules, files }
     }
     let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
     let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
-    g.leave_input()
     Plan { settings: c, matching, rules, files }
 }

@@ -106,7 +106,7 @@ priv fn close_far(mut levels: Vec<Open>, keep: u64) -> bool needs { std.os.Libc 
     false
 }
 
-priv fn open_here(v: Visit) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+pub fn open_here(v: Visit) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = v.folder else {
         let root: std.os.DirFd = textlib.open_folder(v.path, false)?
         return root.into_raw()

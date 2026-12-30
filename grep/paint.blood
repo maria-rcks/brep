@@ -8,6 +8,7 @@ pub struct Paint {
     erase: bool = true
     /// `rv`: under `-v`, the colours of selected and of context lines change places.
     swap: bool = false
+    explicit_match: bool = false
     selected_match: std.bytes.Bytes
     context_match: std.bytes.Bytes
     selected_line: std.bytes.Bytes
@@ -37,6 +38,7 @@ pub fn Paint.read(mut p: Paint, v: [u8]) {
             let value: std.bytes.Bytes = std.bytes.Bytes.new()
             value.push_bytes(v[eq + 1..end])
             if std.bytes.eq(name, b"mt") {
+                p.explicit_match = true
                 p.selected_match = value.clone()
                 p.context_match = value
             } else if std.bytes.eq(name, b"ms") { p.selected_match = value }

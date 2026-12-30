@@ -6,7 +6,7 @@ namespace gnufind
 pub struct Defer {}
 
 @derive(Copy, Eq)
-pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Type, Size, Inode, Uid, Gid, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
+pub enum Test { True, False, And, Or, Not, Name, FoldName, Path, FoldPath, Link, FoldLink, Type, XType, Empty, Access, Same, Size, Inode, Uid, Gid, Perm, Newer, Age, Print, Print0, Printf, Prune, Quit, Exec, Delete }
 
 @derive(Copy, Eq)
 pub enum Compare { Less, Equal, More }
@@ -24,7 +24,7 @@ pub struct Term {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode }
+pub enum Field { Text, Path, Name, Folder, Below, Size, Kind, Depth, Root, Inode, Device, Uid, Gid, Blocks, KBytes, Mode, Link }
 
 /// `-exec` and its like. `in_folder` for `-execdir` and `-okdir`, `asks` for `-ok` and `-okdir`.
 pub struct Command { words: Vec<std.bytes.Bytes>, many: bool, in_folder: bool, asks: bool }
@@ -75,6 +75,25 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     } else {
         e.root = e.either(mut r)?
         if r.at < args.len() { fail Defer {} }
+    }
+    for i in 0..e.terms.len() {
+        let t: Term = e.terms[i]
+        if t.what is .Same | .Newer {
+            let st: std.sys.CStat = textlib.stat_path(args[t.b]) catch {
+                std.os.Errno { code } => {
+                    let _ = textlib.ask_stderr(trouble(args[t.b], code, utf8))
+                    textlib.Sys.exit_now(1)
+                    fail Defer {}
+                }
+            }
+            if t.what is .Same {
+                e.terms[i].number = std.sys.stat_ino(st)
+                e.terms[i].unit = std.sys.stat_dev(st)
+            } else {
+                let mt: std.os.Timespec = std.sys.stat_mtime(st)
+                e.terms[i].at = textlib.TimeSpec { sec: mt.sec, nsec: mt.nsec }
+            }
+        }
     }
     if !e.keeps_order(e.root) { fail Defer {} }
     e.root = e.sorted(e.root, false)?
@@ -242,7 +261,16 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-path" => e.pattern(.Path, name, r.next()?, r.roots, r.utf8)?,
         "-wholename" => e.pattern(.Path, name, r.next()?, r.roots, r.utf8)?,
         "-ipath" | "-iwholename" => e.pattern(.FoldPath, name, r.next()?, r.roots, r.utf8)?,
-        "-type" => {
+        "-lname" => e.pattern(.Link, name, r.next()?, r.roots, r.utf8)?,
+        "-ilname" => e.pattern(.FoldLink, name, r.next()?, r.roots, r.utf8)?,
+        "-empty" => e.add(Term { what: .Empty }),
+        "-readable" | "-writable" | "-executable" => e.add(Term { what: .Access, number: if name == "-readable" { 4 } else if name == "-writable" { 2 } else { 1 } }),
+        "-newer" | "-cnewer" | "-anewer" | "-samefile" => {
+            let index: u64 = r.at
+            let _ = r.next()?
+            e.add(Term { what: if name == "-samefile" { .Same } else { .Newer }, a: time_kind(name), b: index, compare: .More })
+        }
+        "-type" | "-xtype" => {
             let t: Vec<u8> = r.next()?
             if t.len() % 2 == 0 { fail Defer {} }
             let mask: u64 = 0
@@ -255,7 +283,7 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
                 if (mask & (1u64 << kind)) != 0 { fail Defer {} }
                 mask |= 1u64 << kind
             }
-            e.add(Term { what: .Type, number: mask })
+            e.add(Term { what: if name == "-type" { .Type } else { .XType }, number: mask })
         }
         "-maxdepth" => { e.max_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
         "-mindepth" => { e.min_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
@@ -298,8 +326,8 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         }
         "-noleaf" => e.add(Term { what: .True }),
         "-size" => e.size(r.next()?)?,
-        "-mtime" => e.age(r.next()?, 86400)?,
-        "-mmin" => e.age(r.next()?, 60)?,
+        "-mtime" | "-ctime" | "-atime" => e.age(r.next()?, 86400, time_kind(name))?,
+        "-mmin" | "-cmin" | "-amin" => e.age(r.next()?, 60, time_kind(name))?,
         _ => fail Defer {},
     }
 }
@@ -344,13 +372,13 @@ priv fn Expression.warn_late(mut e: Expression, option: str, first: str) {
 }
 
 priv fn Expression.pattern(mut e: Expression, kind: Test, option: str, text: Vec<u8>, roots: Vec<std.bytes.Bytes>, utf8: bool) -> u64 fails { Defer } {
-    let fold: bool = kind is .FoldName | .FoldPath
+    let fold: bool = kind is .FoldName | .FoldPath | .FoldLink
     if kind is .Name | .FoldName {
         if e.typed && text.len() > 1 && std.bytes.find_byte(text, 0, text.len(), '/') < text.len() {
             let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
             e.warnings.push_str("find: warning: ${l}${option}${q} matches against basenames only, but the given pattern contains a directory separator (${l}/${q}), thus the expression will evaluate to false all the time.  Did you mean ${l}${if fold { "-iwholename" } else { "-wholename" }}${q}?\n")
         }
-    } else if text.len() > 0 && text[text.len() - 1] == '/' && !is_root(text, roots, fold, utf8) {
+    } else if (kind is .Path | .FoldPath) && text.len() > 0 && text[text.len() - 1] == '/' && !is_root(text, roots, fold, utf8) {
         e.warnings.push_str("find: warning: ${option} ")
         e.warnings.push_bytes(text)
         e.warnings.push_str(" will not match anything because it ends with /.\n")
@@ -415,8 +443,14 @@ priv fn Expression.size(mut e: Expression, v: Vec<u8>) -> u64 fails { Defer } {
     e.add(Term { what: .Size, compare, number: size_number(digits)?, unit: if unit == 0 { 512 } else { unit } })
 }
 
+priv fn time_kind(name: str) -> u64 {
+    if name == "-ctime" || name == "-cmin" || name == "-cnewer" { 1 }
+    else if name == "-atime" || name == "-amin" || name == "-anewer" { 2 }
+    else { 0 }
+}
+
 /// `-mtime` and `-mmin`: compares with a moment counted back from now, as `parse_time` does.
-priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64) -> u64 fails { Defer } {
+priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64, a: u64) -> u64 fails { Defer } {
     let (compare, digits) = compared(v)
     let n: u64 = whole(digits)?
     // Minutes count back from now. Days count back from a day ago, or for `-N` from a second ago.
@@ -424,7 +458,7 @@ priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64) -> u64 fails { 
     let at: textlib.TimeSpec = textlib.TimeSpec { sec: from - (n * unit).to_i64(), nsec: e.now.nsec }
     // Older is a smaller time, so the comparison turns round.
     let turned: Compare = match compare { .Less => .More, .More => .Less, .Equal => .Equal }
-    e.add(Term { what: .Age, compare: turned, unit, at })
+    e.add(Term { what: .Age, a, compare: turned, unit, at })
 }
 
 priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
@@ -467,7 +501,7 @@ priv fn read_format(v: Vec<u8>) -> Vec<Piece> fails { Defer } {
         i += 1
         if c == '%' { text.push_byte('%'); continue }
         let field: Field = match c {
-            'H' => .Root, 'i' => .Inode, 'D' => .Device,
+            'l' => .Link, 'H' => .Root, 'i' => .Inode, 'D' => .Device,
             'U' => .Uid, 'G' => .Gid, 'b' => .Blocks, 'k' => .KBytes, 'm' => .Mode,
             'p' => .Path,
             'f' => .Name,

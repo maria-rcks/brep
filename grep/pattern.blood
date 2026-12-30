@@ -18,7 +18,7 @@ priv const MAX_PATTERN: u64 = 20000
 pub enum Syntax { Basic, Extended, Fixed }
 
 @derive(Copy, Eq)
-pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, WordStart, WordEnd }
+pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, WordStart, WordEnd, BeginGroup, EndGroup, Reference }
 
 /// `Char`: `a` is the character. `Set`: `a` is its index. `Cat` and `Alt`: `a` and `b` are nodes.
 /// `Repeat`: `a` is a node, repeated `lo` to `hi` times ([[NONE]] for no limit).
@@ -56,9 +56,10 @@ pub struct Tree {
     non_ascii: bool
     /// Holds `i` or `s`, whose other cases include `ı` and `ſ`.
     odd_case: bool
+    captures: bool = false
 }
 
-priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool }
+priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool, groups: u32 = 0u32, closed: u32 = 0u32 }
 
 @derive(Copy, Eq)
 priv enum Token { End, Open, Close, Bar, Star, Plus, Quest, Brace, Hat, Dollar, Dot, Bracket, Escape, Char }
@@ -145,6 +146,9 @@ priv fn read_fixed(mut t: Tree, bytes: Vec<u8>, utf8: bool) -> u32 {
 
 priv fn read_line(mut t: Tree, bytes: Vec<u8>, syntax: Syntax, utf8: bool, fold: bool) -> u32 fails { Defer } {
     let r: Reader = Reader { text: bytes.clone(), at: 0, syntax, utf8, fold }
+    for i in 1..bytes.len() {
+        if bytes[i - 1] == '\\' && bytes[i] >= '1' && bytes[i] <= '9' { t.captures = true }
+    }
     let root: u32 = read_alt(mut t, mut r, 0)?
     if r.at < r.text.len() { fail Defer {} }
     if t.all_literal { t.collect_literals(root, utf8) }
@@ -308,10 +312,19 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
         match tok {
             .Open => {
                 r.at += width
+                r.groups += 1u32
+                let group: u32 = r.groups
                 piece = read_alt(mut t, mut r, depth + 1)?
                 let (close, close_width) = r.peek(r.at)
                 if !(close is .Close) { fail Defer {} }
                 r.at += close_width
+                if t.captures && group <= 9u32 {
+                    r.closed |= 1u32 << group
+                    let start: u32 = t.node(Node { kind: .BeginGroup, a: group })
+                    let end: u32 = t.node(Node { kind: .EndGroup, a: group })
+                    piece = t.join(start, piece)
+                    piece = t.join(piece, end)
+                }
             }
             .Dot => {
                 r.at += 1
@@ -414,7 +427,12 @@ priv fn Reader.interval(r: Reader, from: u64) -> (bool, u32, u32, u64) {
 /// The character after a backslash. Returns its node and whether a repeat may follow.
 priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
     let c: u8 = r.text[r.at]
-    if c >= '1' && c <= '9' { fail Defer {} }
+    if c >= '1' && c <= '9' {
+        let group: u32 = (c - '0').to_u32()
+        if (r.closed & (1u32 << group)) == 0u32 { fail Defer {} }
+        r.at += 1
+        return (t.node(Node { kind: .Reference, a: group }), true)
+    }
     if c == '`' || c == '\'' || c == 'B' || c >= 128u8 { fail Defer {} }
     if c == '{' || c == '}' {
         if r.syntax is .Basic { fail Defer {} }
@@ -631,6 +649,7 @@ priv fn Tree.write(t: Tree, at: u32, reading: Reading, fold: bool, mut out: std.
         .LineEnd => out.push_byte('$'),
         .Edge => out.push_str("\\b"),
         .WordStart => out.push_str("\\b{start}"),
+        .BeginGroup | .EndGroup | .Reference => {},
         .WordEnd => out.push_str("\\b{end}"),
     }
 }

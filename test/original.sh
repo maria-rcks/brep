@@ -29,14 +29,26 @@ with tempfile.TemporaryDirectory() as work:
             for file,content in [('a','foo\nFOO\nÉté\nété\nſı\nbar\n'),('sub/b','foo\0bar\n'),('sub/-x\ny','foo'),('a*','Été foo\n')]:
                 Path('tree',file).write_text(content)
             if name=='grep':
+                Path('refs').write_text('aa\nbaaa\nababc\nfoo foo\nfoO fOO\nÉééé\nabab\nxxaa\naabbccddeeffgghhii\n')
                 cases=[opts+[pat]+files for opts,pat,files in itertools.product(
                     [[],['-n'],['-v'],['-E'],['-c'],['-i'],['-A','1'],['-o'],['-q'],['-ino'],['-rl']],
                     ['foo','été',r'\<foo\>','s','missing'],[['tree/a'],['tree/sub/b'],['tree/a','tree/sub/b'],['tree']])]
                 cases += [['-F']+sum((['-e',str(i)] for i in range(80)),[])+['tree/a']]
+                cases += [opts+[pat,'refs'] for opts,pat in itertools.product(
+                    [['-E'],['-Eo'],['-Eic'],['-Eino'],['-Ex'],['-Ev']],
+                    [r'(.)\1',r'(ab|a)\1',r'([a-z]+) \1',r'((a)b)\1',r'^(a+)\1$',r'(é)\1',
+                     r'(a)(a)(b)(b)(c)(c)(d)(d)(e)\9',r'(a)?(b)\2',r'(a*)b\1',r'(a)\1+',r'(ab)(c|d)?\1'])]
+                cases += [[r'\(.\)\1','refs'],[r'\1','refs'],['-i','[é]','refs']]
             else:
+                Path('tree/link').symlink_to('a')
+                Path('tree/dangling').symlink_to('missing')
+                Path('tree/empty').touch()
+                Path('tree/dir').mkdir()
                 cases=[['tree']+d+t+a for d,t,a in itertools.product([[],['-maxdepth','1'],['-depth']],
-                    [[],['-name','*'],['-name',r'a\*'],['-path','*/sub/*'],['-type','f'],['-type','f,d'],['-perm','-400'],['-perm','/111'],['-uid',str(os.getuid())],['-gid','+0'],['-inum','+1']],
-                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m\n']])]
+                    [[],['-name','*'],['-name',r'a\*'],['-path','*/sub/*'],['-type','f'],['-type','f,d'],['-perm','-400'],['-perm','/111'],['-uid',str(os.getuid())],['-gid','+0'],['-inum','+1'],['-readable'],['-writable'],['-executable'],
+                    ['-ctime','0'],['-amin','-5'],['-cmin','-5'],['-empty'],['-samefile','tree/a'],['-newer','tree/a'],
+                    ['-xtype','f'],['-xtype','l'],['-lname','a'],['-ilname','MISS*']],
+                    [[],['-print0'],['-printf',r'%y%p%f%h%P%d%s\n'],['-printf',r'%f\033\r'],['-printf',r'%H%i%D%U%G%b%k%m%l\n']])]
                 cases += [['tree','-type','f',cmd,'printf',r'%s\0','a{}b{}',';'] for cmd in ['-exec','-execdir']]
                 cases += [['tree','-type','f',cmd,prog,'{}',end] for cmd,prog,end in itertools.product(
                     ['-exec','-execdir'],['true','false','no-such-command'],[';','+'])]

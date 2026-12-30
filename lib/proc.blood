@@ -1,4 +1,4 @@
-/// Descriptor duplication, file deletion, memory files, pipe checks and stderr prompts.
+/// Descriptor duplication, file deletion, pipe checks and stderr prompts.
 namespace textlib
 
 @derive(Copy)
@@ -17,30 +17,6 @@ pub fn delete_in(folder: i32, name: std.ffi.CStr, is_folder: i32) -> i32 needs {
         std.os.Errno { code } => return code
     }
     0
-}
-
-/// A file in memory, or -1.
-pub fn memory_fd() -> i32 needs { Sys } { Sys.c_memfd_create(c"patterns", 1u32) }
-
-/// Gives the number `onto`, a pipe that `data` was read from, to the file `memory` with the same content,
-/// for whoever reads it next. false if that failed.
-pub fn put_back(memory: i32, onto: i32, data: [u8], at_end: bool) -> bool needs { Sys } {
-    let was: u64 = Sys.c_signal(25, 1u64)
-    let at: u64 = 0
-    while at < data.len {
-        let n: i64 = Sys.c_write(memory, data[at..data.len], data.len - at) catch {
-            std.os.Errno { code } => {
-                if code == INTR { continue }
-                break
-            }
-        }
-        if n <= 0 { break }
-        at += n.to_u64()
-    }
-    let _ = Sys.c_signal(25, was)
-    let done: bool = at == data.len && Sys.seek(memory, 0, if at_end { 2 } else { 0 }) >= 0 && Sys.c_dup2(memory, onto) == onto
-    if memory != onto { let _ = Sys.c_close(memory) }
-    done
 }
 
 /// Whether standard output is a pipe that nobody reads any more. If that would end a program that writes,

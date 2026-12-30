@@ -99,7 +99,48 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .FoldName => e.texts[t.a].matches(v.name(), true, utf8),
         .Path => e.texts[t.a].matches(v.path, false, utf8),
         .FoldPath => e.texts[t.a].matches(v.path, true, utf8),
-        .Type => (t.number & (1u64 << v.kind.to_u64())) != 0,
+        .Type | .XType => {
+            let kind: u8 = v.kind
+            if t.what is .XType && kind == textlib.DT_LNK {
+                let dir: std.os.DirFd = std.os.DirFd.from_raw(v.folder ?? -100)
+                let status: Option<std.sys.CStat> = try { .Some(dir.fstatat_bytes(v.relative(), 0)?) } catch {
+                    std.os.Errno { code } => {
+                        if code != 2 && code != 20 && code != 40 { o.message(trouble(v.path, code, utf8), true); kind = 0u8 }
+                        .None
+                    }
+                }
+                let _ = dir.into_raw()
+                if status is .Some(st) { kind = kind_of_mode(std.sys.stat_mode(st)) }
+            }
+            (t.number & (1u64 << kind.to_u64())) != 0
+        }
+        .Access => {
+            provide { std.mem.Arena } {
+                try { textlib.Sys.access_at(v.folder ?? -100, std.ffi.CStr.from_bytes(v.relative())?, t.number.to_i32(), 0) == 0 }
+                catch { std.Malformed { .. } => false }
+            }
+        }
+        .Link | .FoldLink => {
+            if v.kind != textlib.DT_LNK { return false }
+            let link: std.bytes.Bytes = v.link(utf8, mut o)
+            link.len() > 0 && e.texts[t.a].matches(link, t.what is .FoldLink, utf8)
+        }
+        .Same => {
+            if !v.status(utf8, mut o) { return false }
+            let .Some(st) = v.stat else { return false }
+            std.sys.stat_ino(st) == t.number && std.sys.stat_dev(st) == t.unit
+        }
+        .Empty => {
+            if v.kind == textlib.DT_REG { return v.status(utf8, mut o) && v.size() == 0 }
+            if v.kind != textlib.DT_DIR { return false }
+            let fd: i32 = open_here(v) catch { std.os.Errno { code } => { o.message(trouble(v.path, code, utf8), true); return false } }
+            let dir: std.os.DirFd = std.os.DirFd.from_raw(fd)
+            let list: textlib.Listing = textlib.Listing.new()
+            list.fill(dir, textlib.Keep {})
+            std.os.DirFd.close_quiet(move dir)
+            if list.error != 0 { o.message(trouble(v.path, list.error, utf8), true); return false }
+            list.entries.len() == 0
+        }
         .Inode | .Uid | .Gid | .Perm => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
@@ -123,7 +164,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Newer | .Age => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
-            let m: std.os.Timespec = std.sys.stat_mtime(st)
+            let m: std.os.Timespec = if t.a == 1 { std.sys.stat_ctime(st) } else if t.a == 2 { std.sys.stat_atime(st) } else { std.sys.stat_mtime(st) }
             let later: bool = m.sec > t.at.sec || (m.sec == t.at.sec && m.nsec > t.at.nsec)
             let same: bool = m.sec == t.at.sec && m.nsec == t.at.nsec
             match t.compare {
@@ -163,6 +204,31 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
     }
 }
 
+priv fn Visit.relative(v: Visit) -> [u8] {
+    v.path.view_range(if v.folder is .Some(_) { v.name_from } else { 0 }, v.path.len())
+}
+
+priv fn Visit.link(v: Visit, utf8: bool, mut o: textlib.Out) -> std.bytes.Bytes needs { textlib.Sys, std.os.Libc } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    if v.kind != textlib.DT_LNK { return buf }
+    provide { std.mem.Arena } {
+        try {
+            let path: std.ffi.CStr = std.ffi.CStr.from_bytes(v.relative())?
+            let n: u64 = 256
+            while true {
+                buf.resize(n, 0)
+                let got: u64 = textlib.Sys.link_at(v.folder ?? -100, path, mut buf.slice_mut(0, n))?.to_u64()
+                if got < n { buf.truncate(got); break }
+                n *= 2
+            }
+        } catch {
+            std.os.Errno { code } => { buf.clear(); o.message(trouble(v.path, code, utf8), true) }
+            std.Malformed { .. } => buf.clear(),
+        }
+    }
+    buf
+}
+
 priv fn Visit.name(v: Visit) -> [u8] {
     let end: u64 = v.path.len()
     while end > v.name_from + 1 && v.path.byte(end - 1) == '/' { end -= 1 }
@@ -179,7 +245,7 @@ priv fn put(mut o: textlib.Out, name: [u8], shown: bool, utf8: bool) {
 }
 
 /// `shown` on a terminal.
-priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: bool) {
+priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: bool) needs { std.os.Libc, textlib.Sys } {
     match p.field {
         .Text => o.data.push_bytes(p.text),
         .Path => put(mut o, v.path, shown, utf8),
@@ -200,6 +266,7 @@ priv fn Visit.print(v: Visit, p: Piece, mut o: textlib.Out, shown: bool, utf8: b
             if from < v.path.len() && v.path.byte(from) == '/' { from += 1 }
             put(mut o, v.path.view_range(if from < v.path.len() { from } else { v.path.len() }, v.path.len()), shown, utf8)
         }
+        .Link => { let target: std.bytes.Bytes = v.link(utf8, mut o); put(mut o, target, shown, utf8) }
         .Root => put(mut o, v.path.view_range(0, v.root_len), shown, utf8),
         .Inode | .Device | .Uid | .Gid | .Blocks | .KBytes | .Mode => {
             let .Some(st) = v.stat else { return }

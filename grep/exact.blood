@@ -131,7 +131,7 @@ priv fn Exact.compile(mut x: Exact, t: Tree, at: u32) {
                 }
             }
         }
-        _ => x.steps.push(Step { op: .Check, kind: n.kind }),
+        _ => x.steps.push(Step { op: .Check, kind: n.kind, a: n.a }),
     }
 }
 
@@ -298,6 +298,11 @@ priv fn fold_char(c: u32) -> u32 {
 
 priv fn set_has(set: CharSet, c: u32, fold: bool, utf8: bool) -> bool {
     let found: bool = lists(set, c, utf8)
+    if fold && utf8 && !found {
+        for i in 0..set.lo.len() {
+            if set.lo[i] >= 128u32 && same_folded(set.lo[i], c) { found = true; break }
+        }
+    }
     if fold && !found {
         let low: u32 = fold_char(c)
         if low >= 97u32 && low <= 122u32 {
@@ -436,6 +441,103 @@ pub fn Exact.find(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, sp
         if at == line.len { break }
         let (_c, width) = char_at(line, at, x.utf8, (spans || x.by_regex) && x.packed)
         at += width
+    }
+    .None
+}
+
+/// A backreference depends on the path taken to this step. Two paths at
+/// the same byte cannot be merged as they are in the regular matcher.
+@derive(Copy)
+priv struct CapturePath {
+    pc: u32
+    at: u64
+    begin: [u64; 10]
+    end: [u64; 10]
+    empty_steps: u64
+}
+
+priv fn Exact.reference(x: Exact, line: [u8], start: u64, end: u64, at: u64) -> Option<u64> {
+    if end == std.u64.MAX || end < start { return .None }
+    if !x.fold {
+        let n: u64 = end - start
+        if n > line.len - at || !std.bytes.eq(line[start..end], line[at..at + n]) { return .None }
+        return .Some(at + n)
+    }
+    let i: u64 = start
+    let j: u64 = at
+    while i < end {
+        if j == line.len { return .None }
+        let (left, a) = char_at(line, i, x.utf8, false)
+        let (right, b) = char_at(line, j, x.utf8, false)
+        let .Some(l) = left else { return .None }
+        let .Some(r) = right else { return .None }
+        if !x.utf8 && (l >= 128u32 || r >= 128u32) { if l != r { return .None } }
+        else if !same_folded(l, r) { return .None }
+        i += a
+        j += b
+    }
+    .Some(j)
+}
+
+/// Try starts in order, exhausting alternatives at a start before returning
+/// its longest match. Bound work and stack independently of the host stack.
+pub fn Exact.captured(x: Exact, t: Tree, line: [u8], from: u64) -> Option<Hit> needs { textlib.Sys, std.os.Libc } {
+    let start: u64 = from
+    let pending: Vec<CapturePath> = []
+    let budget: u64 = 10000000 + line.len * 64
+    while start <= line.len {
+        if x.whole_line && start != 0 { return .None }
+        let best: Option<Hit> = .None
+        pending.push(CapturePath { pc: 0u32, at: start, begin: [0; 10], end: [std.u64.MAX; 10], empty_steps: 0 })
+        while pending.len() > 0 {
+            let state: CapturePath = pending.pop() catch { std.NotFound { .. } => break }
+            while true {
+                if budget == 0 || pending.len() > 100000 {
+                    std.os.write_stderr("grep: backreference matching limit exceeded\n")
+                    textlib.Sys.exit_now(2)
+                }
+                budget -= 1
+                if state.empty_steps > x.steps.len() * 2 { break }
+                let s: Step = x.steps[state.pc.to_u64()]
+                state.pc += 1u32
+                let before: u64 = state.at
+                match s.op {
+                    .Done => {
+                        if (!x.whole_line || state.at == line.len) && state.at >= (match best { .Some(h) => h.to, .None => 0 }) {
+                            best = .Some(Hit { from: start, to: state.at })
+                        }
+                        break
+                    }
+                    .Split => {
+                        state.pc = s.b
+                        pending.push(state)
+                        state.pc = s.a
+                    }
+                    .Jump => state.pc = s.a,
+                    .Check => {
+                        let g: u64 = s.a.to_u64()
+                        if s.kind is .BeginGroup { state.begin[g] = state.at }
+                        else if s.kind is .EndGroup { state.end[g] = state.at }
+                        else if s.kind is .Reference {
+                            let .Some(to) = x.reference(line, state.begin[g], state.end[g], state.at) else { break }
+                            state.at = to
+                        } else if !check(s.kind, line, state.at, x.utf8) { break }
+                    }
+                    _ => {
+                        if state.at == line.len { break }
+                        let (c, width) = char_at(line, state.at, x.utf8, false)
+                        let .Some(v) = c else { break }
+                        if !x.takes(t, s, v, true) { break }
+                        state.at += width
+                    }
+                }
+                state.empty_steps = if before == state.at { state.empty_steps + 1 } else { 0 }
+            }
+        }
+        if best is .Some(_) { return best }
+        if start == line.len { break }
+        let (_c, width) = char_at(line, start, x.utf8, false)
+        start += width
     }
     .None
 }
