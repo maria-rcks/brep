@@ -1,0 +1,132 @@
+/// Sets of characters.
+namespace perl
+
+/// Sorted ranges, and what is below 256 as bits.
+pub struct CharSet { low: [u64; 4], ranges: Vec<(u32, u32)> }
+
+@inline
+pub fn CharSet.has(s: CharSet, c: u32) -> bool {
+    if c < 256 { return (s.low[(c >> 6).to_u64()] >> (c & 63)) & 1 == 1 }
+    let lo: u64 = 0
+    let hi: u64 = s.ranges.len()
+    while lo < hi { let m: u64 = (lo + hi) / 2; if s.ranges[m].1 < c { lo = m + 1 } else { hi = m } }
+    lo < s.ranges.len() && s.ranges[lo].0 <= c
+}
+
+/// Sorted and joined, without what lies above `top`.
+priv fn tidy(given: Vec<(u32, u32)>, top: u32) -> Vec<(u32, u32)> {
+    let all: Vec<(u32, u32)> = given.clone()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<(u32, u32)> = []
+    for (a, b) in all {
+        if a > top { continue }
+        let e: u32 = if b > top { top } else { b }
+        let n: u64 = out.len()
+        if n > 0 && a <= out[n - 1].1 + 1 { if e > out[n - 1].1 { out[n - 1].1 = e } } else { out.push((a, e)) }
+    }
+    out
+}
+
+pub fn others(given: Vec<(u32, u32)>, top: u32) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let from: u32 = 0
+    for (a, b) in tidy(given, top) {
+        if a > from { out.push((from, a - 1)) }
+        from = b + 1
+    }
+    if from <= top { out.push((from, top)) }
+    out
+}
+
+pub fn CharSet.of(given: Vec<(u32, u32)>, not: bool, top: u32) -> CharSet {
+    let s: CharSet = CharSet { low: [0, 0, 0, 0], ranges: if not { others(given, top) } else { tidy(given, top) } }
+    for (a, b) in s.ranges {
+        let c: u32 = a
+        while c <= b && c < 256 { s.low[(c >> 6).to_u64()] |= 1u64 << (c & 63); c += 1 }
+    }
+    s
+}
+
+priv fn packed(mut at: u64) -> u32 {
+    let r: u32 = 0
+    let s: u32 = 0
+    loop {
+        let b: u8 = RANGES[at]
+        at += 1
+        r |= (b & 127).to_u32() << s
+        if b < 128 { return r }
+        s += 7
+    }
+}
+
+/// The ranges of a set of [[tables]].
+priv fn set_ranges(n: u64) -> Vec<(u32, u32)> {
+    let at: u64 = SET_AT[n].to_u64()
+    let out: Vec<(u32, u32)> = []
+    let c: u32 = 0
+    let many: u32 = packed(mut at)
+    for _ in 0..many {
+        let a: u32 = c + packed(mut at)
+        c = a + packed(mut at)
+        out.push((a, c))
+    }
+    out
+}
+
+/// The characters with a property, by its name in small letters. `strict` asks for a script without the characters
+/// that several share.
+pub fn property(name: [u8], strict: bool, script: bool) -> Option<Vec<(u32, u32)>> {
+    let lo: u64 = 0
+    let hi: u64 = NAMES.len()
+    while lo < hi {
+        let m: u64 = (lo + hi) / 2
+        match std.bytes.cmp(std.bytes.of_str(NAMES[m].0), name) {
+            .Less => lo = m + 1,
+            .Greater => hi = m,
+            .Equal => {
+                let (_, all, own) = NAMES[m]
+                if script && own == 65535 { return .None }
+                return .Some(set_ranges((if strict { own } else { all }).to_u64()))
+            }
+        }
+    }
+    .None
+}
+
+/// The next character that is `c` in another case. Around, it comes back to `c`; `c` itself when there is none.
+pub fn next_case(c: u32) -> u32 {
+    if c < 128 && !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { return c }
+    let lo: u64 = 0
+    let hi: u64 = CASES.len()
+    let n: i32 = c.to_i32()
+    while lo < hi { let m: u64 = (lo + hi) / 2; if CASES[m][1] < n { lo = m + 1 } else { hi = m } }
+    // Rows with steps may lie within each other, but no more than two do.
+    for i in lo..std.num.min(lo + 3, CASES.len()) {
+        let r: [i32; 4] = CASES[i]
+        if n >= r[0] && n <= r[1] && (n - r[0]) % r[3] == 0 { return (n + r[2]).to_u32() }
+    }
+    c
+}
+
+/// Adds the other cases of `from..=to`. Outside UTF-8 only ASCII letters have any.
+pub fn add_cases(from: u32, to: u32, utf: bool, mut into: Vec<(u32, u32)>) {
+    if !utf {
+        let c: u32 = from
+        while c <= to && c < 128 {
+            if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { into.push((c ^ 32, c ^ 32)) }
+            c += 1
+        }
+        return
+    }
+    for r in CASES {
+        let a: i32 = std.num.max(r[0], from.to_i32())
+        let b: i32 = std.num.min(r[1], to.to_i32())
+        if a > b { continue }
+        a += (r[3] - (a - r[0]) % r[3]) % r[3]
+        while a <= b {
+            let c: u32 = next_case(a.to_u32())
+            while c != a.to_u32() { into.push((c, c)); c = next_case(c) }
+            a += r[3]
+        }
+    }
+}

@@ -22,6 +22,18 @@ This list was made from the work's own records: the messages and commands of bot
 | `find/ftsfind.c` | `find`, `consider_visiting` | `find/walk.blood` |
 | `find/util.c`, `parser.c`, `ftsfind.c` | lines that mention `warnings` | nothing |
 
+For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU grep 3.11. `perl_regex` in `grep/args.blood` follows its `Pcompile`, and `Regex.search_on` in `perl/match.blood` the loop over broken UTF-8 in its `Pexecute`.
+
+**PCRE2 10.42** (BSD, University of Cambridge), by the third author:
+
+| File | What was opened | Used in |
+|---|---|---|
+| `src/pcre2_compile.c` | `parse_regex`, `check_escape`, `get_ucp`, `read_name`, and what measures lookbehinds | `perl/parse.blood` and `perl/groups.blood` follow the order of its checks |
+| `src/pcre2_error.c` | the messages | the same |
+| the finished library | asked about every character | `perl/tables.blood` |
+
+**[bq](https://github.com/maria-rcks/bq)** (MIT, by the same owner): the matcher in `perl/run.blood` and `perl/match.blood` began from `engine/match.blood` and `engine/pattern.blood`, which follow Oniguruma's rules. The one stack for what is left to try comes from there.
+
 **Blood 0.0.19 and 0.0.20** (MIT, by Anomaly), by both: the packages `bgrep` and `regex`, which grep uses as they are, and parts of the standard library. The second author also read bgrep's `search/literal.blood`, to find out why it was faster, and for the same reason parts of its `prefilter.blood` and of bfd's `par_walk.blood`. That bfd opens folders relative to their parent gave the idea to do so here. No code was taken over.
 
 **[bproc](https://github.com/maria-rcks/bproc)** (MIT, by the same authors), by the second author: `build/start.c`. How `start.c` finds the original, and never one of our own tools, follows its `find` and `script_for_us`.
@@ -37,5 +49,7 @@ This list was made from the work's own records: the messages and commands of bot
 - GNU grep 3.11, `tests/`: part of `Makefile`, the scripts `repetition-overflow`, `skip-read` and `invalid-multibyte-infloop`, and two cases of `ere.tests`. The first two and the cases of `ere.tests` led to fixes in `grep/pattern.blood` and `grep/args.blood`.
 - GNU findutils 4.10.0, `find/testsuite/`: `site.exp`, and the start of `config/unix.exp`.
 - `src/system.h` of GNU grep 3.12: its license header.
+
+- PCRE2 10.42, `testdata/`: its test patterns were run through both programs while `perl/` was written. None is kept here.
 
 No test of another project is in this repository. `test/suites.sh` fetches the originals' suites.

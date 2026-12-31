@@ -25,6 +25,8 @@ pub struct Matching {
     plan: Option<ScanPlan>
     /// Whole lines to look up instead of all that.
     lines: Option<Lines>
+    /// The pattern of `-P`, which then does it all.
+    perl: Option<perl.Regex> = .None
 }
 
 /// A run that reads less than this never repays building the engine.
@@ -55,6 +57,9 @@ pub struct MatchWork {
     exact: Vec<Exact>
     exact_work: Vec<ExactWork>
     lazy: Vec<Lazy>
+    perl: perl.Work = perl.Work {}
+    /// Why `-P` had to give up: 1 for too many steps, 2 for too much to remember.
+    trouble: u8 = 0
 }
 
 pub fn MatchWork.new() -> MatchWork {
@@ -71,7 +76,7 @@ pub enum Choice { Bytes, Wide, Exact }
 pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching needs { textlib.Sys } fails { Defer } {
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
     let options: bgrep.Options = base_options(fold, true)
-    let exact_only: bool = tree.records || tree.named_classes || tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
+    let exact_only: bool = tree.records || tree.blind || tree.named_classes || tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
     if !exact_only && tree.all_literal && !whole_line {
         options.fixed = true
         for l in tree.literals { options.patterns.push(l.clone()) }
@@ -89,12 +94,38 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
     Matching { tree, fold, utf8, whole_line, plain, exact_only, options, engine: .None, text, every, needles, second, plan, lines: .None }
 }
 
-/// Finds only the whole lines in `texts`, or nothing when there are none.
-pub fn Matching.of_lines(texts: [str], utf8: bool) -> Matching needs { textlib.Sys } fails { Defer } {
-    let tree: Tree = read_patterns([""], .Fixed, utf8, false, false)?
-    let m: Matching = Matching.new(move tree, false, utf8, true)?
-    m.lines = .Some(Lines.new(texts))
-    m
+/// From here on finds only the whole lines in `texts`.
+pub fn Matching.look_up(mut m: Matching, texts: [str]) { m.lines = .Some(Lines.new(texts)) }
+
+/// From here on finds what `-P` finds.
+pub fn Matching.use_perl(mut m: Matching, move r: Option<perl.Regex>) { m.plan = .None; m.perl = move r }
+
+priv fn MatchWork.perl_find(mut w: MatchWork, r: perl.Regex, line: [u8], from: u64) -> Option<Hit> {
+    match r.search(mut w.perl, line, from) {
+        .None => .None,
+        .At { from: a, to } => .Some(Hit { from: a, to }),
+        .Steps => { w.trouble = 1; .None }
+        .Memory => { w.trouble = 2; .None }
+    }
+}
+
+/// Up to the first line that is too much for it.
+priv fn MatchWork.perl_lines(mut w: MatchWork, r: perl.Regex, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    let at: u64 = 0
+    while at < data.len {
+        if r.must.len() > 0 {
+            let i: u64 = std.bytes.find(data, at, data.len, r.must)
+            if i == data.len { return }
+            at = match std.bytes.rfind_byte(data[at..i], '\n') { .Some(k) => at + k + 1, .None => at }
+        }
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        if w.perl_find(r, data[at..nl], 0) is .Some(_) {
+            out.push(Hit { from: at, to: nl + 1 })
+            if most is .Some(k) { if out.len() >= k { return } }
+        }
+        if w.trouble != 0 { return }
+        at = nl + 1
+    }
 }
 
 /// Whether `data` surely holds neither a match nor a zero byte.
@@ -111,7 +142,7 @@ pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool {
 
 /// Builds the engine now, for threads to share.
 pub fn Matching.build(mut m: Matching) {
-    if m.exact_only || m.lines is .Some(_) { return }
+    if m.exact_only || m.lines is .Some(_) || m.perl is .Some(_) { return }
     if m.engine is .None { m.engine = try { .Some(bgrep.Engine.new(m.options)?) } catch { regex.Refused { .. } => .None } }
 }
 
@@ -249,6 +280,7 @@ pub fn Matching.line_batch(m: Matching, mut w: MatchWork, data: [u8], mut out: V
 pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Option<u64>, mut out: Vec<Hit>) needs { textlib.Sys, std.os.Libc } {
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
+    if m.perl is .Some(r) { return w.perl_lines(r, data, most, mut out) }
     if m.every {
         let at: u64 = 0
         while at < data.len {
@@ -326,7 +358,7 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 /// How many lines of `data` match.
 pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys, std.os.Libc } {
     if m.every && m.lines is .None { return std.bytes.count_byte(data, '\n') }
-    if m.lines is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
+    if m.lines is .Some(_) || m.perl is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
     if choice is .Exact { return m.lines(mut w, data, .None).len() }
     try {
@@ -351,11 +383,12 @@ pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { 
 
 /// Readies the matcher for spans of `line`, to pass to [[Matching.find_span]].
 pub fn Matching.span_choice(m: Matching, mut w: MatchWork, line: [u8]) -> Choice needs { textlib.Sys, std.os.Libc } {
-    if m.lines is .Some(_) { .Exact } else { w.ready(m, m.choose(line), true, line.len) }
+    if m.lines is .Some(_) || m.perl is .Some(_) { .Exact } else { w.ready(m, m.choose(line), true, line.len) }
 }
 
 /// The first match in `line` at or after `from`, as long as it can be.
 pub fn Matching.find_span(m: Matching, choice: Choice, mut w: MatchWork, line: [u8], from: u64) -> Option<Hit> needs { textlib.Sys, std.os.Libc } {
+    if m.perl is .Some(r) { return if from > line.len || w.trouble != 0 { .None } else { w.perl_find(r, line, from) } }
     if m.tree.captures { return w.exact[0].captured(m.tree, line, from) }
     if from > line.len { return .None }
     if m.lines is .Some(l) { return if from == 0 && l.holds(line) { .Some(Hit { from: 0, to: line.len }) } else { .None } }

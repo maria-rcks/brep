@@ -66,6 +66,8 @@ pub struct Out {
     matched: bool
     /// A match settled the whole run.
     quit: bool
+    /// It stops at an error, so what was printed before still counts.
+    died: bool = false
     /// Bytes to write at once. Fewer wait for more.
     full_at: u64
     /// When something was last written.
@@ -107,6 +109,7 @@ pub fn Out.forget(mut o: Out) {
     o.failed = false
     o.matched = false
     o.quit = false
+    o.died = false
 }
 
 priv fn Out.with(move failure: WriteFailure, direct: bool) -> Out {
@@ -187,7 +190,7 @@ pub fn Out.end(mut o: Out) needs { std.os.Libc, Sys } {
     if o.broken == 0 { return }
     if o.lost && !o.hushed { say(o.failure.before, o.broken) }
     // Closing may fail too, except when a folder that is still open took the place of the output.
-    let code: i32 = if o.quit { 0 } else if o.shut { 9 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
+    let code: i32 = if o.quit && !o.died { 0 } else if o.shut { 9 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
     if code != 0 { say("${o.failure.at_end}: ", code) } else { std.os.write_stderr("${o.failure.at_end}\n") }
     Sys.exit_now(o.failure.status)
 }
@@ -461,6 +464,7 @@ pub fn Out.replay(mut o: Out, held: Out, group: [u8]) needs { std.os.Libc, Sys }
     if held.failed { o.failed = true }
     if held.matched { o.matched = true }
     if held.quit { o.quit = true }
+    if held.died { o.died = true }
 }
 
 /// The C library's text for an error, as glibc and macOS word it.

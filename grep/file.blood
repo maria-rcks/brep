@@ -244,6 +244,23 @@ priv fn Search.select(mut s: Search, c: Settings, m: Matching, mut o: textlib.Ou
 
 /// Searches the whole lines in `from..to`. Returns how many it selected.
 pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
+    let n: u64 = s.selected(c, m, mut o, from, to)
+    if s.work.trouble != 0 && !o.quit { s.give_up(mut o) }
+    n
+}
+
+/// Ends the whole search, as the original does when a pattern takes too much.
+priv fn Search.give_up(s: Search, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    text.push_str("grep: ")
+    text.push_bytes(s.name)
+    text.push_str(if s.work.trouble == 1 { ": exceeded PCRE's backtracking limit\n" } else { ": exhausted PCRE JIT stack\n" })
+    o.message(text, true)
+    o.quit = true
+    o.died = true
+}
+
+priv fn Search.selected(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, from: u64, to: u64) -> u64 needs { std.os.Libc, textlib.Sys } {
     if s.nothing { return 0 }
     // Embedded newlines are ordinary characters under -z. Give the matcher
     // one whole record at a time, excluding its terminating NUL.
@@ -255,6 +272,7 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
             let end: u64 = std.bytes.find_byte(s.buf, start, to, 0u8)
             let matched: bool = m.find_span(choice, mut s.work, s.buf.view_range(start, end), 0) is .Some(_)
             if matched != c.invert {
+                if s.work.trouble != 0 { break }
                 selected += s.select(c, m, mut o, start, end + 1)
                 if s.first_only {
                     if c.exit_on_match { o.quit = true }
@@ -286,6 +304,8 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
         let a: u64 = if last { to } else { from + hits[i].from }
         let b: u64 = if last { to } else { from + hits[i].to }
         if c.invert {
+            // What comes before a line that was too much isn't settled yet.
+            if last && s.work.trouble != 0 { break }
             if at < a {
                 total += s.select(c, m, mut o, at, a)
                 if s.left == 0 || s.first_only { break }

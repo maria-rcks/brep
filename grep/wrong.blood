@@ -133,8 +133,7 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
         s.patterns.push((s.operands[0].clone(), std.bytes.Bytes.new()))
     }
     let all: Fault = Fault { text: std.bytes.Bytes.new(), unsure: s.unsure }
-    if s.syntax == 'P' { return Fault.of("-P requires a Perl-compatible regular expression engine, which is not supported") }
-    if s.syntax == 'F' || s.unsure { return all }
+    if s.syntax == 'P' || s.syntax == 'F' || s.unsure { return all }
     // The original looks for this one only when all the rest is right.
     let swapped: bool = false
     let wrong: Vec<std.bytes.Bytes> = []
@@ -143,7 +142,7 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
         let line: u64 = 1
         while true {
             let end: u64 = std.bytes.find_byte(text, at, text.len(), '\n')
-            match pattern_fault(text.view_range(at, end), s.syntax == 'E', sorts, s.fold) {
+            match pattern_fault(text.view_range(at, end), s.syntax == 'E', sorts, s.fold, s.utf8) {
                 .Wrong(why) => {
                     // It reads each line only once.
                     let again: bool = false
@@ -285,7 +284,7 @@ priv enum Verdict { Fine, Unsure, Wrong(str), Swapped }
 priv const OPEN_SET: str = "Unmatched [, [^, [:, [., or [="
 
 /// The first fault in one pattern.
-priv fn pattern_fault(p: [u8], extended: bool, sorts: bool, fold: bool) -> Verdict {
+priv fn pattern_fault(p: [u8], extended: bool, sorts: bool, fold: bool, utf8: bool) -> Verdict {
     let open: Vec<u64> = []
     let whole: [bool; 10] = [false; 10]
     let groups: u64 = 0
@@ -310,7 +309,7 @@ priv fn pattern_fault(p: [u8], extended: bool, sorts: bool, fold: bool) -> Verdi
         if escaped && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '<' || c == '>' || c == '`' || c == '\'') { odd = true } else if odd && c == '{' { return .Unsure } else { odd = false }
         at += if escaped { 2 } else { 1 }
         if c == '[' && !escaped {
-            match set_fault(p, at, sorts, fold) {
+            match set_fault(p, at, sorts, fold, utf8) {
                 .Ok(next, sure) => {
                     swapped = swapped || is_swapped(p[(if p[at] == '^' { at + 1 } else { at })..next - 1])
                     at = next
@@ -396,7 +395,7 @@ priv fn digits(p: [u8], mut i: u64) -> (u64, u64) {
 priv enum Set { Ok(u64, bool), Bad(str), Unknown }
 
 /// The set that begins before `from`: where it ends, or what is wrong with it.
-priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool) -> Set {
+priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool, utf8: bool) -> Set {
     let i: u64 = from
     if i < p.len && p[i] == '^' { i += 1 }
     if i >= p.len { return .Bad("Invalid regular expression") }
@@ -424,7 +423,7 @@ priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool) -> Set {
             } else {
                 let width: u64 = if name.len == 0 { 0 } else { std.bytes.utf8_step(name, 0) catch { std.Malformed { .. } => 1 } }
                 if width != name.len || name.len == 0 { return .Bad("Invalid collation character") }
-                if width > 1 { return .Unknown }
+                if width > 1 { return if !utf8 { .Unknown } else if end + 2 < p.len { .Bad("Invalid collation character") } else { .Bad(OPEN_SET) } }
                 here = .Some(textlib.decode(name, 0, width))
                 // Neither can a class of equal ones be the end of a range.
                 class = kind == '='
@@ -440,6 +439,10 @@ priv fn set_fault(p: [u8], from: u64, sorts: bool, fold: bool) -> Set {
             let .Some(high) = here else { sure = false; continue }
             // With `-i` both count as capitals.
             let (a, b) = if fold { (capital(low), capital(high)) } else { (low, high) }
+            // Two small letters past ASCII whose capitals are `S` and `I`.
+            if fold && (low == 0x17Fu32 || high == 0x17Fu32 || low == 0x131u32 || high == 0x131u32) { return .Unknown }
+            // Characters past ASCII have no order.
+            if !sorts && utf8 && (a > 127u32 || b > 127u32) { return .Bad("Invalid collation character") }
             if sorts || a > 127u32 || b > 127u32 { return .Unknown }
             if a > b || (i < p.len && p[i] == '-' && (i + 1 == p.len || p[i + 1] != ']')) { return .Bad("Invalid range end") }
             continue

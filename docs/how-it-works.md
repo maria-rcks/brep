@@ -5,6 +5,7 @@ All three tools run independently. The only commands find starts are those reque
 | Folder | Contents |
 |---|---|
 | `grep/` | GNU grep's command line, patterns and output on the matching engine of Blood's bgrep |
+| `perl/` | the patterns of `grep -P` and `rg -P`, by the rules of PCRE2 10.42 |
 | `find/` | GNU find's expressions and actions, reading folders on several threads |
 | `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns |
 | `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
@@ -21,6 +22,7 @@ All three tools run independently. The only commands find starts are those reque
    `lines.blood` looks whole lines up in a table, for `-F -x` with two patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
    Only a read of nothing ends a file, or an error, which is reported. A short read isn't the end: files in `/proc` come in pieces, and a disk may fail in the middle.
+   With `-P`, `perl/` does it instead: `parse.blood` and `groups.blood` read the pattern in PCRE2's order and with its messages, `run.blood` makes a program of it, and `match.blood` runs that, trying one way after the other on a stack of its own. It gives up with an error after 25 million steps back.
 5. `tree.blood` searches folders with the walk below. `parts.blood` searches files above 2 MB in parts on several threads, cut where GNU grep would begin a new read. A part doesn't know how many lines came before it, so its line numbers are filled in when it is printed.
 
 ## Many threads, one order
@@ -54,13 +56,17 @@ When the output can't be written any more, because the reader is gone or the dis
 
 Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
-- grep rejects Perl patterns (-P), some bracket expressions and invalid or ambiguous repetitions. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
+- grep -P rejects `\X`, `\C`, `(*ACCEPT)`, `(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)`, `(*MARK)`, callouts, lookarounds that aren't atomic, script runs, and options at the start other than `(*UCP)`, `(*UTF)`, `(*UTF8)`, `(*LF)` and `(*NO_JIT)`. The message names what it was.
+- grep rejects a few patterns that GNU grep reads in more than one way: a repetition of an anchor, a repeated group with an anchor in it, some ranges and `\d` with `-i` in the C locale, and an unmatched `)` with `-w` or `-x`. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
 - find accepts -H, -L and -follow with commands and deletion. These options can act on entries outside the starting tree. For linked directories the walk checks the opened directory against the target it inspected and keeps the parent open for the return trip. Commands passed to -exec resolve paths themselves. Some expressions with tests after commands fail validation.
 - find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and the -context predicate are unsupported. Permissions take octal and symbolic modes. Date arguments accept ISO timestamps, epoch seconds and common relative dates. Free-form dates and named time zones are limited. All 13 regex types are recognized, with restrictions on backreferences, escapes and bracket expressions. Print widths and precisions are capped at 1 MiB. Birth times are unavailable on this build.
 
 ## Known differences
 
-- grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep.
+- grep -P and rg -P count steps their own way. A pattern that takes very long can end with an error where the original still answers, or the other way round.
+- rg -P follows PCRE2 10.42. With `-i`, `\p{Lu}` matches only capitals there, and also small letters from 10.43 on. With `-o`, a `\b` alone can count one place more or less beside broken UTF-8.
+
+- grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep. So can `-i` with `ı` or `ſ` and broken UTF-8 in the same line, where a set in brackets may also select another line.
 - grep, a file whose first NUL byte or broken text comes after 96 KiB: which lines are printed before `binary file matches` can differ, and with context also which lines around them, and where `--` stands. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.

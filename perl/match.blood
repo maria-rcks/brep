@@ -1,0 +1,370 @@
+/// Runs a program on one line.
+namespace perl
+
+/// More ways than this given up in one search is an error, as PCRE2 has it.
+priv const MOST_STEPS: u64 = 25_000_000
+priv const MOST_LATER: u64 = 20_000_000
+priv const MOST_FRAMES: u64 = 100_000
+
+@inline
+priv fn char_of(d: [u8], at: u64, utf: bool) -> (u32, u64) {
+    let c: u8 = d[at]
+    if c < 128 || !utf { return (c.to_u32(), 1) }
+    char_at(d, at)
+}
+
+/// The start of the character before `at`.
+@inline
+priv fn before(d: [u8], at: u64, utf: bool) -> u64 {
+    let i: u64 = at - 1
+    if utf { while i > 0 && d[i] & 0xc0 == 0x80 { i -= 1 } }
+    i
+}
+
+@inline
+priv fn Regex.fits(r: Regex, o: One, c: u32) -> bool {
+    if o.k is .Set { r.sets[o.set.to_u64()].has(c) } else { o.k is .All || c != '\n' }
+}
+
+@inline
+priv fn Work.set(mut w: Work, slot: u32, v: i64) {
+    w.stack.push(Later { slot, pc: 0, pos: 0, old: w.slots[slot.to_u64()] })
+    w.slots[slot.to_u64()] = v
+}
+
+@inline
+priv fn Work.undo(mut w: Work, x: Later) {
+    w.slots[x.slot.to_u64()] = x.old
+    if x.slot.to_u64() == S_COUNT { w.frames.truncate(x.old.to_u64()); w.saved.truncate(x.old.to_u64() * w.slots.len()) }
+}
+
+/// Forgets the ways above `height`, but not the values to put back.
+priv fn Work.cut(mut w: Work, height: u64) {
+    let k: u64 = height
+    for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < TAKE { w.stack[k] = x; k += 1 } }
+    w.stack.truncate(k)
+}
+
+priv fn Regex.word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.words.to_u64()].has(char_of(d, at, r.utf).0) }
+
+/// Tries at `start`. `begins` and `ends` tell whether `^` and `$` hold at the ends of `d`.
+priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begins: bool, ends: bool) -> Found {
+    let utf: bool = r.utf
+    let pc: u64 = 0
+    let s: u64 = start
+    w.stack.clear()
+    w.frames.clear()
+    w.saved.clear()
+    for i in 0..w.slots.len() { w.slots[i] = -1 }
+    w.slots[S_KEEP] = start.to_i64()
+    w.slots[S_COUNT] = 0
+    loop {
+        let op: Op = r.ops[pc]
+        let next: u64 = pc + 1
+        let ok: bool = true
+        match op.k {
+            .Lit => {
+                let n: u64 = op.b.to_u64()
+                if s + n > d.len { ok = false } else {
+                    let a: u64 = op.a.to_u64()
+                    let i: u64 = 0
+                    while i < n && d[s + i] == r.lits[a + i] { i += 1 }
+                    if i < n { ok = false } else { s += n }
+                }
+            }
+            .Set => { if s < d.len { let (c, n) = char_of(d, s, utf); if r.sets[op.a.to_u64()].has(c) { s += n } else { ok = false } } else { ok = false } }
+            .Dot => { if s < d.len && d[s] != '\n' { s += char_of(d, s, utf).1 } else { ok = false } }
+            .All => { if s < d.len { s += char_of(d, s, utf).1 } else { ok = false } }
+            .Greedy | .Possessive => {
+                let o: One = r.ones[op.a.to_u64()]
+                let least: u64 = s
+                let many: u32 = 0
+                if !utf && op.c == FOREVER && o.k is .All { many = std.num.min(d.len - s, 0xffff_fffe).to_u32(); least = std.num.min(s + op.b.to_u64(), d.len); s = d.len }
+                else {
+                    while many < op.c && s < d.len {
+                        let (c, n) = char_of(d, s, utf)
+                        if !r.fits(o, c) { break }
+                        s += n
+                        many += 1
+                        if many == op.b { least = s }
+                    }
+                }
+                if many < op.b { ok = false }
+                else if op.k is .Greedy && s > least && r.may_give(o, next) { w.stack.push(Later { slot: GIVE, pc: pc.to_u32(), pos: s, old: least.to_i64() }) }
+            }
+            .Lazy => {
+                let o: One = r.ones[op.a.to_u64()]
+                let many: u32 = 0
+                while many < op.b && s < d.len {
+                    let (c, n) = char_of(d, s, utf)
+                    if !r.fits(o, c) { break }
+                    s += n
+                    many += 1
+                }
+                if many < op.b { ok = false } else if op.c > many { w.stack.push(Later { slot: TAKE, pc: pc.to_u32(), pos: s, old: (op.c - many).to_i64() }) }
+            }
+            .Split => { w.stack.push(Later { slot: WAY, pc: op.b, pos: s, old: 0 }); next = op.a.to_u64() }
+            .Jump => next = op.a.to_u64(),
+            .Save => w.set(op.a, s.to_i64()),
+            .Close => { w.set(op.b, w.slots[op.a.to_u64()]); w.set(op.b + 1, s.to_i64()) }
+            .Mark => w.set(op.a, s.to_i64()),
+            .Same => { if w.slots[op.a.to_u64()] == s.to_i64() { next = op.b.to_u64() } }
+            .Zero => w.set(op.a, 0),
+            .Loop => {
+                let l: Counted = r.loops[op.b.to_u64()]
+                let n: i64 = w.slots[op.a.to_u64()] + 1
+                w.set(op.a, n)
+                if n < l.low.to_i64() { next = l.body.to_u64() }
+                else if l.high != FOREVER && n >= l.high.to_i64() {}
+                else if l.high == FOREVER && w.slots[l.mark.to_u64()] == s.to_i64() {}
+                else if l.lazy { w.stack.push(Later { slot: WAY, pc: l.body, pos: s, old: 0 }) }
+                else { w.stack.push(Later { slot: WAY, pc: next.to_u32(), pos: s, old: 0 }); next = l.body.to_u64() }
+            }
+            .Height => { let h: i64 = w.stack.len().to_i64(); w.set(op.a, h) }
+            .Cut => w.cut(w.slots[op.a.to_u64()].to_u64()),
+            .Return => { s = w.slots[op.b.to_u64()].to_u64(); w.cut(w.slots[op.a.to_u64()].to_u64()) }
+            .Refuse => {
+                let h: u64 = w.slots[op.a.to_u64()].to_u64()
+                while w.stack.len() > h {
+                    let x: Later = w.stack[w.stack.len() - 1]
+                    w.stack.truncate(w.stack.len() - 1)
+                    if x.slot < TAKE { w.undo(x) }
+                }
+                ok = false
+            }
+            .Back => {
+                let n: u32 = op.a
+                if utf { while n > 0 && s > 0 { s = before(d, s, true); n -= 1 }; if n > 0 { ok = false } }
+                else if n.to_u64() > s { ok = false } else { s -= n.to_u64() }
+            }
+            .Edge => {
+                ok = match op.a {
+                    0 => s == 0,
+                    1 => s == d.len,
+                    2 => s == d.len || (s + 1 == d.len && d[s] == '\n'),
+                    3 => s == 0 && begins,
+                    4 => s == d.len && ends,
+                    5 => (s == 0 && begins) || (s > 0 && s < d.len && d[s - 1] == '\n'),
+                    6 => if s < d.len { d[s] == '\n' } else { ends },
+                    7 => s == search,
+                    _ => ((s > 0 && r.word_at(d, before(d, s, utf))) != r.word_at(d, s)) == (op.a == 8),
+                }
+            }
+            .NewLine => {
+                // Taken whole or not at all.
+                if s >= d.len { ok = false } else {
+                    let (c, n) = char_of(d, s, utf)
+                    if c == 13 && s + 1 < d.len && d[s + 1] == '\n' { s += 2 }
+                    else if (c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 { s += n } else { ok = false }
+                }
+            }
+            .Ref => {
+                let group: Option<u32> = .None
+                for g in r.lists[op.a.to_u64()] { if w.is_set(g) { group = .Some(g); break } }
+                match group {
+                    .None => ok = false,
+                    .Some(g) => {
+                        let from: u64 = w.slots[(S_GROUPS + g * 2).to_u64()].to_u64()
+                        let to: u64 = w.slots[(S_GROUPS + g * 2 + 1).to_u64()].to_u64()
+                        if op.b == 0 {
+                            if s + (to - from) > d.len || !std.bytes.eq(d[from..to], d[s..s + (to - from)]) { ok = false } else { s += to - from }
+                        } else {
+                            while from < to {
+                                if s >= d.len { ok = false; break }
+                                let (a, n) = char_of(d, from, utf)
+                                let (b, k) = char_of(d, s, utf)
+                                if a != b && !twins(a, b, utf) { ok = false; break }
+                                from += n
+                                s += k
+                            }
+                        }
+                    }
+                }
+            }
+            .WhenSet => {
+                let any: bool = false
+                for g in r.lists[op.a.to_u64()] { if w.is_set(g) { any = true } }
+                if !any { next = op.b.to_u64() }
+            }
+            .WhenIn => {
+                let f: i64 = w.slots[S_FRAME]
+                let l: Vec<u32> = r.lists[op.a.to_u64()].clone()
+                let yes: bool = f >= 0 && l.len() == 0
+                if f >= 0 { for g in l { if g == w.frames[f.to_u64()].group { yes = true } } }
+                if !yes { next = op.b.to_u64() }
+            }
+            .Call => {
+                if w.frames.len() >= MOST_FRAMES || w.saved.len() > MOST_LATER { return .Steps }
+                let n: i64 = w.frames.len().to_i64()
+                w.frames.push(Frame { ret: next.to_u32(), below: w.slots[S_FRAME], group: op.a })
+                for i in 0..w.slots.len() { w.saved.push(w.slots[i]) }
+                w.set(S_FRAME.to_u32(), n)
+                w.set(S_COUNT.to_u32(), n + 1)
+                next = op.b.to_u64()
+            }
+            .Leave => {
+                let f: u64 = w.slots[S_FRAME].to_u64()
+                let frame: Frame = w.frames[f]
+                // Groups are again what they were before the call.
+                let at: u64 = f * w.slots.len()
+                for i in S_GROUPS.to_u64()..w.slots.len() { let v: i64 = w.saved[at + i]; if w.slots[i] != v { w.set(i.to_u32(), v) } }
+                w.set(S_FRAME.to_u32(), frame.below)
+                next = frame.ret.to_u64()
+            }
+            .Keep => w.set(S_KEEP.to_u32(), s.to_i64()),
+            .Fail => ok = false,
+            .Match => return .At { from: w.slots[S_KEEP].to_u64(), to: s },
+        }
+        if ok {
+            pc = next
+            if w.stack.len() > MOST_LATER { return .Memory }
+            continue
+        }
+        // Back to the last thing that can be done in another way.
+        loop {
+            let n: u64 = w.stack.len()
+            if n == 0 { return .None }
+            let x: Later = w.stack[n - 1]
+            if x.slot < TAKE { w.stack.truncate(n - 1); w.undo(x); continue }
+            w.steps += 1
+            if w.steps > MOST_STEPS { return .Steps }
+            if x.slot == WAY {
+                w.stack.truncate(n - 1)
+                s = x.pos
+                pc = x.pc.to_u64()
+                break
+            }
+            let run: Op = r.ops[x.pc.to_u64()]
+            if x.slot == GIVE {
+                let least: u64 = x.old.to_u64()
+                s = before(d, x.pos, utf)
+                // Only where the text behind the run begins is worth a try.
+                let then: Op = r.ops[x.pc.to_u64() + 1]
+                if then.k is .Lit {
+                    let b: u8 = r.lits[then.a.to_u64()]
+                    while s > least && d[s] != b { s -= 1 }
+                    if utf { while s > least && d[s] & 0xc0 == 0x80 { s -= 1 } }
+                }
+                if s <= least { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s }
+                pc = x.pc.to_u64() + 1
+                break
+            }
+            // One more for a lazy run.
+            s = x.pos
+            if s < d.len {
+                let (c, k) = char_of(d, s, utf)
+                if r.fits(r.ones[run.a.to_u64()], c) {
+                    s += k
+                    if x.old == 1 { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s; if x.old != FOREVER.to_i64() { w.stack[n - 1].old = x.old - 1 } }
+                    pc = x.pc.to_u64() + 1
+                    break
+                }
+            }
+            w.stack.truncate(n - 1)
+        }
+    }
+}
+
+/// Whether giving back a character of the run could let what follows match.
+@inline
+priv fn Regex.may_give(r: Regex, o: One, next: u64) -> bool {
+    let n: Op = r.ops[next]
+    if n.k is .Match { return false }
+    if n.k is .Lit && r.lits[n.a.to_u64()] < 128 { return r.fits(o, r.lits[n.a.to_u64()].to_u32()) }
+    true
+}
+
+priv fn Work.is_set(w: Work, group: u32) -> bool {
+    let k: u64 = (S_GROUPS + group * 2).to_u64()
+    w.slots[k] >= 0 && w.slots[k + 1] >= 0
+}
+
+/// Whether two characters differ in case only.
+priv fn twins(a: u32, b: u32, utf: bool) -> bool {
+    if !utf { return a ^ b == 32 && ((a | 32) >= 'a' && (a | 32) <= 'z') && a < 128 && b < 128 }
+    let c: u32 = next_case(a)
+    while c != a { if c == b { return true }; c = next_case(c) }
+    false
+}
+
+/// The first match at or behind `from` in `d`, which is right UTF-8 if the pattern cares.
+priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends: bool) -> Found {
+    w.steps = 0
+    if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
+    if r.must.len() > 0 && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
+    if r.last.len() > 0 && std.bytes.find(d, from, d.len, r.last) == d.len { return .None }
+    let at: u64 = from
+    loop {
+        if r.choosy {
+            while at < d.len && !r.first[d[at].to_u64()] { at += 1 }
+            if at == d.len { return .None }
+        }
+        match r.run(mut w, d, at, from, begins, ends) {
+            .None => {}
+            x => return x,
+        }
+        if r.fixed || at >= d.len { return .None }
+        at += 1
+        if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+    }
+}
+
+/// Where the first broken character begins, or the end.
+priv fn broken(d: [u8]) -> u64 {
+    let at: u64 = std.bytes.find_non_ascii(d, 0, d.len)
+    while at < d.len {
+        let k: u64 = std.bytes.utf8_step(d, at) catch { std.Malformed { .. } => return at }
+        at = std.bytes.find_non_ascii(d, at + k, d.len)
+    }
+    d.len
+}
+
+/// The first match in `line` at or behind `from`. Broken UTF-8 is passed over as GNU grep does: nothing matches it,
+/// and what follows is a text of its own, but not the beginning of a line. The first call for a line has to be with
+/// 0, because what that finds out is kept.
+pub fn Regex.search(r: Regex, mut w: Work, line: [u8], from: u64) -> Found {
+    if from == 0 { w.line = std.u64.MAX }
+    r.search_on(mut w, line, from, from == 0)
+}
+
+/// As ripgrep goes on from a match: any byte is a place to begin, but inside a character or at a broken one only
+/// nothing can match. `begins` says whether `text` is the beginning of the file. [[Work.renew]] comes before a new text.
+pub fn Regex.search_bytes(r: Regex, mut w: Work, text: [u8], from: u64, begins: bool) -> Found {
+    let p: u64 = from
+    while r.utf && p < text.len && broken(text[p..std.num.min(p + 4, text.len)]) == 0 {
+        let x: Found = r.exec(mut w, b"", 0, begins && p == 0, false)
+        if !(x is .None) { return shifted(x, p) }
+        p += 1
+    }
+    r.search_on(mut w, text, p, begins)
+}
+
+/// Forgets what it knows of the last text.
+pub fn Work.renew(mut w: Work) { w.line = std.u64.MAX }
+
+priv fn Regex.search_on(r: Regex, mut w: Work, line: [u8], from: u64, starts: bool) -> Found {
+    if !r.utf { return r.exec(mut w, line, from, starts, true) }
+    if w.line != line.len { w.line = line.len; w.bad_at = broken(line) }
+    let p: u64 = from
+    let subject: u64 = 0
+    let begins: bool = starts
+    let bad: u64 = w.bad_at
+    loop {
+        while p < line.len && ((line[p] >= 0x80 && line[p] < 0xc2) || line[p] > 0xf4) { p += 1; subject = p; begins = false }
+        if p == line.len { return shifted(r.exec(mut w, b"", 0, begins, true), p) }
+        if subject > bad { bad = subject + broken(line[subject..]) }
+        if bad == line.len { return shifted(r.exec(mut w, line[subject..], p - subject, begins, true), subject) }
+        if p <= bad {
+            let x: Found = if bad == subject { shifted(r.exec(mut w, b"", 0, begins, true), subject) } else { shifted(r.exec(mut w, line[subject..bad], p - subject, begins, false), subject) }
+            if !(x is .None) { return x }
+            p = bad + 1
+            begins = false
+        }
+        subject = bad + 1
+        bad = 0
+    }
+}
+
+priv fn shifted(f: Found, by: u64) -> Found {
+    match f { .At { from, to } => .At { from: from + by, to: to + by }, x => x }
+}

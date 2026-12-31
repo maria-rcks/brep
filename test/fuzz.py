@@ -5,8 +5,9 @@ Compares standard output, standard error and the exit code, and prints the small
 Run it as an ordinary user on Debian 13 or in the root that setup.sh makes, with
   REAL  the original (default /usr/bin/TOOL.real)
   OURS  the replacement
+  PERL=1 only patterns for grep -P
   ODD=1 also makes folders that can be read but not searched, where a few messages may differ
-Put the program from wrap.c at /usr/bin/TOOL to count calls handed to the original ("deferred").
+Calls that ours says it does not support count as "deferred".
 Everything it reads is made up and lives in /tmp.
 """
 import os,random,subprocess,sys,time,multiprocessing as mp,collections,shutil
@@ -52,6 +53,10 @@ def rx(r,d,ere):
     if k<.86: return r.choice(['.','[abc]','[^a-z]','[A-Za-z_]','[[:space:]]','[[:alpha:]]','[[:digit:]]','[^[:alnum:]]','\\w','\\W','\\s','\\S','[]a]','[^]a]','[a-]','[é-ü]','[.*]','[\\n]','[[:upper:]]','.*','[^ ]*'])
     if k<.93: return r.choice(['\\b','\\B','\\<','\\>','^','$','^','$'])
     return rx(r,d-1,ere)+rx(r,d-1,ere)
+PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)\k<n>',r'\p{Lu}\w*',r'a++b',r'x*?',r'(?>a|ab)c',r'fo(?!o)',r'(?(?=f)foo|\w)',r'\Qa.b\E',r'\w+(?=\()',r'[^\W\d]+',r'(?x) f o # o',r'\x{e9}',r'(?:(a)|b)(?(1)b|a)',r'(a|b(?1)?)x',r'\S+$',r'(?<!\w)the',r'\p{Greek}|\p{Han}+',r'(',r'(?<=a*)b',r'[b-a]',r'a{2,1}',r'\p{No}',r'(?s:.)$']
+def px(r):
+    k=r.random(); p=r.choice(PERL) if k<.6 else rx(r,r.choice([1,2,3]),True) if k<.9 else r.choice(PERL)+r.choice(['','|'])+r.choice(PERL)
+    return p.replace('\n','')
 OPTS=['-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w']
 def case(r,files):
     a=[]; ere=False
@@ -68,6 +73,7 @@ def case(r,files):
     if r.random()<.06: a+=['--exclude='+r.choice(['*.txt','f*','*2*'])]
     if r.random()<.05: a+=['--exclude-dir='+r.choice(['d1','d*','.'])]
     pats=[rx(r,r.choice([0,1,2,3]),ere) for _ in range(r.choice([1,1,1,1,1,2]))]
+    if os.environ.get('PERL') or r.random()<.1: a=[x for x in a if x not in ('-E','-F')]+['-P']; pats=[px(r)]
     rec=r.random()<.3
     if rec: a.append('-r')
     r.shuffle(a) if not any(x=='-m' for x in a) else None
@@ -139,6 +145,7 @@ def worker(a):
             if os.path.exists(log): os.unlink(log)
             g=run(REAL,args,d,inp,env); o=run(OURS,args,d,inp,env,log); n+=1
             if os.path.exists(log): defer+=1
+            if o[2]==2 and b'unsupported' in o[1] and not o[0]: defer+=1; continue
             if g!=o:
                 if any(run(REAL,args,d,inp,env)==run(OURS,args,d,inp,env) for _ in range(4)): continue
                 if b'-r' in args and TOOL=='grep':

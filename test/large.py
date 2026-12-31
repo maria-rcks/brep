@@ -49,7 +49,7 @@ def worker(job):
             open(f'{d}/{f}', 'wb').write(text(r, 500 if small else r.randrange(least, most)))
         for _ in range(12):
             a = r.sample(['-n', '-n', '-c', '-v', '-o', '-i', '-a', '-I', '-h', '-H', '-x', '-Z', '-s'], r.choice([0, 1, 1, 2, 3]))
-            a += r.choice([['foo'], ['needle'], ['-E', 'foo|needle'], ['-E', '[0-9]+'], ['-F', 'return'], ['-E', 'f.*r$'], ['-E', '^$'], ['zip'], ['-E', 'é|a\\.b'], ['-E', '\\bfoo\\b'], ['']])
+            a += r.choice([['foo'], ['needle'], ['-E', 'foo|needle'], ['-E', '[0-9]+'], ['-F', 'return'], ['-E', 'f.*r$'], ['-E', '^$'], ['zip'], ['-E', 'é|a\\.b'], ['-E', '\\bfoo\\b'], ['-P', 'foo(?= )'], ['-P', '(?<!\\w)needle|(\\d)\\K\\d'], ['']])
             a += r.choice([['a'], ['b'], ['a', 'b'], ['a', 'nope', 'b'], ['-r', 't'], ['-r', 't', 'a'], ['-r', '.']])
             g, o = run(real, a, d), run(ours, a, d); n += 1
             if g != o:

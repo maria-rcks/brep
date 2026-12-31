@@ -11,11 +11,11 @@ pub struct Defer {}
 pub const NONE: u32 = 0xFFFFFFFFu32
 
 priv const MAX_DEPTH: u64 = 60
-priv const MAX_REPEAT: u32 = 1000u32
+priv const MAX_REPEAT: u32 = 32767u32
 priv const MAX_PATTERN: u64 = 20000
 
 @derive(Copy, Eq)
-pub enum Syntax { Basic, Extended, Fixed }
+pub enum Syntax { Basic, Extended, Fixed, Perl }
 
 @derive(Copy, Eq)
 pub enum Kind { Empty, Char, Any, Set, Cat, Alt, Repeat, LineStart, LineEnd, Edge, NonEdge, WordStart, WordEnd, LeftClear, RightClear, BeginGroup, EndGroup, Reference }
@@ -65,6 +65,12 @@ pub struct Tree {
     named_classes: bool = false
     captures: bool = false
     word: bool = false
+    /// Has a `)` that closes nothing.
+    loose: bool = false
+    /// Holds `\d` or the like with `-i`: such a letter is found in either case, but its place isn't.
+    blind: bool = false
+    /// What the original warns about, one repeat sign each.
+    warnings: Vec<u8> = []
 }
 
 priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool, groups: u32 = 0u32, closed: u32 = 0u32 }
@@ -281,19 +287,33 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
     let last: u32 = NONE
     let first: bool = true
     let repeatable: bool = false
+    // Whether something but anchors came already.
+    let begun: bool = false
     while true {
         let (tok, width) = r.peek(r.at)
+        // Without a bracket to close, this one is plain text in an extended pattern.
+        if tok is .Close && depth == 0 && r.syntax is .Extended { tok = .Char; t.loose = true }
         if tok is .End | .Close | .Bar { break }
         if tok is .Star | .Plus | .Quest | .Brace {
             if tok is .Brace {
                 let from: u64 = r.at + width
                 let (ok, lo, hi, after) = r.interval(from)
+                // `\{1\}` with nothing before it is plain text.
+                if !repeatable && r.syntax is .Basic && done == NONE && last == NONE {
+                    r.at = from
+                    last = t.char(123u32)
+                    repeatable = true
+                    first = false
+                    begun = true
+                    continue
+                }
                 if !repeatable { fail Defer {} }
                 if !ok {
                     if r.syntax is .Basic { fail Defer {} }
                     // Only a brace that can't be meant as a count is an ordinary character.
-                    let next: u8 = if from < r.text.len() { r.text[from] } else { 0u8 }
-                    if next == ',' || next == '}' || (next >= '0' && next <= '9') { fail Defer {} }
+                    let end: u64 = from
+                    while end < r.text.len() && ((r.text[end] >= '0' && r.text[end] <= '9') || r.text[end] == ',') { end += 1 }
+                    if end < r.text.len() && r.text[end] == '}' { fail Defer {} }
                     r.at += 1
                     done = t.join(done, last)
                     last = t.char(123u32)
@@ -309,7 +329,17 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                 continue
             }
             if !repeatable {
-                if !(r.syntax is .Basic) { fail Defer {} }
+                if r.syntax is .Extended {
+                    // Skipped. Behind an anchor the original finds other lines with `*` and `?` than it shows with `-o`.
+                    let bare: bool = last == NONE
+                    if !bare && !(tok is .Plus) { fail Defer {} }
+                    // A bracket that closes would be plain text now.
+                    let (after, _w) = r.peek(r.at + width)
+                    if bare && after is .Close { fail Defer {} }
+                    if !begun { t.warnings.push(if tok is .Star { 42u8 } else if tok is .Plus { 43u8 } else { 63u8 }) }
+                    r.at += width
+                    continue
+                }
                 r.at += width
                 done = t.join(done, last)
                 last = t.char(if tok is .Star { 42u32 } else if tok is .Plus { 43u32 } else { 63u32 })
@@ -392,10 +422,11 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
         }
         done = t.join(done, last)
         last = piece
+        if can_repeat || !(t.nodes[piece.to_u64()].kind is .LineStart | .LineEnd | .Edge | .NonEdge | .WordStart | .WordEnd) { begun = true }
         // In a basic pattern `*` right after a leading `^` is an ordinary character.
         repeatable = can_repeat
         if !anchor { first = false }
-        if !can_repeat && !(anchor && r.syntax is .Basic) {
+        if !can_repeat && !anchor && r.syntax is .Basic {
             let (next, _w) = r.peek(r.at)
             if next is .Star | .Plus | .Quest { fail Defer {} }
         }
@@ -452,10 +483,12 @@ priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
         r.at += 1
         return (t.node(Node { kind: .Reference, a: group }), true)
     }
-    if c == '`' || c == '\'' || c >= 128u8 { fail Defer {} }
-    if c == '{' || c == '}' {
-        if r.syntax is .Basic { fail Defer {} }
+    if c == '`' || c == '\'' {
+        r.at += 1
+        t.anchors = true
+        return (t.node(Node { kind: if c == '`' { .LineStart } else { .LineEnd } }), false)
     }
+    if c == '{' && r.syntax is .Basic { fail Defer {} }
     if c == 'w' || c == 'W' || c == 's' || c == 'S' {
         r.at += 1
         t.wide = true
@@ -471,10 +504,23 @@ priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
         let kind: Kind = if c == 'b' { .Edge } else if c == 'B' { .NonEdge } else if c == '<' { .WordStart } else { .WordEnd }
         return (t.node(Node { kind }), false)
     }
-    // With `-i`, GNU grep finds the exact text of `\a` differently from that of `a`.
-    if r.fold && c >= 'a' && c <= 'z' { fail Defer {} }
     let v: u32 = r.take_char()
-    (t.char(v), true)
+    let n: u32 = t.char(v)
+    // With `-i`, glibc makes a capital of each letter it reads, but not of this one, and so never finds it.
+    if r.fold && c >= 'a' && c <= 'z' { t.nodes[n.to_u64()].b = 1u32; t.blind = true }
+    (n, true)
+}
+
+/// A character in a bracket, plain or as `[.a.]` or `[=a=]`.
+priv fn Reader.set_char(mut r: Reader) -> u32 fails { Defer } {
+    let n: u64 = r.text.len()
+    if r.text[r.at] == '[' && r.at + 1 < n && (r.text[r.at + 1] == '.' || r.text[r.at + 1] == '=') {
+        let kind: u8 = r.text[r.at + 1]
+        if !(r.at + 4 < n && r.text[r.at + 2] < 128u8 && r.text[r.at + 3] == kind && r.text[r.at + 4] == ']') { fail Defer {} }
+        r.at += 5
+        return r.text[r.at - 3].to_u32()
+    }
+    r.take_char()
 }
 
 priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
@@ -496,7 +542,7 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
         }
         if b == '[' && r.at + 1 < n {
             let kind: u8 = r.text[r.at + 1]
-            if kind == '.' || kind == '=' { fail Defer {} }
+            if (kind == '.' || kind == '=') && !(r.at + 4 < n && r.text[r.at + 2] < 128u8 && r.text[r.at + 3] == kind && r.text[r.at + 4] == ']') { fail Defer {} }
             if kind == ':' {
                 let end: u64 = std.bytes.find(r.text, r.at + 2, n, b":]")
                 if end >= n { fail Defer {} }
@@ -513,20 +559,19 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
                 continue
             }
         }
-        let lo: u32 = r.take_char()
+        let same: bool = b == '[' && r.at + 1 < n && r.text[r.at + 1] == '='
+        let lo: u32 = r.set_char()?
         let hi: u32 = lo
         if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' {
             r.at += 1
-            if r.text[r.at] == '[' && r.at + 1 < n {
-                let kind: u8 = r.text[r.at + 1]
-                if kind == '.' || kind == '=' || kind == ':' { fail Defer {} }
-            }
-            hi = r.take_char()
+            if same || (r.text[r.at] == '[' && r.at + 1 < n && (r.text[r.at + 1] == '=' || r.text[r.at + 1] == ':')) { fail Defer {} }
+            hi = r.set_char()?
             // glibc has no order for characters past ASCII here and reports an error.
-            if hi < lo || hi >= 128u32 { fail Defer {} }
+            if hi >= 128u32 && r.utf8 { fail Defer {} }
+            if hi < lo && !(r.fold && r.utf8) { fail Defer {} }
             // A range can't be followed by another part of one.
             if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
-            if r.fold && !is_even(lo, hi) {
+            if r.fold && (hi < lo || !is_even(lo, hi)) {
                 // Both ends count as capitals, and then so does each letter that is looked for. In the plain C
                 // locale the original isn't of one mind about these.
                 lo = capital(lo)

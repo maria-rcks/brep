@@ -138,6 +138,7 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else if b == 'E' { g.use_syntax(.Extended)? }
     else if b == 'F' { g.use_syntax(.Fixed)? }
     else if b == 'G' { g.use_syntax(.Basic)? }
+    else if b == 'P' { g.use_syntax(.Perl)? }
     else if b == 'i' || b == 'y' { g.fold = true }
     else if b == 'w' { g.word = true }
     else if b == 'v' { c.invert = true }
@@ -167,6 +168,7 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "extended-regexp" => 'E',
         "fixed-strings" => 'F',
         "basic-regexp" => 'G',
+        "perl-regexp" => 'P',
         "ignore-case" => 'i',
         "invert-match" => 'v',
         "dereference-recursive" => 'R',
@@ -322,14 +324,48 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         g.syntax = .Some(.Fixed)
         g.patterns.push("")
     }
-    if (c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold) {
-        for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } }
-        let table: Matching = Matching.of_lines(g.patterns, c.utf8)?
-        return Plan { settings: c, matching: table, rules, files }
+    // One matcher is made here for all of them: it is large, and each more would be stack to touch at every start.
+    let regex: Option<perl.Regex> = if g.syntax is .Some(.Perl) { .Some(perl_regex(g, c.utf8)?) } else { .None }
+    let table: bool = c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold
+    if table { for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } } }
+    let other: bool = table || regex is .Some(_)
+    let tree: Tree = if other { read_patterns([""], .Fixed, c.utf8, false, false)? } else { read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)? }
+    if !other {
+        // The original wraps `-w` and `-x` around the text of the pattern, and that bracket would close it. In the
+        // plain C locale it isn't of one mind about `\d` with `-i`.
+        if (tree.loose && (g.word || g.whole_line)) || (tree.blind && !c.utf8) { fail Defer {} }
+        for b in tree.warnings { let s: str = std.text.from_scalar(b.to_u32()); std.os.write_stderr("grep: warning: $s at start of expression\n") }
+        if g.word && !g.whole_line { tree.whole_word() }
+        tree.records = c.delimiter == 0u8
     }
-    let tree: Tree = read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?
-    if g.word && !g.whole_line { tree.whole_word() }
-    tree.records = c.delimiter == 0u8
-    let matching: Matching = Matching.new(move tree, g.fold, c.utf8, g.whole_line)?
+    let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, g.whole_line || other)?
+    if table { matching.look_up(g.patterns) }
+    if regex is .Some(_) { matching.use_perl(move regex) }
     Plan { settings: c, matching, rules, files }
+}
+
+/// The one pattern of `-P`. What is wrong with it is said here, in PCRE2's words.
+priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    let text: Option<str> = .None
+    let why: str = ""
+    for p in g.patterns {
+        for line in p.split("\n") {
+            // The same pattern twice is one.
+            if text is .Some(t) { if t != line { why = "the -P option only supports a single pattern" } } else { text = .Some(line.clone()) }
+        }
+    }
+    let one: str = text ?? ""
+    if why.is_empty() {
+        if g.word && !g.whole_line { one = "(?<!\\w)(?:$one)(?!\\w)" }
+        try {
+            let r: perl.Regex = perl.compile(std.bytes.of_str(one), g.fold, utf8, g.whole_line)?
+            // The original tries every pattern on an empty line first.
+            let w: perl.Work = perl.Work {}
+            if !(r.search(mut w, b"", 0) is .Steps | .Memory) { return r }
+            why = "(standard input): exceeded PCRE's backtracking limit"
+        } catch { perl.Bad { msg, .. } => { why = msg } }
+    }
+    std.os.write_stderr("grep: $why\n")
+    textlib.Sys.exit_now(2)
+    fail Defer {}
 }

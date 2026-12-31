@@ -3,7 +3,7 @@
 namespace gnugrep
 
 /// The most steps a pattern may compile to.
-pub const MAX_PROGRAM: u64 = 20000
+pub const MAX_PROGRAM: u64 = 110000
 
 @derive(Copy, Eq)
 priv enum Op { Char, Any, Set, Split, Jump, Check, Done }
@@ -94,7 +94,7 @@ priv fn Exact.compile(mut x: Exact, t: Tree, at: u32) {
     let n: Node = t.nodes[at.to_u64()]
     match n.kind {
         .Empty => {}
-        .Char => x.steps.push(Step { op: .Char, a: n.a }),
+        .Char => x.steps.push(Step { op: .Char, a: n.a, b: n.b }),
         .Any => x.steps.push(Step { op: .Any }),
         .Set => x.steps.push(Step { op: .Set, a: n.a, b: if set_kind(t.sets[n.a.to_u64()]).0 { 1u32 } else { 0u32 } }),
         .Cat => {
@@ -214,33 +214,35 @@ priv fn char_at(line: [u8], at: u64, utf8: bool, surrogates: bool) -> (Option<u3
     (.Some(d.c), d.len)
 }
 
-priv fn word_at(line: [u8], at: u64, utf8: bool) -> bool {
+/// glibc reads a stray byte as the character with that number, so `\b` does with `stray`. `-w`, which is grep's own,
+/// takes it for no letter.
+priv fn word_at(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     if at >= line.len { return false }
     let (c, _w) = char_at(line, at, utf8, false)
     match c { .Some(v) => if utf8 { v != PAST_UNICODE && is_word_char(v) } else { v < 128u32 && is_word_char(v) }, 
-        // glibc reads a stray byte as the character with that number.
-        .None => is_word_char(line[at].to_u32()) }
+        .None => stray && is_word_char(line[at].to_u32()) }
 }
 
-priv fn word_before(line: [u8], at: u64, utf8: bool) -> bool {
+priv fn word_before(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     if at == 0 { return false }
-    if line[at - 1] < 128u8 || !utf8 { return word_at(line, at - 1, utf8) }
+    if line[at - 1] < 128u8 || !utf8 { return word_at(line, at - 1, utf8, stray) }
     let back: u64 = 1
     while back <= 6 && back <= at {
         if (line[at - back] & 0xC0u8) != 0x80u8 {
             let (_c, w) = char_at(line, at - back, utf8, false)
-            return if w == back { word_at(line, at - back, utf8) } else { is_word_char(line[at - 1].to_u32()) }
+            return if w == back { word_at(line, at - back, utf8, stray) } else { stray && is_word_char(line[at - 1].to_u32()) }
         }
         back += 1
     }
-    is_word_char(line[at - 1].to_u32())
+    stray && is_word_char(line[at - 1].to_u32())
 }
 
 priv fn check(kind: Kind, line: [u8], at: u64, utf8: bool) -> bool {
     if kind is .LineStart { return at == 0 }
     if kind is .LineEnd { return at == line.len }
-    let before: bool = word_before(line, at, utf8)
-    let after: bool = word_at(line, at, utf8)
+    let stray: bool = !(kind is .LeftClear | .RightClear)
+    let before: bool = word_before(line, at, utf8, stray)
+    let after: bool = word_at(line, at, utf8, stray)
     match kind {
         .Edge => before != after,
         .NonEdge => before == after,
@@ -419,7 +421,7 @@ priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View
 @inline
 pub fn Exact.takes(x: Exact, t: Tree, s: Step, v: u32, regex: bool) -> bool {
     match s.op {
-        .Char => if x.fold && (x.utf8 || (s.a < 128u32 && v < 128u32)) { same_folded(s.a, v) } else { s.a == v },
+        .Char => if s.b == 1u32 && (regex || x.by_regex) { false } else if x.fold && (x.utf8 || (s.a < 128u32 && v < 128u32)) { same_folded(s.a, v) } else { s.a == v },
         .Any => v < PAST_UNICODE || regex,
         .Set => {
             set_has(t.sets[s.a.to_u64()], v, x.fold, x.utf8)

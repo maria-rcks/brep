@@ -33,6 +33,8 @@ Put grep and find in a folder that comes first on `PATH`. It runs on x86-64 and 
 
 Unsupported calls fail with a diagnostic. See [limitations and known differences](how-it-works.md#unsupported-calls).
 
+`-P` takes Perl-compatible patterns as PCRE2 10.42 reads them: `\b \d \w \s`, lazy and possessive repeats, lookahead and lookbehind, `\K`, named groups and back-references, atomic groups, `(?i)` and the other options, `\Q..\E`, `\x{...}`, `\p{...}`, conditions and recursion. A pattern that needs too many steps ends with GNU grep's error.
+
 ## rg
 
 `ONLY=rg ./build` makes a static `dist/linux-x86_64/rg`. It uses the pinned Blood
@@ -264,9 +266,16 @@ Exit status is 0 for a match or listed path, 1 for none, 2 for a usage, pattern
 or I/O error. With `-q`, a match wins over an error. An implicit search that
 found no files to search reports an error. An explicit empty directory returns 1.
 
-This is a subset. Unsupported requests exit 2, including `-P`, `-U`, `-z`,
+This is a subset. Unsupported requests exit 2, including `-U`, `-z`,
 `-L`, `--pre`, `--json`, `--stats`, `--binary`, `--null-data`,
-time sorting and look-around.
+time sorting, and look-around without `-P`.
+
+`-P` takes the patterns of [`grep -P`](#what-it-answers-itself), with classes and `\b` by Unicode as in
+ripgrep. It searches one file after the other. With it, color, `--replace`, `--column`,
+`--byte-offset`, `--vimgrep`, `--trim`, `--max-columns`, `--passthru`, `--no-unicode`, custom
+separators, and `-o` or `--count-matches` together with `-v` exit 2. So do files with a NUL byte that
+are named on the command line, unless `-a` is given, and `--count-matches` where a match is empty.
+
 If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
 with a first NUL beyond 64 KiB can give different binary notices and context.
