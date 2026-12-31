@@ -1,0 +1,334 @@
+/// `rg -P`: the same walk, with the patterns of PCRE2. bgrep's own driver takes no other engine, so files are read,
+/// searched and printed here, one after the other. What this can't print as ripgrep does is refused by name.
+namespace breprg
+
+/// Options that only the other driver knows.
+priv fn unsupported_with_perl(o: bgrep.Options) -> Option<str> needs { std.sys.Stdio } {
+    if o.json || o.stats { return .Some("--json or --stats") }
+    if o.multiline || o.null_data || o.crlf { return .Some("multiline, CRLF or NUL-delimited input") }
+    if o.replace is .Some(_) { return .Some("--replace") }
+    if o.passthru || o.vimgrep || o.column || o.byte_offset || o.trim { return .Some("--passthru, --vimgrep, --column, --byte-offset or --trim") }
+    if o.max_columns is .Some(_) || o.max_columns_preview { return .Some("--max-columns") }
+    if o.field_sep.custom || o.field_context_sep.custom || o.path_separator is .Some(_) || !(o.hyperlink is .None) { return .Some("custom separators or hyperlinks") }
+    if o.binary || o.search_zip || !(o.encoding is .Auto) { return .Some("--binary, --search-zip or --encoding") }
+    if !(o.mode is .Lines | .Count | .List | .FilesWithoutMatch | .Files) { return .Some("this output mode") }
+    if o.invert && o.only_matching { return .Some("--invert-match with --only-matching or --count-matches") }
+    if o.no_unicode { return .Some("--no-unicode") }
+    // Behind the first match of a line these mean something else to ripgrep.
+    if o.only_matching && !o.fixed {
+        for p in o.patterns { for e in ["\\A", "\\z", "\\Z", "\\G"] { if p.contains(e) { return .Some("\\A, \\z, \\Z or \\G with --only-matching") } } }
+    }
+    if o.mode is .FilesWithoutMatch && o.quiet { return .Some("--files-without-match with --quiet") }
+    if o.follow || o.sorts_by_time() || o.cache is .Some(_) { return .Some("--follow, time sorting or --cache") }
+    if o.color is .Always || (o.color is .Auto && !o.quiet && std.sys.Stdio.is_tty(1)) { return .Some("color, use --color=never") }
+    .None
+}
+
+/// All patterns as one, the way ripgrep joins them.
+priv fn joined(o: bgrep.Options) -> std.bytes.Bytes {
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    all.push_str("(*UTF)(*UCP)(?m)")
+    for i in 0..o.patterns.len() {
+        if i > 0 { all.push_byte('|') }
+        all.push_str(if o.line_regexp { "^(?:" } else if o.word { "(?<!\\w)(?:" } else { "(?:" })
+        if o.fixed {
+            for b in std.bytes.of_str(o.patterns[i]) {
+                if b < 128 && !std.text.is_ascii_alnum(b) { all.push_byte('\\') }
+                all.push_byte(b)
+            }
+        } else { all.push_str(o.patterns[i]) }
+        all.push_str(if o.line_regexp { ")$" } else if o.word { ")(?!\\w)" } else { ")" })
+    }
+    all
+}
+
+priv enum Answer { No, Yes, Failed, Skipped }
+
+/// What one search needs again for each file.
+priv struct PerlSearch {
+    regex: perl.Regex
+    work: perl.Work
+    out: std.bytes.Bytes
+    data: std.bytes.Bytes
+    /// Whether something was printed, for the space between files.
+    printed: bool
+    /// Whether a match of nothing was found going over a line.
+    empty: bool = false
+}
+
+priv const NUL_WINDOW: u64 = 65536
+
+/// The files under a folder, in the order of the walk.
+priv fn walked_paths(o: bgrep.Options, path: [u8], prefix: bgrep.RootPrefix, mut status: bgrep.RunResult) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys }
+    fails { std.os.Errno, regex.Refused }
+{
+    let list: bgrep.Options = bgrep.copy_options(o)
+    list.mode = .Files
+    list.engine = .Default
+    list.null_sep = true
+    list.limit = .None
+    list.quiet = false
+    let engine: bgrep.Engine = bgrep.Engine.new(list)?
+    let ctx: bgrep.Ctx = bgrep.Ctx.new(0, 0)
+    let totals: bgrep.Totals = bgrep.Totals {}
+    let names: std.bytes.Bytes = std.bytes.Bytes.new()
+    let wo: walk.Options = bgrep.walk_opts([bgrep.path_lossy(path)], list, bgrep.gitignore_policy(list))
+    let result: bgrep.ParDirOutcome = bgrep.par_search_dir(
+        path, prefix, wo.global_ignore, wo.excludes.view_of(), list, engine,
+        false, 1, .Buffer, mut totals, mut names, mut ctx,
+    )?
+    if result.had_error { status.had_error = true }
+    let found: Vec<std.bytes.Bytes> = []
+    let data: [u8] = names.view_of()
+    let i: u64 = 0
+    while i < data.len {
+        let end: u64 = std.bytes.find_byte(data, i, data.len, 0u8)
+        found.push(bgrep.path_bytes(data[i..end]))
+        i = end + 1
+    }
+    found
+}
+
+priv fn PerlSearch.start_line(mut s: PerlSearch, o: bgrep.Options, name: [u8], number: u64, sep: u8) {
+    if o.with_filename && !o.heading {
+        s.out.push_bytes(name)
+        s.out.push_byte(if o.null_sep { 0u8 } else { sep })
+    }
+    if o.line_number { s.out.push_u64(number); s.out.push_byte(sep) }
+}
+
+/// Searches the text at hand.
+priv fn PerlSearch.text(mut s: PerlSearch, o: bgrep.Options, name: [u8], walked: bool) -> Answer needs { std.sys.Stdio, std.os.Libc } {
+    let d: std.bytes.Bytes = std.mem.take(mut s.data)
+    let a: Answer = s.search(o, d, name, walked)
+    s.data = move d
+    a
+}
+
+priv fn PerlSearch.search(mut s: PerlSearch, o: bgrep.Options, data: [u8], name: [u8], walked: bool) -> Answer needs { std.sys.Stdio, std.os.Libc } {
+    let end: u64 = data.len
+    let nul: u64 = if o.text { end } else { std.bytes.find_byte(data, 0, end, 0u8) }
+    let shown: str = bgrep.path_lossy(name)
+    let lines: bool = o.mode is .Lines && !o.quiet
+    if nul < end {
+        // ripgrep skips what looks like a program, unless it was named.
+        // Where an empty match comes before the zero byte it prints that first, and `--files-without-match` ends differently.
+        if walked && nul < NUL_WINDOW && !(o.mode is .FilesWithoutMatch) && !s.empty_before(data, nul, o.invert) { return .Skipped }
+        let _ = error("$shown: binary data is unsupported with -P, use --text")
+        return .Failed
+    }
+    let most: u64 = o.limit ?? std.u64.MAX
+    let count: u64 = 0
+    let matches: u64 = 0
+    let number: u64 = 0
+    let at: u64 = 0
+    // The end of what was printed last, how many lines are owed behind it, and where lines before a match begin.
+    let printed_to: u64 = 0
+    let owed: u64 = 0
+    let any: bool = false
+    let recent: Vec<(u64, u64)> = []
+    let context: bool = o.before > 0 || o.after > 0
+    while at < end {
+        let nl: u64 = std.bytes.find_byte(data, at, end, '\n')
+        let next: u64 = if nl < end { nl + 1 } else { end }
+        number += 1
+        let hit: bool = false
+        if count < most || owed > 0 {
+            match s.regex.search(mut s.work, data[at..nl], 0) {
+                .None => {}
+                .At { .. } => { hit = true }
+                .Steps | .Memory => { s.flush(); let _ = error("$shown: PCRE2: error matching: match limit exceeded"); return .Failed }
+            }
+            hit = hit != o.invert
+        } else { break }
+        // Behind the last one that `-m` allows, a match is still shown as one, but only as context.
+        let extra: bool = hit && count >= most
+        if hit && !extra {
+            count += 1
+            if o.mode is .Count && o.only_matching && !o.invert { 
+                let k: u64 = s.each(o, data, at, nl, name, 0)
+                if s.empty { s.flush(); let _ = error("$shown: unsupported: counting empty matches"); return .Failed }
+                matches += k
+            }
+            if o.quiet || o.mode is .List | .FilesWithoutMatch { return .Yes }
+        }
+        if lines && (hit || owed > 0) {
+            if !any && o.heading {
+                if s.printed { s.out.push_byte('\n') }
+                if o.with_filename { s.out.push_bytes(name); s.out.push_byte(if o.null_sep { 0u8 } else { '\n' }) }
+            }
+            if hit {
+                let first: u64 = if recent.len() > 0 { recent[0].0 } else { at }
+                if context && ((any && first > printed_to) || (!any && s.printed && !o.heading)) {
+                    if o.context_separator is .Some(sep) { s.out.push_str(sep); s.out.push_byte('\n') }
+                }
+                for (a, n) in recent {
+                    s.start_line(o, name, n, '-')
+                    let e: u64 = std.bytes.find_byte(data, a, end, '\n')
+                    s.out.push_bytes(data[a..e])
+                    s.out.push_byte('\n')
+                }
+                recent.clear()
+                owed = if extra { owed - 1 } else { o.after }
+                if o.only_matching && !o.invert {
+                    let _ = s.each(o, data, at, nl, name, number)
+                } else {
+                    s.start_line(o, name, number, ':')
+                    s.out.push_bytes(data[at..nl])
+                    s.out.push_byte('\n')
+                }
+            } else {
+                owed -= 1
+                s.start_line(o, name, number, '-')
+                s.out.push_bytes(data[at..nl])
+                s.out.push_byte('\n')
+            }
+            any = true
+            printed_to = next
+            if s.out.len() > 65536 { s.flush() }
+        } else if lines && o.before > 0 {
+            if recent.len() == o.before { recent.drop_front(1) }
+            recent.push((at, number))
+        }
+        at = next
+    }
+    if any { s.printed = true }
+    if o.mode is .Count && !o.quiet && (count > 0 || o.include_zero) {
+        if o.with_filename { s.out.push_bytes(name); s.out.push_byte(if o.null_sep { 0u8 } else { ':' }) }
+        s.out.push_u64(if o.only_matching && !o.invert { matches } else { count })
+        s.out.push_byte('\n')
+    }
+    if count > 0 { .Yes } else { .No }
+}
+
+/// Whether the first line that matches before `nul` does so with an empty match.
+priv fn PerlSearch.empty_before(mut s: PerlSearch, data: [u8], nul: u64, invert: bool) -> bool {
+    let at: u64 = 0
+    if invert { return true }
+    while at <= nul {
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        if s.regex.search(mut s.work, data[at..nl], 0) is .At { from, to } { return from == to }
+        at = nl + 1
+    }
+    false
+}
+
+/// Goes over all matches in the line of `data` from `at` to `nl` and prints each unless `number` is 0. Says how many
+/// there are. Like ripgrep it lets the pattern look back at the line before, tries every byte behind an empty match,
+/// and doesn't count one of nothing right behind another.
+priv fn PerlSearch.each(mut s: PerlSearch, o: bgrep.Options, data: [u8], at: u64, nl: u64, name: [u8], number: u64) -> u64 {
+    let base: u64 = if at < 2 { 0 } else { std.bytes.rfind_byte(data[0..at - 1], '\n') ?? 0 }
+    let text: [u8] = data[base..nl]
+    let next: u64 = at - base
+    let before: u64 = std.u64.MAX
+    let n: u64 = 0
+    s.work.renew()
+    while next <= text.len {
+        if s.regex.search_bytes(mut s.work, text, next, base == 0) is .At { from, to } {
+            // Without a newline behind it, the end of the text is no place for one.
+            if from == text.len && nl == data.len { break }
+            if to == from { s.empty = true }
+            if to > from || to != before {
+                n += 1
+                if number > 0 {
+                    s.start_line(o, name, number, ':')
+                    s.out.push_bytes(text[from..to])
+                    s.out.push_byte('\n')
+                }
+            }
+            before = to
+            next = if to > from { to } else { to + 1 }
+        } else { break }
+    }
+    if n == 0 && number > 0 {
+        s.start_line(o, name, number, ':')
+        s.out.push_bytes(data[at..nl])
+        s.out.push_byte('\n')
+    }
+    n
+}
+
+priv fn PerlSearch.flush(mut s: PerlSearch) needs { std.os.Libc } {
+    try { bgrep.flush(mut s.out)? } catch { std.os.Errno { .. } => {} }
+}
+
+priv fn perl_search(move o: bgrep.Options, stdin_patterns: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys }
+    fails { std.os.Errno, regex.Refused, NotFound }
+{
+    if bgrep.budget_spent(o.limit) || (o.patterns.len() == 0 && !o.invert) { return 1 }
+    let r: perl.Regex = perl.compile(joined(o), o.ignore_case, true, false) catch { perl.Bad { msg, .. } => { return error("PCRE2: error compiling pattern: $msg") } }
+    let implicit_stdin: bool = o.implicit_root && !stdin_patterns && bgrep.stdin_is_readable()
+    let single: bool = o.roots.len() == 1
+    let stdin_only: bool = implicit_stdin || (single && std.bytes.eq(o.roots[0].view_of(), b"-"))
+    let single_file: bool = stdin_only || (single && !o.implicit_root && try {
+        (bgrep.stat_root_mode_bytes(o.roots[0].view_of())? & 0xF000u16) != 0x4000u16
+    } catch { std.os.Errno { .. } => false })
+    bgrep.apply_output_defaults(mut o, bgrep.OutputEnv { stdout_tty: std.sys.Stdio.is_tty(1), single_file, sole_stdin: stdin_only })
+    let s: PerlSearch = PerlSearch { regex: move r, work: perl.Work {}, out: std.bytes.Bytes.new(), data: std.bytes.Bytes.new(), printed: false }
+    let status: bgrep.RunResult = bgrep.RunResult { quiet: o.quiet }
+    let prefix: bgrep.RootPrefix = if o.implicit_root { .StripDot } else { .Keep }
+    let searched: u64 = 0
+    let combined: bool = o.sort_mode is .PathRev && !implicit_stdin
+    let files: Vec<(std.bytes.Bytes, bool)> = []
+    if implicit_stdin { files.push((bgrep.path_bytes(b"-"), false)) }
+    else if combined {
+        for p in reverse_paths(o, mut status)? {
+            let path: [u8] = p.path.view_of()
+            let bare: bool = o.implicit_root && std.bytes.starts_with(path, b"./")
+            files.push((bgrep.path_bytes(if bare { path[2..] } else { path }), p.origin is .Walked))
+        }
+    }
+    let roots: u64 = if files.len() > 0 || combined { 0 } else { o.roots.len() }
+    let k: u64 = 0
+    let next: u64 = 0
+    while true {
+        if next == files.len() {
+            if k == roots { break }
+            // The next folder, once the one before is done.
+            let path: std.bytes.Bytes = o.roots[k].clone()
+            k += 1
+            files.clear()
+            next = 0
+            if std.bytes.eq(path, b"-") { files.push((path, false)); continue }
+            let .Some(is_dir) = root_is_dir(path, mut status, o.no_messages) else { continue }
+            if is_dir { for f in walked_paths(o, path, prefix, mut status)? { files.push((f.clone(), true)) } } else { files.push((path, false)) }
+            continue
+        }
+        let walked: bool = files[next].1
+        let name: std.bytes.Bytes = files[next].0.clone()
+        next += 1
+        let input: bool = std.bytes.eq(name, b"-") && !walked
+        s.data.clear()
+        let code: i32 = try {
+            if input { let fd: std.os.Fd = std.os.from_raw(0); defer { let _ = std.os.into_raw(move fd) }; bgrep.read_to_eof(fd, mut s.data)? }
+            else { let fd: std.os.Fd = std.os.open_bytes(name.view_of(), std.os.O_RDONLY, 0)?; defer std.os.close_quiet(move fd); bgrep.read_to_eof(fd, mut s.data)? }
+            0
+        } catch { std.os.Errno { code } => code }
+        if code != 0 {
+            status.had_error = true
+            if !o.no_messages { let _ = error(bgrep.fmt_errno_msg(name, code)) }
+            continue
+        }
+        searched += 1
+        let shown: std.bytes.Bytes = if input { bgrep.path_bytes(b"<stdin>") } else { name }
+        let hit: bool = false
+        let skipped: bool = false
+        match s.text(o, shown, walked) { .Yes => hit = true, .No => {}, .Failed => { status.had_error = true; skipped = true }, .Skipped => skipped = true }
+        if skipped { continue }
+        if o.mode is .List && hit && !o.quiet || o.mode is .FilesWithoutMatch && !hit && !o.quiet {
+            s.out.push_bytes(shown)
+            s.out.push_byte(if o.null_sep { 0u8 } else { '\n' })
+        }
+        if hit != (o.mode is .FilesWithoutMatch) { status.matched = true }
+        if o.quiet && status.matched { break }
+        if s.out.len() > 65536 { s.flush() }
+    }
+    s.flush()
+    if o.implicit_root && !implicit_stdin && searched == 0 {
+        if !o.no_messages { return error("no files were searched, check --hidden and --no-ignore") }
+        return 2
+    }
+    bgrep.exit_code_for(status)
+}

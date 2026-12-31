@@ -13,6 +13,7 @@ Search recursively, skipping hidden and ignored files by default.
   -n, --line-number       Show line numbers
       --no-heading        Print a path on each line when showing paths
   -H, -I                  Show or hide paths
+  -P, --pcre2             Perl-compatible patterns, as PCRE2 10.42 reads them
   -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
   -l, -c, -q, -o          Matching files, counts, quiet, matching text only
   -r, --replace TEXT      Replace matches in output ($$0, $${0}, $$$$)
@@ -48,7 +49,9 @@ pub fn main() -> u8 {
             if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
                 return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
             }
-            if unsupported(opts) is .Some(reason) { return error("unsupported: $reason") }
+            let by_perl: bool = opts.engine is .Pcre2 && !(opts.mode is .Files)
+            let reason_not: Option<str> = if by_perl { unsupported_with_perl(opts) } else { unsupported(opts) }
+            if reason_not is .Some(reason) { return error("unsupported: $reason") }
             // normalize_args maps --type-list to --files. A later search
             // mode overrides both in bgrep's parser.
             if list_types && opts.mode is .Files {
@@ -61,7 +64,7 @@ pub fn main() -> u8 {
                 return error("unsupported: --invert-match --replace with an empty pattern set")
             }
             prepare_globs(mut opts.globs, opts.glob_case_insensitive, move args)?
-            search(move opts, stdin_patterns)?
+            if by_perl { perl_search(move opts, stdin_patterns)? } else { search(move opts, stdin_patterns)? }
         } catch {
             bgrep.Fault.Help => info(HELP),
             bgrep.Fault.Version => info("brep rg (bgrep ${bgrep.VERSION_TRIPLE})"),

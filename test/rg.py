@@ -254,9 +254,19 @@ with tempfile.TemporaryDirectory() as folder:
                   ("--sortr", "path", "--stats"), ("--stats",), ("-L",), ("-uuu",),
                   ("--glob-case-insensitive", "-g", "*.TS", "--stats"),
                   ("--no-require-git", "-L"), ("--null-data",),
-                  ("-P",), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
+                  ("-P", "--replace", "x"), ("-P", "--column"), ("-P", "--no-unicode"), ("-U",), ("--json",), ("-z",), ("--pre", "cat"),
                   ("-f", "src/app.ts", "--json"), ("--sort", "modified")]:
         reject(*flags, "needle", ".")
+
+    # -P: the engine by itself is compared in fuzz.py, here it's how rg uses it.
+    for pattern in [r"needle(?=\()", r"(?<=a )needle", r"\b(\w)\w*\1\b", r"n(?!eedle)", r"(?<w>e)\k<w>", r"needle\K;?", r"^$",
+                    r"\p{Lu}\w+", "x*", "$", "(", r"(?<=a+)b", r"nothing\d"]:
+        for flags in [(), ("-n",), ("-o",), ("-c",), ("-v",), ("-w",), ("-x",), ("-l",), ("--files-without-match",),
+                      ("-n", "-C1"), ("-n", "-m1", "-A2"), ("-n", "--heading"), ("-q",), ("-I",)]:
+            compare("-P", *flags, "--sort", "path", "-e", pattern, "src")
+            compare("-P", *flags, "-e", pattern, stdin="a needle\n\nélan été\nlast needle;".encode())
+    compare("-P", "-i", "-n", "NEEDLE(?=;)", "src/app.ts")
+    compare("-P", "-e", r"needle(?=\()", "-e", r"(?<=a )needle", "--sort", "path", "src")
 
     # Forward sorting preserves operand order. Reverse sorting orders the
     # combined paths by component, including duplicates from overlapping roots.
