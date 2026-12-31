@@ -23,6 +23,11 @@ priv struct Given {
     operands: Vec<std.bytes.Bytes>
     /// Files to read patterns from, once all options are known.
     sources: Vec<std.bytes.Bytes>
+    /// How often `-u` was given, which warns and does nothing.
+    old: u64 = 0
+    /// `--group-separator`
+    group: Option<std.bytes.Bytes> = .None
+    ungrouped: bool = false
 }
 
 pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
@@ -54,14 +59,14 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
     settle(move g, move c, move rules)?
 }
 
+/// More than any file has, and still far from what a number can hold.
+priv const HUGE: u64 = 4000000000000000000
+
 priv fn number(v: [u8]) -> u64 fails { Defer } {
-    if v.len == 0 || v.len > 9 { fail Defer {} }
+    if !is_number(v) { fail Defer {} }
     let n: u64 = 0
-    for b in v {
-        if b < '0' || b > '9' { fail Defer {} }
-        n = n * 10 + (b - '0').to_u64()
-    }
-    n
+    for b in v { if b >= '0' && b <= '9' { n = if n > HUGE / 10 { HUGE } else { n * 10 + (b - '0').to_u64() } } }
+    std.num.min(n, HUGE)
 }
 
 priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
@@ -71,6 +76,14 @@ priv fn Given.pattern(mut g: Given, text: [u8]) fails { Defer } {
 
 /// `-f`: every line of a file is a pattern, and an empty file has none.
 priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    let text: std.bytes.Bytes = read_whole(name)?
+    if text.len() == 0 { return }
+    if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
+    g.pattern(text)?
+}
+
+/// All of a file, or of standard input for `-`.
+priv fn read_whole(name: [u8]) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let input: bool = std.bytes.eq(name, b"-")
     let fd: i32 = 0
     if !input { fd = textlib.open_path(name, 0x80000) catch { std.os.Errno { .. } => fail Defer {} } }
@@ -85,9 +98,7 @@ priv fn Given.read_file(mut g: Given, name: [u8]) needs { std.os.Libc, textlib.S
     }
     if !input { std.os.close_quiet(std.os.from_raw(fd)) }
     if !fine { fail Defer {} }
-    if text.len() == 0 { return }
-    if text.byte(text.len() - 1) == '\n' { text.truncate(text.len() - 1) }
-    g.pattern(text)?
+    text
 }
 
 priv fn Given.use_syntax(mut g: Given, s: Syntax) fails { Defer } {
@@ -95,18 +106,19 @@ priv fn Given.use_syntax(mut g: Given, s: Syntax) fails { Defer } {
     g.syntax = .Some(s)
 }
 
-priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) fails { Defer } {
-    let digits: bool = true
-    for b in a[1..] { if b < '0' || b > '9' { digits = false } }
-    if digits {
-        g.context = number(a[1..])?.to_i64()
-        return
-    }
+priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let j: u64 = 1
     while j < a.len {
         let b: u8 = a[j]
+        if b >= '0' && b <= '9' {
+            let k: u64 = j
+            while k < a.len && a[k] >= '0' && a[k] <= '9' { k += 1 }
+            g.context = number(a[j..k])?.to_i64()
+            j = k
+            continue
+        }
         j += 1
-        if b == 'A' || b == 'B' || b == 'C' || b == 'm' || b == 'e' || b == 'f' {
+        if b == 'A' || b == 'B' || b == 'C' || b == 'm' || b == 'e' || b == 'f' || b == 'd' || b == 'D' || b == 'X' {
             let v: std.bytes.Bytes = std.bytes.Bytes.new()
             if j < a.len { v.push_bytes(a[j..]) } else {
                 if i >= args.len() { fail Defer {} }
@@ -123,13 +135,36 @@ priv fn read_short(mut g: Given, mut c: Settings, args: Vec<std.bytes.Bytes>, a:
 priv fn take_value(mut g: Given, mut c: Settings, b: u8, v: [u8]) fails { Defer } {
     if b == 'e' { g.pattern(v)?; return }
     if b == 'f' { g.have_pattern = true; g.sources.push(std.bytes.Bytes.from_vec(v.to_vec())); return }
+    if b == 'd' {
+        // Any beginning that says which one.
+        let fits: [bool; 3] = [std.bytes.starts_with(b"read", v), std.bytes.starts_with(b"recurse", v), std.bytes.starts_with(b"skip", v)]
+        if fits[0] == fits[1] && fits[0] == fits[2] || fits[0] && fits[1] { fail Defer {} }
+        c.recursive = fits[1]
+        c.no_folders = fits[2]
+        return
+    }
+    if b == 'D' {
+        c.all_devices = std.bytes.eq(v, b"read")
+        c.no_devices = std.bytes.eq(v, b"skip")
+        if !c.all_devices && !c.no_devices { fail Defer {} }
+        return
+    }
+    if b == 'X' {
+        if std.bytes.eq(v, b"grep") { g.use_syntax(.Basic)? } else if std.bytes.eq(v, b"egrep") { g.use_syntax(.Extended)? }
+        else if std.bytes.eq(v, b"fgrep") { g.use_syntax(.Fixed)? } else if std.bytes.eq(v, b"perl") { g.use_syntax(.Perl)? } else { fail Defer {} }
+        return
+    }
+    if b == 'm' && v.len > 1 && v[0] == '-' && is_number(v[1..]) {
+        // Less than nothing is no limit.
+        c.most = if number(v[1..])? == 0 { 0 } else { std.u64.MAX }
+        return
+    }
     let n: u64 = number(v)?
     if b == 'A' { c.after = n.to_i64() }
     else if b == 'B' { c.before = n.to_i64() }
     else if b == 'C' { g.context = n.to_i64() }
     else {
-        if n == 0 { fail Defer {} }
-        c.most = n
+        c.most = if n == HUGE { std.u64.MAX } else { n }
     }
 }
 
@@ -140,9 +175,14 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else if b == 'G' { g.use_syntax(.Basic)? }
     else if b == 'P' { g.use_syntax(.Perl)? }
     else if b == 'i' || b == 'y' { g.fold = true }
+    else if b == 'b' { c.offsets = true }
+    else if b == 'T' { c.tabs = true }
+    else if b == '~' { g.fold = false }
+    else if b == 'u' { g.old += 1 }
+    else if b == 'U' {}
     else if b == 'w' { g.word = true }
     else if b == 'v' { c.invert = true }
-    else if b == 'r' || b == 'R' { c.recursive = true; c.follow = b == 'R' }
+    else if b == 'r' || b == 'R' { c.recursive = true; c.no_folders = false; c.follow = b == 'R' }
     else if b == 'z' { c.delimiter = 0u8 }
     else if b == 'o' { c.only_matching = true }
     else if b == 'l' { g.listing = .Matching }
@@ -159,7 +199,7 @@ priv fn take_flag(mut g: Given, mut c: Settings, b: u8) fails { Defer } {
     else { fail Defer {} }
 }
 
-priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) fails { Defer } {
+priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.bytes.Bytes>, a: [u8], mut i: u64) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     let eq: u64 = std.bytes.find_byte(a, 2, a.len, '=')
     let name: str = std.bytes.to_str(a[2..eq]) catch { std.Malformed { .. } => fail Defer {} }
     let has_value: bool = eq < a.len
@@ -187,6 +227,12 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "word-regexp" => 'w',
         "text" => 'a',
         "null" => 'Z',
+        "byte-offset" => 'b',
+        "initial-tab" => 'T',
+        "no-ignore-case" => '~',
+        "fixed-regexp" => 'F',
+        "binary" => 'U',
+        "unix-byte-offsets" => 'u',
         _ => 0u8,
     }
     if flag != 0u8 {
@@ -215,9 +261,24 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         c.live = true
         return
     }
+    if name == "no-group-separator" {
+        if has_value { fail Defer {} }
+        g.ungrouped = true
+        return
+    }
+    if whole_name(name) is .Some(full) {
+        // Only the beginning of a name was given.
+        if full != name {
+            let b: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str("--"))
+            b.push_str(full)
+            b.push_bytes(a[eq..])
+            read_long(mut g, mut c, mut r, args, b, mut i)?
+            return
+        }
+    }
     let v: std.bytes.Bytes = std.bytes.Bytes.new()
     if has_value { v.push_bytes(a[eq + 1..]) } else {
-        if i >= args.len() { fail Defer {} }
+        if name == "help" || name == "version" || i >= args.len() { fail Defer {} }
         v.push_bytes(args[i])
         i += 1
     }
@@ -228,6 +289,29 @@ priv fn read_long(mut g: Given, mut c: Settings, mut r: Rules, args: Vec<std.byt
         "max-count" => take_value(mut g, mut c, 'm', v)?,
         "regexp" => take_value(mut g, mut c, 'e', v)?,
         "file" => take_value(mut g, mut c, 'f', v)?,
+        "directories" => take_value(mut g, mut c, 'd', v)?,
+        "devices" => take_value(mut g, mut c, 'D', v)?,
+        "label" => c.label = .Some(v),
+        "group-separator" => { g.group = .Some(v); g.ungrouped = false }
+        "binary-files" => {
+            c.text = std.bytes.eq(v, b"text")
+            c.skip_binary = std.bytes.eq(v, b"without-match")
+            if !c.text && !c.skip_binary && !std.bytes.eq(v, b"binary") { fail Defer {} }
+        }
+        "exclude-from" => {
+            let text: std.bytes.Bytes = read_whole(v)?
+            let at: u64 = 0
+            while at < text.len() {
+                let end: u64 = std.bytes.find_byte(text, at, text.len(), '\n')
+                let to: u64 = end
+                while to > at && (text.byte(to - 1) == ' ' || (text.byte(to - 1) >= 9u8 && text.byte(to - 1) <= 13u8)) { to -= 1 }
+                if to > at {
+                    r.files.add(text.view_range(at, to), false)?
+                    r.files_named.add(text.view_range(at, to), false)?
+                }
+                at = end + 1
+            }
+        }
         "include" => {
             r.files.add(v, true)?
             r.files_named.add(v, true)?
@@ -264,6 +348,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     }
     let files: Vec<std.bytes.Bytes> = []
     for k in from..g.operands.len() { files.push(g.operands[k].clone()) }
+    if g.group is .Some(x) { c.group.clear(); c.group.push_bytes(x); c.group.push_byte('\n') }
     c.exit_on_match = g.quiet
     let to_null: bool = false
     if !g.quiet {
@@ -294,10 +379,10 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
             }
         }
         c.group.clear()
-        c.paint.put(mut c.group, c.paint.sep, b"--")
+        c.paint.put(mut c.group, c.paint.sep, g.group ?? std.bytes.Bytes.from_vec(std.bytes.of_str("--")))
         c.group.push_byte('\n')
     }
-    let spans: bool = c.only_matching || c.paint.on
+    if g.ungrouped { c.group.clear() }
     let settled: bool = g.quiet || to_null
     c.tight = textlib.is_cramped()
     c.listing = if settled { .None } else { g.listing }
@@ -307,13 +392,11 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     if c.after < 0 { c.after = g.context }
     if c.before < 0 { c.before = g.context }
     c.with_name = if g.names != 0 { .Some(g.names > 0) } else if files.len() > 1 { .Some(true) } else if c.recursive { .None } else { .Some(false) }
-    // The original still prints matches from the lines after the last one.
-    if spans && c.invert && c.most != std.u64.MAX && (c.after > 0 || c.before > 0) { fail Defer {} }
     // Then nothing can be selected, and the original doesn't even open the files.
     let all: bool = !(c.listing is .Others) && (if g.patterns.len() == 0 { !c.invert } else { c.invert && !g.whole_line && !g.word })
     // Several empty lines are one empty pattern.
     for p in g.patterns { for b in std.bytes.of_str(p) { all = all && b == '\n' } }
-    if all { textlib.Sys.exit_now(1) }
+    if all || c.most == 0 && !(c.listing is .Others) { g.warn(); textlib.Sys.exit_now(1) }
     let lines: u64 = 0
     for p in g.patterns { lines += std.bytes.count_byte(std.bytes.of_str(p), '\n') + 1 }
     if lines == 0 {
@@ -325,15 +408,17 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         g.patterns.push("")
     }
     // One matcher is made here for all of them: it is large, and each more would be stack to touch at every start.
+    if g.syntax is .Some(.Perl) { g.warn() }
     let regex: Option<perl.Regex> = if g.syntax is .Some(.Perl) { .Some(perl_regex(g, c.utf8)?) } else { .None }
     let table: bool = c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold
-    if table { for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } } }
+    if table { g.warn(); for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } } }
     let other: bool = table || regex is .Some(_)
     let tree: Tree = if other { read_patterns([""], .Fixed, c.utf8, false, false)? } else { read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)? }
     if !other {
         // The original wraps `-w` and `-x` around the text of the pattern, and that bracket would close it. In the
         // plain C locale it isn't of one mind about `\d` with `-i`.
         if (tree.loose && (g.word || g.whole_line)) || (tree.blind && !c.utf8) { fail Defer {} }
+        g.warn()
         for b in tree.warnings { let s: str = std.text.from_scalar(b.to_u32()); std.os.write_stderr("grep: warning: $s at start of expression\n") }
         if g.word && !g.whole_line { tree.whole_word() }
         tree.records = c.delimiter == 0u8
@@ -343,6 +428,9 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     if regex is .Some(_) { matching.use_perl(move regex) }
     Plan { settings: c, matching, rules, files }
 }
+
+/// What `-u` says.
+priv fn Given.warn(g: Given) needs { std.os.Libc } { for _i in 0..g.old { std.os.write_stderr("grep: warning: --unix-byte-offsets (-u) is obsolete\n") } }
 
 /// The one pattern of `-P`. What is wrong with it is said here, in PCRE2's words.
 priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, textlib.Sys } fails { Defer } {

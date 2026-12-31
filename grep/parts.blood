@@ -53,6 +53,8 @@ pub fn Search.begin_part(mut s: Search, c: Settings, mut o: textlib.Out, fd: i32
     s.left = std.u64.MAX
     s.lines = 0
     s.counted_to = 0
+    s.begin = 0
+    if c.tabs { s.width = c.number_width(f.size) }
     s.quiet = c.quiet
     s.first_only = false
     s.bad_text = false

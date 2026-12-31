@@ -57,7 +57,8 @@ PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)
 def px(r):
     k=r.random(); p=r.choice(PERL) if k<.6 else rx(r,r.choice([1,2,3]),True) if k<.9 else r.choice(PERL)+r.choice(['','|'])+r.choice(PERL)
     return p.replace('\n','')
-OPTS=['-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w']
+OPTS=['-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w','-b','-T']
+MORE=['-U','-u','-y','-2','-m0','-dskip','-dread','-drecurse','-Dskip','--no-ignore-case','--label=in','--group-separator=##','--group-separator=','--no-group-separator','--binary-files=text','--binary-files=binary','--binary-files=without-match','--line-buffered','--byte-off','--init','--only','--color=always','--exclude-from=/dev/null']
 def case(r,files):
     a=[]; ere=False
     m=r.random()
@@ -69,6 +70,7 @@ def case(r,files):
         a.append(o)
     for _ in range(r.choice([0,0,0,1,2])): a.append(r.choice(['-A','-B','-C'])+str(r.choice([0,1,2,5])))
     if r.random()<.08: a+=['-m',str(r.choice([1,2,5]))]
+    if r.random()<.25: a+=[r.choice(MORE)]
     if r.random()<.06: a+=['--include='+r.choice(['*.txt','f*','*.[a-c]*','?1*','g1.txt'])]
     if r.random()<.06: a+=['--exclude='+r.choice(['*.txt','f*','*2*'])]
     if r.random()<.05: a+=['--exclude-dir='+r.choice(['d1','d*','.'])]

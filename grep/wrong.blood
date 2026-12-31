@@ -2,7 +2,8 @@
 namespace gnugrep
 
 /// `text` ends with a newline. Without text the call is right, or `unsure` whether it is.
-pub struct Fault { text: std.bytes.Bytes, code: u8 = 2, unsure: bool = false }
+/// `answer` when `text` is what was asked for, as with `--help`.
+pub struct Fault { text: std.bytes.Bytes, code: u8 = 2, unsure: bool = false, answer: bool = false }
 
 priv const HINT: str = "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n"
 
@@ -15,6 +16,24 @@ priv const LONG: [str; 50] = [
     "label:_", "line-buffered +", "line-number n", "line-regexp x", "max-count:m", "no-filename h", "no-group-separator +", "no-messages s", "null Z", "null-data z",
     "only-matching o", "quiet q", "recursive r", "dereference-recursive R", "regexp:e", "invert-match v", "silent q", "text a", "binary U", "unix-byte-offsets u", "version V", "with-filename H", "word-regexp w",
 ]
+
+/// The long option that `name` begins, if that says which one.
+pub fn whole_name(name: str) -> Option<str> {
+    let d: Vec<u8> = std.bytes.of_str(name)
+    let found: Option<str> = .None
+    let kind: Vec<u8> = []
+    for k in 0..LONG.len {
+        let l: Vec<u8> = std.bytes.of_str(LONG[k])
+        let n: u64 = l.len() - 2
+        if n < d.len() || !std.bytes.eq(l[..d.len()], d) { continue }
+        if n == d.len() { return .Some(name.clone()) }
+        if found is .None {
+            found = .Some(std.bytes.to_str(l[..n]) catch { std.Malformed { .. } => return .None })
+            kind = l[n..].to_vec()
+        } else if !std.bytes.eq(l[n..], kind) { return .None }
+    }
+    found
+}
 
 priv const TAKES: str = "ABCDXefmd"
 priv const KNOWN: str = "EFGPHILTUVZabchilLnoqRrsuvwxyz0123456789"
@@ -42,12 +61,13 @@ priv fn Fault.with(a: str, value: [u8], b: str) -> Fault {
 priv fn Fault.hint(move f: Fault) -> Fault { f.text.push_str(HINT); f }
 
 /// Everything a check of the patterns needs.
-priv struct Said { syntax: u8 = 0u8, patterns: Vec<(std.bytes.Bytes, std.bytes.Bytes)>, given: bool = false, operands: Vec<std.bytes.Bytes>, unsure: bool = false, done: bool = false, old: u64 = 0, fold: bool = false, utf8: bool = true }
+priv struct Said { syntax: u8 = 0u8, patterns: Vec<(std.bytes.Bytes, std.bytes.Bytes)>, given: bool = false, operands: Vec<std.bytes.Bytes>, unsure: bool = false, done: bool = false, version: bool = false, old: u64 = 0, fold: bool = false, utf8: bool = true }
 
 pub fn find_fault(args: Vec<std.bytes.Bytes>, sorts: bool, utf8: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
     let s: Said = Said { patterns: [], operands: [], utf8 }
     let f: Fault = s.check(args, sorts)
-    if s.old > 0 && f.text.len() > 0 {
+    if s.old > 0 && f.answer { for _i in 0..s.old { std.os.write_stderr("grep: warning: --unix-byte-offsets (-u) is obsolete\n") } }
+    else if s.old > 0 && f.text.len() > 0 {
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         for _i in 0..s.old { t.push_str("grep: warning: --unix-byte-offsets (-u) is obsolete\n") }
         t.push_bytes(f.text)
@@ -127,7 +147,11 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
         }
     }
     // `--help` and `--version` answer only when all options are right.
-    if s.done { return Fault { text: std.bytes.Bytes.new() } }
+    if s.done {
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str(if s.version { VERSION } else { HELP })
+        return Fault { text: t, code: 0, answer: true }
+    }
     if !s.given {
         if s.operands.len() == 0 { return Fault { text: std.bytes.Bytes.new() }.hint() }
         s.patterns.push((s.operands[0].clone(), std.bytes.Bytes.new()))
@@ -180,10 +204,6 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
     } else if b == 'm' {
         let digits: [u8] = if value.len > 1 && (value[0] == '-' || value[0] == '+') { value[1..] } else { value }
         if !is_number(digits) { return .Some(Fault.of("invalid max count")) }
-        // With 0 the original looks at nothing else.
-        let zero: bool = true
-        for d in digits { zero = zero && d == '0' }
-        if zero { s.unsure = true }
     } else if b == 'A' || b == 'B' || b == 'C' {
         if !is_number(value) { return .Some(Fault.with("", value, ": invalid context length argument")) }
     } else if b == 'e' {
@@ -217,11 +237,13 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         if !std.bytes.eq(value, b"read") && !std.bytes.eq(value, b"skip") { return .Some(Fault.of("unknown devices method")) }
     } else if b == '#' {
         if !std.bytes.eq(value, b"binary") && !std.bytes.eq(value, b"text") && !std.bytes.eq(value, b"without-match") { return .Some(Fault.of("unknown binary-files type")) }
-    } else if b == '&' || b == 'V' { s.done = true } else if b == 'u' { s.old += 1 } else if b == 'i' || b == 'y' { s.fold = true } else if b == '~' { s.fold = false } else if b == 'X' {
+    } else if b == '&' || b == 'V' { s.done = true; s.version = s.version || b == 'V' } else if b == 'u' { s.old += 1 } else if b == 'i' || b == 'y' { s.fold = true } else if b == '~' { s.fold = false } else if b == 'X' {
         let known: bool = false
         for x in ["grep", "egrep", "fgrep", "awk", "gawk", "posixawk", "perl"] { known = known || std.bytes.eq(value, std.bytes.of_str(x)) }
         if !known { return .Some(Fault.with("invalid matcher ", value, "")) }
-        s.unsure = true
+        let as_one: u8 = if std.bytes.eq(value, b"grep") { 'G' } else if std.bytes.eq(value, b"egrep") { 'E' } else if std.bytes.eq(value, b"fgrep") { 'F' } else if std.bytes.eq(value, b"perl") { 'P' } else { 0u8 }
+        if as_one == 0u8 { s.unsure = true } else if s.syntax != 0u8 && s.syntax != as_one { return .Some(Fault.of("conflicting matchers specified")) }
+        else { s.syntax = as_one }
     } else if b == 'd' {
         let fits: u64 = 0
         for x in ["read", "recurse", "skip"] { if std.bytes.starts_with(std.bytes.of_str(x), value) { fits += 1 } }

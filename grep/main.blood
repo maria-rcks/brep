@@ -1,7 +1,10 @@
 /// `grep`, as GNU grep 3.11 does it.
 namespace gnugrep
 
-pub const VERSION: str = "brep grep 0.1.0"
+/// Scripts look for GNU grep in the first line, and act on what it can do.
+pub const VERSION: str = "grep (GNU grep) 3.11\n(brep, written in Blood)\n"
+
+pub const HELP: str = "Usage: grep [OPTION]... PATTERNS [FILE]...\nPrints the lines of each FILE that match one of PATTERNS, which stand on lines of their own.\nWithout FILE it reads standard input, or the current folder with -r. - is standard input too.\n\nPatterns\n  -G, --basic-regexp         basic regular expressions (default)\n  -E, --extended-regexp      extended ones\n  -F, --fixed-strings        plain text\n  -P, --perl-regexp          a Perl pattern\n  -e, --regexp=PATTERNS      look for these; may be given several times\n  -f, --file=FILE            take patterns from FILE\n  -i, --ignore-case          capitals and small letters are the same\n      --no-ignore-case       they aren't (default)\n  -w, --word-regexp          only whole words\n  -x, --line-regexp          only whole lines\n  -z, --null-data            lines end in a zero byte\n\nWhich lines\n  -v, --invert-match         those that don't match\n  -m, --max-count=NUM        stop a file after NUM of them\n  -A, --after-context=NUM    also NUM lines after each\n  -B, --before-context=NUM   also NUM lines before\n  -C, -NUM, --context=NUM    both\n      --group-separator=TEXT what stands between groups of lines, for --\n      --no-group-separator   nothing stands there\n\nWhat to print\n  -o, --only-matching        only the matching parts\n  -c, --count                how many lines\n  -l, --files-with-matches   names of files with such lines\n  -L, --files-without-match  names of files without\n  -q, --quiet, --silent      nothing\n  -n, --line-number          the number before each line\n  -b, --byte-offset          where it begins, in bytes\n  -H, --with-filename        the name of the file\n  -h, --no-filename          no name\n      --label=NAME           the name for standard input\n  -T, --initial-tab          a tab before the text of the line\n  -Z, --null                 a zero byte after names\n      --color[=WHEN]         colours: always, never or auto\n      --line-buffered        each line at once\n  -s, --no-messages          no complaints about files\n\nWhich files\n  -r, --recursive            everything in folders\n  -R, --dereference-recursive  also through links\n  -d, --directories=HOW      folders: read, recurse or skip\n  -D, --devices=HOW          devices, pipes and sockets: read or skip\n      --include=GLOB         only files with such a name\n      --exclude=GLOB         none of these\n      --exclude-from=FILE    none of those that FILE lists\n      --exclude-dir=GLOB     no such folders\n  -a, --text                 binary files are text\n  -I                         binary files don't match\n      --binary-files=TYPE    binary, text or without-match\n  -U, --binary               accepted, and without effect\n\n  -V, --version              name the version\n      --help                 show this\n\nThe exit code is 0 if a line was selected, 1 if none was, 2 for trouble.\n"
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -18,6 +21,12 @@ pub fn main() -> u8 {
 priv fn diagnose(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
     let (sorts, utf8) = match textlib.read_locale() { .Some(l) => (l.sorts, l.utf8), .None => (true, true) }
     let f: Fault = find_fault(args, sorts, utf8)
+    if f.answer {
+        let o: textlib.Out = textlib.Out.direct(write_failure())
+        o.data.push_bytes(f.text)
+        o.matched = true
+        finish(mut o)
+    }
     if f.text.len() > 0 { std.os.write_stderr(f.text); return f.code }
     std.os.write_stderr("grep: unsupported expression, option or locale\n")
     2
@@ -38,7 +47,7 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
         let name: [u8] = p.files[i].view_of()
         s.name.clear()
         let input: bool = std.bytes.eq(name, b"-")
-        if input { s.name.push_str("(standard input)") } else { s.name.push_bytes(name) }
+        if input { if c.label is .Some(l) { s.name.push_bytes(l) } else { s.name.push_str("(standard input)") } } else { s.name.push_bytes(name) }
         s.show_name = c.with_name ?? false
         if input {
             let _ = s.open_file(c, p.matching, mut o, p.rules, 0, true)

@@ -138,7 +138,7 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
                 }
             } else if kind == textlib.DT_LNK {
                 if h.is_closed(mut w) { h.refuse(mut w, CLOSED) }
-            } else if kind == textlib.DT_REG && !h.rules.files.skips(name, false) {
+            } else if (kind == textlib.DT_REG || h.c.all_devices) && !h.rules.files.skips(name, false) {
                 let folder: i32 = w.folder()
                 let shown: [u8] = shown_name(w.path, h.hide)
                 s.name.clear()
