@@ -270,7 +270,7 @@ priv fn search(move o: bgrep.Options, stdin_patterns: bool) -> u8
                 if bgrep.record_hit(mut totals, hit) { status.matched = true }
             }
         } else {
-            let directory: Option<bool> = if combined { .Some(false) } else { root_is_dir(path, mut status, o.no_messages) }
+            let directory: Option<bool> = if combined { .Some(false) } else { root_is_dir(path, mut status, o) }
             let .Some(is_dir) = directory else { continue }
             let origin: bgrep.PathOrigin = if combined { ordered[i].origin } else { .Explicit }
             if is_dir {

@@ -12,10 +12,10 @@ assert version.startswith(b"ripgrep "), version
 checks = 0
 
 
-def compare(*args, stdin=None, cwd="repo", unordered=False, env=None, exact_stderr=False):
+def compare(*args, stdin=None, cwd="repo", unordered=False, env=None, exact_stderr=False, in_turn=False):
     global checks
-    def run(tool):
-        p = subprocess.run([tool, *args], cwd=root / cwd, env=env or clean,
+    def run(tool, *first):
+        p = subprocess.run([tool, *first, *args], cwd=root / cwd, env=env or clean,
                            stdin=subprocess.DEVNULL if stdin is None else None,
                            input=stdin, capture_output=True, timeout=5)
         # Directory order varies. Keep duplicates and line endings, and use
@@ -23,7 +23,9 @@ def compare(*args, stdin=None, cwd="repo", unordered=False, env=None, exact_stde
         out = sorted(p.stdout.splitlines(keepends=True)) if unordered else p.stdout
         return p.returncode, out, p.stderr if exact_stderr else bool(p.stderr)
 
-    want = run(reference)
+    # ripgrep goes through several places at once and prints in any order. With one thread it takes them in turn,
+    # as ours always does.
+    want = run(reference, *(["-j1"] if in_turn else []))
     got = run(ours)
     assert got == want, (args, cwd, want, got)
     checks += 1
@@ -79,7 +81,7 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--files", "src", "keep.log", unordered=True)
     compare("--files", "--sort", "path", "-0", ".")
     compare("--files", "-")
-    compare("--files", "bin", "debug.log", ".env", "link")
+    compare("--files", "bin", "debug.log", ".env", "link", in_turn=True)
     compare("--files", cwd="plain")
     outside = "--no-require-git"
     require = "--require-git"
@@ -139,8 +141,8 @@ with tempfile.TemporaryDirectory() as folder:
     compare("needle", ".", cwd="empty")
     compare("needle", unordered=True)
     compare("--no-heading", "-n", "needle", "src", unordered=True)
-    compare("-n", "needle", "src/app.ts", "src/lib.ts")
-    compare("-n", "needle", ".env", "debug.log", "link")
+    compare("-n", "needle", "src/app.ts", "src/lib.ts", in_turn=True)
+    compare("-n", "needle", ".env", "debug.log", "link", in_turn=True)
     compare("-n", "needle", "bin")
     compare("-a", "needle", "bin")
     compare("-n", "-e", "Needle", "-e", "^last$", "src/app.ts")
@@ -158,6 +160,8 @@ with tempfile.TemporaryDirectory() as folder:
     compare("needle", "missing", "src/app.ts", exact_stderr=True)
     compare("-j1", "-q", "needle", "missing", "src/app.ts", exact_stderr=True)
     compare("--files", "missing", exact_stderr=True)
+    for flags in ((), ("-j1",), ("-j4",), ("--sort", "path"), ("-P",), ("-c",)):
+        for places in (("missing",), ("missing", "src/app.ts"), ("./missing", "missing two"), ("missing/", "src")): compare(*flags, "needle", *places, unordered=True, exact_stderr=True)
     compare("--files", "--sortr", "path", "./missing", "src/app.ts", "missing two", exact_stderr=True)
     compare("needle", "bgrep: missing", exact_stderr=True)
     compare("[", ".")
@@ -167,7 +171,7 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--files", "--sort", "path", "src", "keep.log")
     compare("--files", "-g", "*.{ts,rs}", unordered=True)
     compare("--files", "-g", "!.git", "--hidden", unordered=True)
-    compare("-n", "--heading", "needle", "src/app.ts", "src/lib.ts")
+    compare("-n", "--heading", "needle", "src/app.ts", "src/lib.ts", in_turn=True)
     compare("-m0", "needle", ".")
     compare("-n", "--no-heading", "--sort", "path", "needle", ".")
     compare("-n", "-g", "*.xyz", "needle")
@@ -199,7 +203,7 @@ with tempfile.TemporaryDirectory() as folder:
     for flags in hash_flags:
         compare("--files", "--sort", "path", *flags, ".", cwd="hashes", exact_stderr=True)
         compare("-n", "--sort", "path", *flags, "#needle", ".", cwd="hashes", exact_stderr=True)
-    compare("--files", "#app.ts", "#ignored.ts", cwd="hashes", exact_stderr=True)
+    compare("--files", "#app.ts", "#ignored.ts", cwd="hashes", exact_stderr=True, in_turn=True)
     compare("-ng#comment", "--", "#needle", "#ignored.ts", cwd="hashes", exact_stderr=True)
 
     # Trailing spaces in a glob are stripped before matching overrides.
@@ -384,8 +388,8 @@ with tempfile.TemporaryDirectory() as folder:
         compare(*flags, "--replace", "X", "foo", "text", cwd="patterns")
         compare(*flags, "-n", "--no-heading", "--color=never", "--sort", "path",
                 "-r", "X", "needle", "src")
-        compare(*flags, "-n", "--heading", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
-        compare(*flags, "-I", "-m1", "-r", "X", "needle", "src/app.ts", "src/lib.ts")
+        compare(*flags, "-n", "--heading", "-r", "X", "needle", "src/app.ts", "src/lib.ts", in_turn=True)
+        compare(*flags, "-I", "-m1", "-r", "X", "needle", "src/app.ts", "src/lib.ts", in_turn=True)
     assert (sources / "text").read_bytes() == haystack
 
     # Quiet replacement prints no matches. An earlier error is still
@@ -459,7 +463,7 @@ with tempfile.TemporaryDirectory() as folder:
         for limit in ["-m0", "-m1"]:
             compare(*flags, "-0", limit, "--sort", "path", "foo", "empty", "short", "text", "blank",
                     cwd="patterns", exact_stderr=True)
-        compare(*flags, "-e", "", "blank", "empty", cwd="patterns", exact_stderr=True)
+        compare(*flags, "-e", "", "blank", "empty", cwd="patterns", exact_stderr=True, in_turn=True)
         compare(*flags, "-f", "short", "short", "text", cwd="patterns", exact_stderr=True)
         compare(*flags, "-e", "foo", "-f", "-", "text", cwd="patterns", stdin=b"bar\n")
         reject(*flags, "-f", "../patterns/empty", "src/app.ts")
@@ -552,7 +556,7 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--passthru", "-r", "", "old", stdin=b"before\nold\nold old\nend")
     for pattern in ["needle", "last", "absent"]:
         compare("--passthru", "-r", "new", pattern, "src/app.ts", exact_stderr=True)
-    compare("--passthru", "-nrX", "needle", "src/app.ts", "src/lib.ts")
+    compare("--passthru", "-nrX", "needle", "src/app.ts", "src/lib.ts", in_turn=True)
     compare("--passthru", "--sort", "path", "-r", "new", "needle", "src")
     assert (root / "repo/src/app.ts").read_bytes() == files["repo/src/app.ts"].encode()
 
@@ -639,11 +643,11 @@ with tempfile.TemporaryDirectory() as folder:
         compare("-n", *flags, "hit", "context/a")
         compare("-n", *flags, "hit", stdin=adjacent)
     compare("-n", "-m2", "-C1", "hit", "context/b")
-    compare("-n", "-m1", "-C2", "hit", "context/a", "context/b")
+    compare("-n", "-m1", "-C2", "hit", "context/a", "context/b", in_turn=True)
     compare("-n", "-m1", "-C2", "--sort", "path", "^hit", "context")
     compare("-n", "-m1", "-A2", "hit", "-", stdin=b"hit\nlast")
     compare("-n", "-m1", "-A2", "hit", stdin=b"x" * 65531 + b"\nhit\nhit\ntail\noutside\n")
-    compare("-c", "-m1", "-B2", "hit", "context/a", "context/b")
+    compare("-c", "-m1", "-B2", "hit", "context/a", "context/b", in_turn=True)
     compare("-c", "-m1", "-C2", "hit", "context/b")
     compare("-q", "-m1", "-C2", "hit", "context/a")
     compare("-m0", "-C2", "hit", "context/a")

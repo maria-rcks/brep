@@ -16,12 +16,25 @@ pub fn NameRules.add(mut r: NameRules, text: [u8], include: bool) fails { Defer 
     let bytes: Vec<u8> = []
     let wild: bool = false
     for b in text {
-        // Escapes, named classes and ranges past ASCII are left to the original.
-        if b == '\\' || b >= 128u8 { fail Defer {} }
         if b == '*' || b == '?' || b == '[' { wild = true }
         bytes.push(b)
     }
+    // One at the very end stands for itself or for nothing, by what else is in the pattern.
+    let slashes: u64 = 0
+    while slashes < bytes.len() && bytes[bytes.len() - 1 - slashes] == '\\' { slashes += 1 }
+    if slashes % 2 == 1 { fail Defer {} }
     if wild && std.bytes.find(bytes, 0, bytes.len(), b"[") < bytes.len() {
+        // Named classes, a bracket as the first of a set, and letters past ASCII in one are refused.
+        let at: u64 = 0
+        while at < bytes.len() {
+            if bytes[at] == '\\' { at += 2; continue }
+            if bytes[at] == '[' {
+                let end: u64 = std.bytes.find_byte(bytes, at, bytes.len(), ']')
+                for k in at..end { if bytes[k] >= 128u8 || bytes[k] == '\\' { fail Defer {} } }
+                at = end
+            }
+            at += 1
+        }
         for part in ["[:", "[.", "[=", "[]", "[!]", "[^]"] {
             if std.bytes.find(bytes, 0, bytes.len(), part) < bytes.len() { fail Defer {} }
         }

@@ -33,17 +33,19 @@ priv fn order_key(path: [u8]) -> std.bytes.Bytes {
     key
 }
 
-priv fn root_is_dir(path: [u8], mut status: bgrep.RunResult, silent: bool) -> Option<bool>
+priv fn root_is_dir(path: [u8], mut status: bgrep.RunResult, o: bgrep.Options) -> Option<bool>
     needs { std.sys.Stdio, std.os.Libc }
 {
     try { .Some((bgrep.stat_root_mode_bytes(path)? & 0xF000u16) == 0x4000u16) } catch {
         std.os.Errno { code } => {
             status.had_error = true
-            if silent { return .None }
+            if o.no_messages { return .None }
             if code == std.os.ENOENT {
                 let name: str = bgrep.path_lossy(path)
                 let reason: str = (std.os.Errno { code }).message()
-                std.sys.Stdio.eprintln("rg: $name: IO error for operation on $name: $reason (os error $code)")
+                // ripgrep says less when several threads search several places.
+                let crowd: bool = o.roots.len() > 1 && o.sort_mode is .None && bgrep.par_threads(o.threads) > 1
+                std.sys.Stdio.eprintln(if crowd { "rg: $name: $reason (os error $code)" } else { "rg: $name: IO error for operation on $name: $reason (os error $code)" })
             } else {
                 let _ = error(bgrep.fmt_errno_msg(path, code))
             }
@@ -76,7 +78,7 @@ priv fn reverse_paths(o: bgrep.Options, mut status: bgrep.RunResult) -> Vec<Orde
             entries.push(OrderedPath { path: root.clone(), key: order_key(b"<stdin>"), origin: .Explicit })
             continue
         }
-        let .Some(is_dir) = root_is_dir(path, mut status, o.no_messages) else { continue }
+        let .Some(is_dir) = root_is_dir(path, mut status, o) else { continue }
         if !is_dir {
             entries.push(OrderedPath { path: root.clone(), key: order_key(path), origin: .Explicit })
             continue

@@ -307,8 +307,11 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                     begun = true
                     continue
                 }
-                if !repeatable { fail Defer {} }
+                if !repeatable && ok { fail Defer {} }
                 if !ok {
+                    // With nothing before it, glibc has rules of its own for one right before a bracket that closes,
+                    // before another brace, and behind an anchor but `^`.
+                    if !repeatable && (r.peek(from).0 is .Close | .Brace || last != NONE && !(t.nodes[last.to_u64()].kind is .LineStart)) { fail Defer {} }
                     if r.syntax is .Basic { fail Defer {} }
                     // Only a brace that can't be meant as a count is an ordinary character.
                     let end: u64 = from
@@ -319,6 +322,7 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                     last = t.char(123u32)
                     repeatable = true
                     first = false
+                    begun = true
                     continue
                 }
                 if lo > MAX_REPEAT || (hi != NONE && (hi > MAX_REPEAT || hi < lo)) { fail Defer {} }
