@@ -15,7 +15,19 @@ priv enum K {
 priv struct Op { k: K, a: u32 = 0, b: u32 = 0, c: u32 = 0 }
 
 @derive(Copy)
-priv struct One { k: K, set: u32 }
+priv struct One {
+    k: K
+    set: u32
+    /// For a run of it: the byte that has to come behind, or [[ANY]], and [[NONE]] when it is no use to give any back.
+    then: u16 = ANY
+    /// And the set that what comes behind begins with, or [[NO_SET]].
+    after: u32 = NO_SET
+    /// The byte that comes behind, whether the run can take it or not.
+    next_byte: u16 = ANY
+}
+priv const NO_SET: u32 = 0xffff_ffff
+priv const ANY: u16 = 256
+priv const NONE: u16 = 257
 
 /// A loop that counts, where writing its body out as often would take too much.
 @derive(Copy)
@@ -37,6 +49,15 @@ pub struct Regex {
     fixed: bool = false
     /// Bytes that every match holds.
     pub must: Vec<u8> = []
+    /// The run that every match begins with, when it takes one character or more: where it stands, and whether a byte
+    /// that the run can't take has to follow.
+    lead: Option<(u64, u16)> = .None
+    /// Whether what that run took has to come again, this many bytes behind it.
+    again: u64 = 0
+    /// The first operation, where it is `\b` or `\B`: 8 or 9.
+    edge: u32 = 0
+    /// Whether a match that begins later in a line could as well begin earlier, because `.*` comes first.
+    spreads: bool = false
     /// The last of them, where that is another.
     last: Vec<u8> = []
     entries: Vec<(u32, u32)> = []
@@ -74,12 +95,69 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool) -> Regex fails 
         done += 1
     }
     for (at, g) in r.calls { for (x, to) in r.entries { if x == g { r.ops[at.to_u64()].b = to } } }
+    r.look_behind_runs()
     if r.starts(p, root, 0) { r.choosy = false }
     r.fixed = p.begins(root)
+    r.spreads = p.spreads(root)
+    if r.ops[0].k is .Edge && r.ops[0].a >= 8 { r.edge = r.ops[0].a }
+    let k: u64 = 0
+    while r.ops[k].k is .Save { k += 1 }
+    let run: Op = r.ops[k]
+    if run.k is .Greedy && run.b == 1 && run.c == FOREVER {
+        let o: One = r.ones[run.a.to_u64()]
+        if o.k is .Set { r.lead = .Some((k, if o.then == NONE && o.next_byte < ANY { o.next_byte } else { ANY })) }
+        // As in `(\w+) \1`: the group is the run, and the run gives nothing back.
+        if k == 1 && o.then == NONE && r.ops[2].k is .Close && r.ops[3].k is .Lit && r.ops[4].k is .Ref && r.ops[4].b == 0 {
+            let l: Vec<u32> = r.lists[r.ops[4].a.to_u64()].clone()
+            if l.len() == 1 && S_GROUPS + l[0] * 2 == r.ops[2].b { r.again = r.ops[3].b.to_u64() }
+        }
+    }
     let (must, last) = p.needed(root, utf)
     r.must = must
     r.last = last
     r
+}
+
+/// Settles for each run what has to come behind it. Marks where groups begin and end take nothing, so it looks past them.
+priv fn Regex.look_behind_runs(mut r: Regex) {
+    for at in 0..r.ops.len() {
+        let run: Op = r.ops[at]
+        if !(run.k is .Greedy) { continue }
+        let k: u64 = at + 1
+        while r.ops[k].k is .Save | .Close { k += 1 }
+        let next: Op = r.ops[k]
+        let o: One = r.ones[run.a.to_u64()]
+        let then: u16 = ANY
+        let after: u32 = NO_SET
+        match next.k {
+            .Match => { then = NONE }
+            .Lit => {
+                let b: u8 = r.lits[next.a.to_u64()]
+                r.ones[run.a.to_u64()].next_byte = b.to_u16()
+                then = if b >= 128 || r.fits(o, b.to_u32()) { b.to_u16() } else { NONE }
+            }
+            .Set => { after = next.a; if o.k is .Set && r.apart(o.set, next.a) { then = NONE } }
+            .Greedy | .Possessive | .Lazy => {
+                let other: One = r.ones[next.a.to_u64()]
+                if next.b > 0 && other.k is .Set { after = other.set; if o.k is .Set && r.apart(o.set, other.set) { then = NONE } }
+            }
+            _ => {}
+        }
+        r.ones[run.a.to_u64()].then = then
+        r.ones[run.a.to_u64()].after = after
+    }
+}
+
+/// Whether two sets have no character in common.
+priv fn Regex.apart(r: Regex, a: u32, b: u32) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < r.sets[a.to_u64()].ranges.len() && j < r.sets[b.to_u64()].ranges.len() {
+        let (from, to) = r.sets[a.to_u64()].ranges[i]
+        let (low, high) = r.sets[b.to_u64()].ranges[j]
+        if to < low { i += 1 } else if high < from { j += 1 } else { return false }
+    }
+    true
 }
 
 priv fn Regex.here(r: Regex) -> u32 { r.ops.len().to_u32() }
@@ -340,6 +418,16 @@ priv fn Pattern.begins(p: Pattern, n: u32) -> bool {
     }
 }
 
+/// Whether `.*` comes first. What a match has from a later place on it then has from an earlier one of the line too.
+priv fn Pattern.spreads(p: Pattern, n: u32) -> bool {
+    match p.nodes[n.to_u64()] {
+        .List { of } => of.len() > 0 && p.spreads(of[0]),
+        .Plain { of } => p.spreads(of),
+        .Repeat { of, low, high, how } => low == 0 && high == FOREVER && how != 2 && p.nodes[of.to_u64()] is .Dot { .. },
+        _ => false,
+    }
+}
+
 /// The longest text that has to be in every match, and the last one.
 priv fn Pattern.needed(p: Pattern, n: u32, utf: bool) -> (Vec<u8>, Vec<u8>) {
     let best: Vec<u8> = []
@@ -392,6 +480,8 @@ pub struct Work {
     frames: Vec<Frame> = []
     saved: Vec<i64> = []
     steps: u64 = 0
+    /// Where the run at the beginning of a match ends.
+    lead_end: u64 = 0
     /// The first broken character of the line at hand, and the line's length.
     bad_at: u64 = 0
     line: u64 = 0

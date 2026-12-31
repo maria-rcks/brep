@@ -22,7 +22,7 @@ priv fn before(d: [u8], at: u64, utf: bool) -> u64 {
 }
 
 @inline
-priv fn Regex.fits(r: Regex, o: One, c: u32) -> bool {
+fn Regex.fits(r: Regex, o: One, c: u32) -> bool {
     if o.k is .Set { r.sets[o.set.to_u64()].has(c) } else { o.k is .All || c != '\n' }
 }
 
@@ -52,6 +52,7 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
     let utf: bool = r.utf
     let pc: u64 = 0
     let s: u64 = start
+    let lead: u64 = if r.lead is .Some(l) { if start < w.lead_end { l.0 } else { std.u64.MAX } } else { std.u64.MAX }
     w.stack.clear()
     w.frames.clear()
     w.saved.clear()
@@ -79,7 +80,17 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                 let o: One = r.ones[op.a.to_u64()]
                 let least: u64 = s
                 let many: u32 = 0
-                if !utf && op.c == FOREVER && o.k is .All { many = std.num.min(d.len - s, 0xffff_fffe).to_u32(); least = std.num.min(s + op.b.to_u64(), d.len); s = d.len }
+                if op.c == FOREVER && op.b <= 1 && s < d.len && (o.k is .All || o.k is .Dot && d[s] != '\n' || s == start && pc == lead) {
+                    if op.b == 1 { least = s + char_of(d, s, utf).1 }
+                    many = 1
+                    s = if o.k is .All { d.len } else if o.k is .Dot { std.bytes.find_byte(d, s, d.len, '\n') } else { w.lead_end }
+                }
+                else if op.c == FOREVER && op.b <= 1 && o.k is .Set {
+                    if op.b == 1 && s < d.len { least = s + char_of(d, s, utf).1 }
+                    let from: u64 = s
+                    s = r.run_end(o.set, d, s)
+                    many = if s > from { 1 } else { 0 }
+                }
                 else {
                     while many < op.c && s < d.len {
                         let (c, n) = char_of(d, s, utf)
@@ -90,7 +101,7 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                     }
                 }
                 if many < op.b { ok = false }
-                else if op.k is .Greedy && s > least && r.may_give(o, next) { w.stack.push(Later { slot: GIVE, pc: pc.to_u32(), pos: s, old: least.to_i64() }) }
+                else if op.k is .Greedy && s > least && o.then != NONE { w.stack.push(Later { slot: GIVE, pc: pc.to_u32(), pos: s, old: least.to_i64() }) }
             }
             .Lazy => {
                 let o: One = r.ones[op.a.to_u64()]
@@ -239,9 +250,12 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                 let least: u64 = x.old.to_u64()
                 s = before(d, x.pos, utf)
                 // Only where the text behind the run begins is worth a try.
-                let then: Op = r.ops[x.pc.to_u64() + 1]
-                if then.k is .Lit {
-                    let b: u8 = r.lits[then.a.to_u64()]
+                let then: u16 = r.ones[run.a.to_u64()].then
+                let after: u32 = r.ones[run.a.to_u64()].after
+                if after != NO_SET {
+                    while s > least && !r.sets[after.to_u64()].has(char_of(d, s, utf).0) { s = before(d, s, utf) }
+                } else if then < ANY {
+                    let b: u8 = then.to_u8()
                     while s > least && d[s] != b { s -= 1 }
                     if utf { while s > least && d[s] & 0xc0 == 0x80 { s -= 1 } }
                 }
@@ -265,15 +279,6 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
     }
 }
 
-/// Whether giving back a character of the run could let what follows match.
-@inline
-priv fn Regex.may_give(r: Regex, o: One, next: u64) -> bool {
-    let n: Op = r.ops[next]
-    if n.k is .Match { return false }
-    if n.k is .Lit && r.lits[n.a.to_u64()] < 128 { return r.fits(o, r.lits[n.a.to_u64()].to_u32()) }
-    true
-}
-
 priv fn Work.is_set(w: Work, group: u32) -> bool {
     let k: u64 = (S_GROUPS + group * 2).to_u64()
     w.slots[k] >= 0 && w.slots[k + 1] >= 0
@@ -287,9 +292,28 @@ priv fn twins(a: u32, b: u32, utf: bool) -> bool {
     false
 }
 
+/// Behind the last character in a row from `at` on that is in the set.
+priv fn Regex.run_end(r: Regex, set: u32, d: [u8], at: u64) -> u64 {
+    let s: CharSet = r.sets[set.to_u64()]
+    let i: u64 = at
+    while i < d.len {
+        let b: u8 = d[i]
+        if b < 128 || !r.utf {
+            if (s.low[(b >> 6).to_u64()] >> (b & 63).to_u64()) & 1 == 0 { return i }
+            i += 1
+        } else {
+            let (c, n) = char_at(d, i)
+            if !s.has(c) { return i }
+            i += n
+        }
+    }
+    i
+}
+
 /// The first match at or behind `from` in `d`, which is right UTF-8 if the pattern cares.
 priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends: bool) -> Found {
     w.steps = 0
+    w.lead_end = 0
     if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
     if r.must.len() > 0 && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
     if r.last.len() > 0 && std.bytes.find(d, from, d.len, r.last) == d.len { return .None }
@@ -299,11 +323,39 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
             while at < d.len && !r.first[d[at].to_u64()] { at += 1 }
             if at == d.len { return .None }
         }
+        if r.lead is .Some((k, byte)) {
+            if at >= w.lead_end { w.lead_end = r.run_end(r.ones[r.ops[k].a.to_u64()].set, d, at) }
+            // From anywhere in the run it ends at the same place.
+            if byte < ANY && at < w.lead_end && (w.lead_end == d.len || d[w.lead_end] != byte.to_u8()) {
+                if w.lead_end == d.len { return .None }
+                at = w.lead_end
+                continue
+            }
+            if r.again > 0 && at < w.lead_end {
+                let next: u64 = w.lead_end + r.again
+                // What doesn't fit behind this start may still fit behind a later one, which takes less.
+                if next >= d.len || d[next] != d[at] {
+                    at += 1
+                    if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+                    continue
+                }
+            }
+        }
+        if r.edge != 0 && ((at > 0 && r.word_at(d, before(d, at, r.utf))) != r.word_at(d, at)) != (r.edge == 8) {
+            if at >= d.len { return .None }
+            at += 1
+            if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+            continue
+        }
         match r.run(mut w, d, at, from, begins, ends) {
             .None => {}
             x => return x,
         }
         if r.fixed || at >= d.len { return .None }
+        if r.spreads {
+            at = std.bytes.find_byte(d, at, d.len, '\n')
+            if at == d.len { return .None }
+        }
         at += 1
         if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
     }
