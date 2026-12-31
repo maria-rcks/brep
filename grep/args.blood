@@ -418,6 +418,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         // The original wraps `-w` and `-x` around the text of the pattern, and that bracket would close it. In the
         // plain C locale it isn't of one mind about `\d` with `-i`.
         if (tree.loose && (g.word || g.whole_line)) || (tree.blind && !c.utf8) { fail Defer {} }
+        if tree.brace && (g.word || c.only_matching || c.paint.on || !g.is_plain()) { fail Defer {} }
         g.warn()
         for b in tree.warnings { let s: str = std.text.from_scalar(b.to_u32()); std.os.write_stderr("grep: warning: $s at start of expression\n") }
         if g.word && !g.whole_line { tree.whole_word() }
@@ -427,6 +428,13 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     if table { matching.look_up(g.patterns) }
     if regex is .Some(_) { matching.use_perl(move regex) }
     Plan { settings: c, matching, rules, files }
+}
+
+/// Whether the patterns have only ASCII, and nothing that stands for one of several characters. With those the original
+/// looks at some lines in another way.
+priv fn Given.is_plain(g: Given) -> bool {
+    for p in g.patterns { for b in std.bytes.of_str(p) { if b >= 128u8 || b == '\\' || b == '[' || b == '.' { return false } } }
+    true
 }
 
 /// What `-u` says.

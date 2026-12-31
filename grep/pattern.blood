@@ -69,6 +69,8 @@ pub struct Tree {
     loose: bool = false
     /// Holds `\d` or the like with `-i`: such a letter is found in either case, but its place isn't.
     blind: bool = false
+    /// A brace with nothing before it. GNU grep selects lines by it, and then leaves it out when it looks for the match.
+    brace: bool = false
     /// What the original warns about, one repeat sign each.
     warnings: Vec<u8> = []
 }
@@ -312,6 +314,7 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                     // With nothing before it, glibc has rules of its own for one right before a bracket that closes,
                     // before another brace, and behind an anchor but `^`.
                     if !repeatable && (r.peek(from).0 is .Close | .Brace || last != NONE && !(t.nodes[last.to_u64()].kind is .LineStart)) { fail Defer {} }
+                    if !repeatable { t.brace = true }
                     if r.syntax is .Basic { fail Defer {} }
                     // Only a brace that can't be meant as a count is an ordinary character.
                     let end: u64 = from
