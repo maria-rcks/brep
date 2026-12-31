@@ -54,6 +54,9 @@ pub struct Regex {
     lead: Option<(u64, u16)> = .None
     /// Whether what that run took has to come again, this many bytes behind it.
     again: u64 = 0
+    /// Whether nothing asks later where that run began. Where a start further on in it can end, an earlier one can end
+    /// too, with the same left to do. So when one start fails, those behind it in the run do too.
+    one_try: bool = false
     /// The first operation, where it is `\b` or `\B`: 8 or 9.
     edge: u32 = 0
     /// Whether a match that begins later in a line could as well begin earlier, because `.*` comes first.
@@ -106,6 +109,8 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool) -> Regex fails 
     if run.k is .Greedy && run.b == 1 && run.c == FOREVER {
         let o: One = r.ones[run.a.to_u64()]
         if o.k is .Set { r.lead = .Some((k, if o.then == NONE && o.next_byte < ANY { o.next_byte } else { ANY })) }
+        r.one_try = o.k is .Set
+        for x in r.ops { if x.k is .Ref { r.one_try = false } }
         // As in `(\w+) \1`: the group is the run, and the run gives nothing back.
         if k == 1 && o.then == NONE && r.ops[2].k is .Close && r.ops[3].k is .Lit && r.ops[4].k is .Ref && r.ops[4].b == 0 {
             let l: Vec<u32> = r.lists[r.ops[4].a.to_u64()].clone()

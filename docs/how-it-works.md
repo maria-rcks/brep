@@ -64,6 +64,7 @@ Unsupported options, locales and expressions fail with a diagnostic. grep return
 ## Known differences
 
 - grep -P and rg -P count steps their own way. A pattern that takes very long can end with an error where the original still answers, or the other way round.
+- grep -P, an atomic group with an empty way out behind a run, as in `(?>\S+ |)b.` on `xbc `: the compiled matcher of PCRE2 10.42 finds `bc`, which Perl's rules don't allow. With `(*NO_JIT)` PCRE2 finds nothing there, as grep does here.
 - rg -P follows PCRE2 10.42. With `-i`, `\p{Lu}` matches only capitals there, and also small letters from 10.43 on. With `-o`, a `\b` alone can count one place more or less beside broken UTF-8.
 
 - grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep. So can `-i` with `ı` or `ſ` and broken UTF-8 in the same line, where a set in brackets may also select another line.

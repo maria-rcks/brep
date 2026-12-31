@@ -352,6 +352,7 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
             x => return x,
         }
         if r.fixed || at >= d.len { return .None }
+        if r.one_try && at < w.lead_end { at = w.lead_end; continue }
         if r.spreads {
             at = std.bytes.find_byte(d, at, d.len, '\n')
             if at == d.len { return .None }
