@@ -413,18 +413,37 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     let table: bool = c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold
     if table { g.warn(); for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } } }
     let other: bool = table || regex is .Some(_)
-    let tree: Tree = if other { read_patterns([""], .Fixed, c.utf8, false, false)? } else { read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)? }
-    if !other {
-        // The original wraps `-w` and `-x` around the text of the pattern, and that bracket would close it. In the
-        // plain C locale it isn't of one mind about `\d` with `-i`.
-        if (tree.loose && (g.word || g.whole_line)) || (tree.blind && !c.utf8) { fail Defer {} }
-        if tree.brace && (g.word || c.only_matching || c.paint.on || !g.is_plain()) { fail Defer {} }
+    let odd: Option<Odd> = .None
+    let whole_line: bool = g.whole_line || other
+    let tree: Tree = Tree.blank(c.utf8)
+    if other { tree = read_patterns([""], .Fixed, c.utf8, false, false)? } else {
+        let read: Option<Tree> = try { .Some(read_patterns(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold)?) } catch { Defer { .. } => .None }
+        // The original wraps `-w` and `-x` around the text of the pattern, and a bracket too many would close that.
+        let twofold: bool = false
+        if read is .Some(t) {
+            twofold = t.loose && (g.word || g.whole_line) || t.brace && (g.word || c.only_matching || c.paint.on || !g.is_plain())
+            // In the plain C locale it isn't of one mind about `\d` with `-i`.
+            if t.blind && !c.utf8 { fail Defer {} }
+        }
+        if twofold { read = .None }
+        if read is .Some(t) {
+            tree = t.clone()
+            if g.word && !g.whole_line { tree.whole_word() }
+        } else {
+            if c.delimiter == 0u8 { fail Defer {} }
+            let (o, t) = read_odd(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold, g.word, g.whole_line, g.word || c.only_matching || c.paint.on, g.old)?
+            tree = t
+            tree.warnings = o.tree.warnings.clone()
+            // glibc finds any match in a line, and only `-w` checks that it is all of it.
+            whole_line = g.whole_line && g.word
+            odd = .Some(o)
+        }
         g.warn()
-        for b in tree.warnings { let s: str = std.text.from_scalar(b.to_u32()); std.os.write_stderr("grep: warning: $s at start of expression\n") }
-        if g.word && !g.whole_line { tree.whole_word() }
+        for b in tree.warnings { let s: str = if b == '{' { "{...}" } else { std.text.from_scalar(b.to_u32()) }; std.os.write_stderr("grep: warning: $s at start of expression\n") }
         tree.records = c.delimiter == 0u8
     }
-    let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, g.whole_line || other)?
+    let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, whole_line)?
+    if odd is .Some(o) { matching.use_odd(o.clone()) }
     if table { matching.look_up(g.patterns) }
     if regex is .Some(_) { matching.use_perl(move regex) }
     Plan { settings: c, matching, rules, files }
@@ -437,8 +456,10 @@ priv fn Given.is_plain(g: Given) -> bool {
     true
 }
 
+pub const OLD_OPTION: str = "grep: warning: --unix-byte-offsets (-u) is obsolete\n"
+
 /// What `-u` says.
-priv fn Given.warn(g: Given) needs { std.os.Libc } { for _i in 0..g.old { std.os.write_stderr("grep: warning: --unix-byte-offsets (-u) is obsolete\n") } }
+priv fn Given.warn(g: Given) needs { std.os.Libc } { for _i in 0..g.old { std.os.write_stderr(OLD_OPTION) } }
 
 /// The one pattern of `-P`. What is wrong with it is said here, in PCRE2's words.
 priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, textlib.Sys } fails { Defer } {

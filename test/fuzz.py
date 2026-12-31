@@ -32,7 +32,13 @@ def text(r):
     elif k<.14 and b: i=r.randrange(len(b)); b=b[:i]+r.choice([b'\xff',b'\xc3',b'\xe2\x82',b'\xed\xa0\x80',b'\xf4\x90\x80\x80'])+b[i:]
     elif k<.17: b=b*r.choice([50,400]) + r.choice([b'',b'\nfoo']); b=b if b'\0' not in b else b[:90000]
     return b
+def odd(r,ere):
+    """Repeats, braces, anchors and brackets anywhere, which GNU grep's automaton and glibc read in different ways."""
+    t=['a','b','^','$','*','+','?','{1}','{','(',')','|','\\<','\\b','{0}','{2}','{,1}','.','[ab]']
+    if not ere: t=['a','b','^','$','*','\\+','\\?','\\{1\\}','\\(','\\)','\\|','\\<','\\b','\\{0\\}','\\{2\\}','.','[ab]','{']
+    return ''.join(r.choice(t) for _ in range(r.choice([1,2,3,4,6])))
 def rx(r,d,ere):
+    if r.random()<.03: return odd(r,ere)
     k=r.random()
     if d<=0 or k<.38:
         w=r.choice(WORDS)
@@ -71,7 +77,7 @@ def case(r,files):
     for _ in range(r.choice([0,0,0,1,2])): a.append(r.choice(['-A','-B','-C'])+str(r.choice([0,1,2,5])))
     if r.random()<.08: a+=['-m',str(r.choice([1,2,5]))]
     if r.random()<.25: a+=[r.choice(MORE)]
-    if r.random()<.06: a+=['--include='+r.choice(['*.txt','f*','*.[a-c]*','?1*','g1.txt'])]
+    if r.random()<.06: a+=['--include='+r.choice(['*.txt','f*','*.[a-c]*','?1*','g1.txt','[[:alpha:]]*','[]f]*','[^[:digit:]]?.*','[f\\]]*','[!g-z]*.txt','f1.txt\\','*.txt\\','[[.f.]]*','[f'])]
     if r.random()<.06: a+=['--exclude='+r.choice(['*.txt','f*','*2*'])]
     if r.random()<.05: a+=['--exclude-dir='+r.choice(['d1','d*','.'])]
     pats=[rx(r,r.choice([0,1,2,3]),ere) for _ in range(r.choice([1,1,1,1,1,2]))]

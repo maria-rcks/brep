@@ -13,6 +13,16 @@ This list was made from the work's own records: the messages and commands of bot
 | `src/grep.c` | `print_line_head` and everything up to `usage`, which includes `print_line_middle`, `prline`, `prtext`, `grepbuf` and `grep`; `skip_easy_bytes`, `buf_has_encoding_errors`, `buf_has_nulls`, `file_must_have_nulls`, `fillbuf`, `reset`, `skipped_file`; most of `main` | `grep/file.blood` is a port of this loop. `settle` in `grep/args.blood` follows `main` |
 | `lib/exclude.c`, from gnulib | `exclude_fnmatch`, `excluded_file_pattern_p`, `excluded_file_name_p`, `excluded_file_name`, `add_exclude` | `grep/names.blood` |
 
+The same version, by the third author, for the patterns that GNU grep reads in two ways, `-w`, and the sets in file name patterns:
+
+| File | What was opened | Used in |
+|---|---|---|
+| `src/dfasearch.c` | `kwsmusts`, `GEAcompile`, `EGexecute` | `grep/odd.blood`, and `shorten` in `grep/exact.blood` |
+| `lib/dfa.c`, from gnulib | `lex`, `atom`, `closure`, `branch`, `regexp`, `dfaparse`, `dfamust`, `dfassbuild`, `dfa_supported`, `dfacomp`, `maybe_disable_superset_dfa`, `addtok_mb` | `grep/odd.blood` |
+| `lib/regcomp.c`, glibc's in gnulib's copy (LGPL-2.1-or-later) | `peek_token`, `parse_reg_exp`, `parse_branch`, `parse_expression`, `parse_sub_exp`, `parse_dup_op` | `grep/odd.blood` |
+| `lib/fnmatch_loop.c`, likewise | the rules for sets | `set_after` in `grep/names.blood` |
+| `lib/exclude.c` | `fnmatch_pattern_has_wildcards`, `unescape_pattern` | `grep/names.blood` |
+
 **GNU findutils 4.10.0** (GPL-3.0-or-later), by the first author:
 
 | File | What was opened | Used in |
@@ -41,7 +51,7 @@ For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU g
 ## Unclear
 
 - `lib/folders.blood` sorts large folders by inode with the limits of gnulib's `fts.c`, and `lib/out.blood` quotes names like gnulib's `quote`. No command that opened those files was found. Take them as read.
-- `grep/exact.blood`, `grep/pattern.blood`, `grep/lazy.blood` and `lib/glob.blood` follow how GNU grep and glibc behave, by running them. No sign was found that `dfasearch.c`, `dfa.c`, glibc's `regcomp.c` and `regexec.c` or its `fnmatch` were opened. But both authors are language models that know the design of these programs from training, and some of their ideas came from there: for one, that grep first tries its own automaton and asks glibc only about what passes. They were then checked against the programs.
+- `grep/exact.blood`, `grep/pattern.blood`, `grep/lazy.blood` and `lib/glob.blood` follow how GNU grep and glibc behave, by running them. Up to version `293dd22` no sign was found that `dfasearch.c`, `dfa.c`, glibc's `regcomp.c` and `regexec.c` or its `fnmatch` were opened. But both authors are language models that know the design of these programs from training, and some of their ideas came from there: for one, that grep first tries its own automaton and asks glibc only about what passes. They were then checked against the programs.
 - `grep/tables.blood` lists characters that glibc and Blood class differently. It was made by asking GNU grep about every character.
 
 ## Read for the tests

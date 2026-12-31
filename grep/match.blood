@@ -27,6 +27,8 @@ pub struct Matching {
     lines: Option<Lines>
     /// The pattern of `-P`, which then does it all.
     perl: Option<perl.Regex> = .None
+    /// What chooses the lines where GNU grep reads the pattern in two ways.
+    odd: Option<Odd> = .None
 }
 
 /// A run that reads less than this never repays building the engine.
@@ -58,6 +60,7 @@ pub struct MatchWork {
     exact_work: Vec<ExactWork>
     lazy: Vec<Lazy>
     perl: perl.Work = perl.Work {}
+    odd: Vec<ExactWork> = []
     /// Why `-P` had to give up: 1 for too many steps, 2 for too much to remember.
     trouble: u8 = 0
 }
@@ -96,6 +99,31 @@ pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -
 
 /// From here on finds only the whole lines in `texts`.
 pub fn Matching.look_up(mut m: Matching, texts: [str]) { m.lines = .Some(Lines.new(texts)) }
+
+/// From here on lets `o` choose the lines, and looks for matches in those as before.
+pub fn Matching.use_odd(mut m: Matching, move o: Odd) {
+    m.plan = .None
+    m.text = .None
+    m.every = false
+    m.exact_only = true
+    m.needles = []
+    m.second = []
+    m.odd = .Some(move o)
+}
+
+priv fn MatchWork.odd_lines(mut w: MatchWork, m: Matching, o: Odd, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    let _ = w.use_exact(m)
+    if w.odd.len() == 0 { w.odd.push(ExactWork.new(o.own)) }
+    let at: u64 = 0
+    while at < data.len {
+        let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+        if o.chooses(m.tree, w.exact[0], mut w.exact_work[0], mut w.odd[0], data[at..nl]) {
+            out.push(Hit { from: at, to: nl + 1 })
+            if most is .Some(k) { if out.len() >= k { return } }
+        }
+        at = nl + 1
+    }
+}
 
 /// From here on finds what `-P` finds.
 pub fn Matching.use_perl(mut m: Matching, move r: Option<perl.Regex>) { m.plan = .None; m.perl = move r }
@@ -281,6 +309,7 @@ pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Opti
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
     if m.perl is .Some(r) { return w.perl_lines(r, data, most, mut out) }
+    if m.odd is .Some(o) { return w.odd_lines(m, o, data, most, mut out) }
     if m.every {
         let at: u64 = 0
         while at < data.len {

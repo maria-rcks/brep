@@ -1,0 +1,485 @@
+/// Patterns that GNU grep reads in two ways. Its own automaton chooses the lines and glibc's regex finds the matches
+/// in them, and where a repeat, a brace, an anchor or a bracket stands at an odd place the two don't agree. Here both
+/// readings are followed, `lex` and `closure` in gnulib's `dfa.c` and `parse_expression` in glibc's `regcomp.c`.
+///
+/// Slower than [[read_patterns]] and its matchers, and only for what that one declines.
+namespace gnugrep
+
+/// What chooses the lines. The tree of glibc's reading goes into [[Matching]] like any other.
+pub struct Odd {
+    tree: Tree
+    own: Exact
+    /// Lines that hold this are chosen, and no others: at their beginning with `begins`, at their end with `ends`.
+    sure: Vec<u8> = []
+    begins: bool = false
+    ends: bool = false
+    /// The automaton can't decide, and only leaves out what can't match, or not even that.
+    asks: bool = false
+    filters: bool = false
+    whole_line: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Sign { End, Open, Close, Bar, Star, Plus, Quest, Count, Shut, Anchor, Piece }
+
+priv struct Lexer {
+    r: Reader
+    own: bool
+    sign: Sign = .End
+    node: u32 = NONE
+    /// For a count of the automaton's reading, and for a plain character of glibc's.
+    lo: u32 = 0u32
+    hi: u32 = 0u32
+    plain: u32 = 0u32
+    depth: u64 = 0
+    /// Nothing came yet that a repeat could apply to; and the same for what `^` in a basic pattern looks at.
+    fresh: bool = true
+    first: bool = true
+    open: u64 = 0
+    /// An anchor is in a piece that glibc copies, after which it can miss matches.
+    murky: bool = false
+    unclosed: bool = false
+}
+
+/// The patterns in both readings. `word` and `whole_line` are for `-w` and `-x`.
+pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: bool, word: bool, whole_line: bool, spans: bool, old: u64) -> (Odd, Tree) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+    if !(syntax is .Basic | .Extended) { fail Defer {} }
+    let all: Vec<u8> = []
+    for k in 0..texts.len {
+        if k > 0 { all.push('\n') }
+        all.push_bytes(std.bytes.of_str(texts[k]))
+    }
+    if all.len() > MAX_PATTERN || std.bytes.find_byte(all, 0, all.len(), 0) < all.len() || sorts && textlib.has_order(all) { fail Defer {} }
+    for i in 1..all.len() { if all[i - 1] == '\\' && (all[i] >= '1' && all[i] <= '9' || all[i] == '\n') { fail Defer {} } }
+    let basic: bool = syntax is .Basic
+    // glibc's comes first, as its errors do.
+    let theirs: Tree = Tree.blank(utf8)
+    let g: Lexer = Lexer { r: Reader { text: all.clone(), at: 0, syntax, utf8, fold }, own: false }
+    g.fetch(mut theirs, false)?
+    let root: Option<u32> = try { .Some(g.either(mut theirs, 0)?) } catch { Defer { .. } => .None }
+    if root is .Some(n) { theirs.root = n } else {
+        if g.unclosed && std.bytes.find_byte(all, 0, all.len(), '\n') == all.len() {
+            for _i in 0..old { std.os.write_stderr(OLD_OPTION) }
+            std.os.write_stderr("grep: Unmatched ( or \\(\n")
+            textlib.Sys.exit_now(2)
+        }
+        fail Defer {}
+    }
+    if !(g.sign is .End) { fail Defer {} }
+    theirs.patterns = 1
+    // GNU grep puts these around the text for its automaton, whatever brackets that has.
+    let wrapped: Vec<u8> = []
+    if whole_line { wrapped.push_str(if basic { "^\\(" } else { "^(" }) }
+    else if word { wrapped.push_str(if basic { "\\(^\\|[^[:alnum:]_]\\)\\(" } else { "(^|[^[:alnum:]_])(" }) }
+    wrapped.push_bytes(all)
+    if whole_line { wrapped.push_str(if basic { "\\)$" } else { ")$" }) }
+    else if word { wrapped.push_str(if basic { "\\)\\([^[:alnum:]_]\\|$\\)" } else { ")([^[:alnum:]_]|$)" }) }
+    let tree: Tree = Tree.blank(utf8)
+    let l: Lexer = Lexer { r: Reader { text: wrapped, at: 0, syntax, utf8, fold }, own: true }
+    l.lex(mut tree)?
+    tree.root = l.any(mut tree, 0)?
+    if !(l.sign is .End) || tree.blind || theirs.blind { fail Defer {} }
+    if tree.weight(tree.root) > MAX_PROGRAM || theirs.weight(theirs.root) > MAX_PROGRAM { fail Defer {} }
+    let own: Exact = Exact.build(tree, fold, utf8, false)
+    let o: Odd = Odd { tree, own, whole_line }
+    let (plain, hard) = o.tree.pieces()
+    o.asks = utf8 && hard
+    o.filters = o.asks && plain
+    let s: Sure = o.tree.sure(o.tree.root, fold)
+    let (starts, stops) = o.tree.needs()
+    if s.text.len() > 0 && (!starts || s.begins) && (!stops || s.ends) { o.sure = s.text; o.begins = s.begins; o.ends = s.ends }
+    if g.murky && (spans || o.asks && o.sure.len() == 0) { fail Defer {} }
+    if word && !whole_line { theirs.whole_word() }
+    (o, theirs)
+}
+
+fn Tree.blank(utf8: bool) -> Tree {
+    Tree {
+        utf8,
+        nodes: [], sets: [], root: NONE, patterns: 0, literals: [], all_literal: false, wide: false, edges: false, anchors: false,
+        non_ascii: false, odd_case: false,
+    }
+}
+
+/// Reads an escape or a set, for both readings.
+priv fn Lexer.piece(mut l: Lexer, mut t: Tree) fails { Defer } {
+    let c: u8 = l.r.text[l.r.at]
+    if c == '[' { l.r.at += 1; l.node = read_bracket(mut t, mut l.r)?; l.sign = .Piece; return }
+    if c == '.' { l.r.at += 1; t.wide = true; l.node = t.node(Node { kind: .Any }); l.sign = .Piece; return }
+    if c == '\\' {
+        if l.r.at + 1 >= l.r.text.len() { fail Defer {} }
+        let d: u8 = l.r.text[l.r.at + 1]
+        l.r.at += 1
+        // Braces of the other syntax, and all else that means nothing special, stand for themselves.
+        if d == '{' || d == '}' { l.r.at += 1; l.node = t.char(d.to_u32()); l.sign = .Piece; return }
+        let (node, repeats) = read_escape(mut t, mut l.r)?
+        l.node = node
+        l.sign = if repeats { .Piece } else { .Anchor }
+        return
+    }
+    let v: u32 = l.r.take_char()
+    l.node = t.char(v)
+    l.sign = .Piece
+}
+
+/// The operator at `at` and its width, by the syntax alone.
+priv fn Lexer.operator(l: Lexer, at: u64) -> (Sign, u64) {
+    let text: [u8] = l.r.text.view_of()
+    if at >= text.len { return (.End, 0) }
+    let basic: bool = l.r.syntax is .Basic
+    let c: u8 = text[at]
+    if c == '\n' { return (.Bar, 1) }
+    if c == '*' { return (.Star, 1) }
+    let width: u64 = if basic { 2 } else { 1 }
+    if basic {
+        if c != '\\' || at + 1 >= text.len { return (.Piece, 0) }
+        c = text[at + 1]
+    }
+    let s: Sign = match c { '(' => .Open, ')' => .Close, '|' => .Bar, '+' => .Plus, '?' => .Quest, '{' => .Count, '}' => .Shut, _ => .Piece }
+    (s, width)
+}
+
+// The automaton's reading.
+
+/// `lex` of dfa.c
+priv fn Lexer.lex(mut l: Lexer, mut t: Tree) fails { Defer } {
+    let first: bool = l.first
+    let extended: bool = l.r.syntax is .Extended
+    let at: u64 = l.r.at
+    let (s, width) = l.operator(at)
+    l.first = false
+    l.sign = s
+    if s is .End { return }
+    if s is .Bar | .Open {
+        if s is .Open { l.open += 1 }
+        l.fresh = true
+        l.first = true
+        l.r.at += width
+        return
+    }
+    if s is .Close && !(extended && l.open == 0) {
+        if l.open == 0 { fail Defer {} }
+        l.open -= 1
+        l.fresh = false
+        l.r.at += width
+        return
+    }
+    if s is .Star | .Plus | .Quest | .Count {
+        let good: bool = true
+        let after: u64 = at + width
+        if s is .Count {
+            let (ok, lo, hi, to) = l.r.interval(at + width)
+            good = ok && (hi == NONE || lo <= hi)
+            if good { after = to; l.lo = lo; l.hi = hi }
+            if !good && !extended && !l.fresh { fail Defer {} }
+        }
+        if good && (extended || !l.fresh) {
+            if l.fresh { t.warnings.push(match s { .Star => 42u8, .Plus => 43u8, .Quest => 63u8, _ => 123u8 }) }
+            if s is .Count { l.fresh = false }
+            l.r.at = after
+            return
+        }
+    }
+    if s is .Star | .Plus | .Quest | .Count | .Shut | .Close {
+        l.r.at += width
+        l.fresh = false
+        l.node = t.char(l.r.text[at + width - 1].to_u32())
+        l.sign = .Piece
+        return
+    }
+    let c: u8 = l.r.text[at]
+    if c == '^' && (extended || first) || c == '$' && (extended || l.ends(at + 1)) {
+        t.anchors = true
+        l.r.at += 1
+        l.node = t.node(Node { kind: if c == '^' { .LineStart } else { .LineEnd } })
+        l.sign = .Anchor
+        return
+    }
+    l.piece(mut t)?
+    if l.sign is .Piece { l.fresh = false }
+}
+
+/// Whether what begins at `at` ends a branch, for `$` in a basic pattern.
+priv fn Lexer.ends(l: Lexer, at: u64) -> bool { l.operator(at).0 is .End | .Close | .Bar }
+
+/// `regexp`
+priv fn Lexer.any(mut l: Lexer, mut t: Tree, depth: u64) -> u32 fails { Defer } {
+    if depth > MAX_DEPTH { fail Defer {} }
+    let all: u32 = l.row(mut t, depth)?
+    while l.sign is .Bar {
+        l.lex(mut t)?
+        let next: u32 = l.row(mut t, depth)?
+        all = t.node(Node { kind: .Alt, a: all, b: next })
+    }
+    all
+}
+
+/// `branch`
+priv fn Lexer.row(mut l: Lexer, mut t: Tree, depth: u64) -> u32 fails { Defer } {
+    let all: u32 = l.closure(mut t, depth, 0)?
+    while !(l.sign is .Close | .Bar | .End) {
+        let next: u32 = l.closure(mut t, depth, 0)?
+        all = t.node(Node { kind: .Cat, a: all, b: next })
+    }
+    all
+}
+
+/// `atom` and `closure`
+priv fn Lexer.closure(mut l: Lexer, mut t: Tree, depth: u64, again: u64) -> u32 fails { Defer } {
+    if again > MAX_DEPTH { fail Defer {} }
+    let one: u32 = NONE
+    if l.sign is .Piece | .Anchor {
+        one = l.node
+        l.lex(mut t)?
+    } else if l.sign is .Open {
+        l.lex(mut t)?
+        one = l.any(mut t, depth + 1)?
+        if !(l.sign is .Close) { fail Defer {} }
+        l.lex(mut t)?
+    } else { one = t.node(Node { kind: .Empty }) }
+    while l.sign is .Star | .Plus | .Quest | .Count {
+        let lo: u32 = if l.sign is .Count { l.lo } else if l.sign is .Plus { 1u32 } else { 0u32 }
+        let hi: u32 = if l.sign is .Count { l.hi } else if l.sign is .Quest { 1u32 } else { NONE }
+        if hi != NONE && hi > MAX_REPEAT || lo > MAX_REPEAT { fail Defer {} }
+        l.lex(mut t)?
+        if hi == 0u32 { one = l.closure(mut t, depth, again + 1)?; continue }
+        one = t.node(Node { kind: .Repeat, a: one, lo, hi })
+        continue
+    }
+    one
+}
+
+// glibc's reading.
+
+/// `peek_token`. `here` right behind a bracket or a bar, where a `^` of a basic pattern is one too.
+priv fn Lexer.fetch(mut l: Lexer, mut t: Tree, here: bool) fails { Defer } {
+    let extended: bool = l.r.syntax is .Extended
+    let at: u64 = l.r.at
+    let (s, width) = l.operator(at)
+    l.sign = s
+    if s is .End { return }
+    if !(s is .Piece) {
+        l.r.at += width
+        l.plain = l.r.text[at + width - 1].to_u32()
+        return
+    }
+    let c: u8 = l.r.text[at]
+    if c == '^' && (extended || here || at == 0 || l.r.text[at - 1] == '\n') || c == '$' && (extended || l.ends(at + 1)) {
+        t.anchors = true
+        l.r.at += 1
+        l.node = t.node(Node { kind: if c == '^' { .LineStart } else { .LineEnd } })
+        l.sign = .Anchor
+        return
+    }
+    l.piece(mut t)?
+}
+
+/// `parse_reg_exp`
+priv fn Lexer.either(mut l: Lexer, mut t: Tree, nest: u64) -> u32 fails { Defer } {
+    if nest > MAX_DEPTH { fail Defer {} }
+    let all: u32 = l.series(mut t, nest)?
+    while l.sign is .Bar {
+        l.fetch(mut t, true)?
+        let next: u32 = if l.sign is .Bar | .End || nest > 0 && l.sign is .Close { t.node(Node { kind: .Empty }) } else { l.series(mut t, nest)? }
+        all = t.node(Node { kind: .Alt, a: all, b: next })
+    }
+    all
+}
+
+/// `parse_branch`
+priv fn Lexer.series(mut l: Lexer, mut t: Tree, nest: u64) -> u32 fails { Defer } {
+    let all: u32 = l.expression(mut t, nest, 0)?
+    while !(l.sign is .Bar | .End) && (nest == 0 || !(l.sign is .Close)) {
+        let next: u32 = l.expression(mut t, nest, 0)?
+        all = t.join(all, next)
+    }
+    if all == NONE { t.node(Node { kind: .Empty }) } else { all }
+}
+
+/// `parse_expression`. [[NONE]] for nothing.
+priv fn Lexer.expression(mut l: Lexer, mut t: Tree, nest: u64, again: u64) -> u32 fails { Defer } {
+    if again > MAX_DEPTH { fail Defer {} }
+    let extended: bool = l.r.syntax is .Extended
+    let one: u32 = NONE
+    if l.sign is .Bar | .End { return NONE }
+    if l.sign is .Anchor {
+        one = l.node
+        l.fetch(mut t, false)?
+        // No repeat applies to it.
+        return one
+    }
+    if l.sign is .Star | .Plus | .Quest | .Count && extended {
+        // Passed over, and what comes next is taken as it is, even a bracket that closes.
+        l.fetch(mut t, false)?
+        return l.expression(mut t, nest, again + 1)?
+    }
+    if l.sign is .Piece { one = l.node }
+    else if l.sign is .Open {
+        l.fetch(mut t, true)?
+        if l.sign is .Close { one = t.node(Node { kind: .Empty }) } else {
+            one = l.either(mut t, nest + 1)?
+            // A repeat right before it can have taken the bracket that seemed to close this one.
+            if !(l.sign is .Close) { l.unclosed = true; fail Defer {} }
+        }
+    } else {
+        if l.sign is .Close && !extended { fail Defer {} }
+        one = t.char(l.plain)
+    }
+    l.fetch(mut t, false)?
+    while l.sign is .Star | .Plus | .Quest | .Count {
+        let lo: u32 = if l.sign is .Plus { 1u32 } else { 0u32 }
+        let hi: u32 = if l.sign is .Quest { 1u32 } else { NONE }
+        if l.sign is .Count {
+            let from: u64 = l.r.at
+            let (ok, a, b, after) = l.r.interval(from)
+            if !ok {
+                // An error, or a brace like any other character.
+                if !extended || !l.is_plain_brace(from) { fail Defer {} }
+                l.node = t.char(123u32)
+                l.sign = .Piece
+                break
+            }
+            if b != NONE && (a > b || b > MAX_REPEAT) || a > MAX_REPEAT { fail Defer {} }
+            lo = a
+            hi = b
+            l.r.at = after
+        }
+        l.fetch(mut t, false)?
+        if one == NONE { continue }
+        if hi == 0u32 { one = NONE; continue }
+        if (lo > 0u32 && !(lo == 1u32 && hi == 1u32) || hi != NONE && hi > 1u32) && t.has_anchor(one) { l.murky = true }
+        one = t.node(Node { kind: .Repeat, a: one, lo, hi })
+        continue
+    }
+    one
+}
+
+/// Whether what follows a brace that is no count makes it an ordinary one. `{}` and `{1,2,3}` are errors.
+priv fn Lexer.is_plain_brace(l: Lexer, from: u64) -> bool {
+    let at: u64 = from
+    let n: u64 = l.r.text.len()
+    for part in 0..2 {
+        let start: u64 = at
+        let odd: bool = false
+        while at < n && l.r.text[at] != ',' && l.r.text[at] != '}' {
+            if l.r.text[at] == '\\' { return at + 1 < n && l.r.text[at + 1] != ',' && l.r.text[at + 1] != '}' }
+            if l.r.text[at] < '0' || l.r.text[at] > '9' { odd = true }
+            at += 1
+        }
+        if at >= n || odd { return true }
+        if l.r.text[at] == '}' { return false }
+        if part == 1 || at == start && part == 1 { return false }
+        at += 1
+    }
+    false
+}
+
+// What the automaton is sure of.
+
+priv struct Sure { text: Vec<u8> = [], begins: bool = false, ends: bool = false }
+
+/// `dfamust`, for the text that a match has to be, and with its mistakes: it doesn't see that `^$x` can't match.
+priv fn Tree.sure(t: Tree, at: u32, fold: bool) -> Sure {
+    let n: Node = t.nodes[at.to_u64()]
+    match n.kind {
+        .LineStart => Sure { begins: true },
+        .LineEnd => Sure { ends: true },
+        .Char => t.sure_char(n.a, fold),
+        .Set => {
+            let s: CharSet = t.sets[n.a.to_u64()].clone()
+            if !s.neg && s.classes == 0u32 && s.lo.len() == 1 && s.lo[0] == s.hi[0] && s.lo[0] < 128u32 { t.sure_char(s.lo[0], fold) } else { Sure {} }
+        }
+        .Cat => both(t.sure(n.a, fold), t.sure(n.b, fold)),
+        .Alt => {
+            let a: Sure = t.sure(n.a, fold)
+            let b: Sure = t.sure(n.b, fold)
+            if std.bytes.eq(a.text, b.text) { Sure { begins: a.begins && b.begins, ends: a.ends && b.ends, text: a.text } } else { Sure {} }
+        }
+        .Repeat => {
+            let one: Sure = t.sure(n.a, fold)
+            let all: Sure = one.clone()
+            if n.hi == NONE { all.text = [] }
+            if n.lo == 0u32 { all = Sure {} }
+            let k: u32 = 1u32
+            while k < n.lo && all.text.len() <= MAX_PATTERN { all = both(all, one.clone()); k += 1u32 }
+            if n.hi != NONE && k < n.hi { all = both(all, Sure {}) }
+            all
+        }
+        _ => Sure {},
+    }
+}
+
+priv fn both(a: Sure, b: Sure) -> Sure {
+    if (a.text.len() == 0 && !a.begins) || (b.text.len() == 0 && !b.ends) { return Sure {} }
+    let text: Vec<u8> = a.text.clone()
+    text.push_bytes(b.text)
+    Sure { text, begins: a.begins, ends: b.ends }
+}
+
+priv fn Tree.sure_char(t: Tree, c: u32, fold: bool) -> Sure {
+    let s: Sure = Sure {}
+    if fold && (c >= 128u32 || is_ascii_letter(c)) { return s }
+    if t.utf8 && c >= 128u32 {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = b.push_scalar(c)
+        s.text.push_bytes(b)
+    } else { s.text.push(c.to_u8()) }
+    s
+}
+
+/// Whether there is a `^`, and a `$`.
+priv fn Tree.needs(t: Tree) -> (bool, bool) {
+    let found: (bool, bool) = (false, false)
+    let work: Vec<u32> = [t.root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        match n.kind {
+            .LineStart => { found = (true, found.1) }
+            .LineEnd => { found = (found.0, true) }
+            .Cat | .Alt => { work.push(n.a); work.push(n.b) }
+            .Repeat => work.push(n.a),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether a piece is there that the automaton can look for in UTF-8, and one that it leaves to glibc. Without any of
+/// the first kind it has no filter.
+priv fn Tree.pieces(t: Tree) -> (bool, bool) {
+    let found: (bool, bool) = (false, false)
+    let work: Vec<u32> = [t.root]
+    while work.len() > 0 {
+        let at: u32 = work.pop() ?? NONE
+        if at == NONE { break }
+        let n: Node = t.nodes[at.to_u64()]
+        match n.kind {
+            .Char | .Any => { found = (true, found.1) }
+            .Set => if set_kind(t.sets[n.a.to_u64()]).0 { found = (found.0, true) } else { found = (true, found.1) },
+            .Edge | .NonEdge | .WordStart | .WordEnd => { found = (found.0, true) }
+            .Cat | .Alt => { work.push(n.a); work.push(n.b) }
+            .Repeat => work.push(n.a),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether the line is chosen. `theirs` is glibc's reading, and `x` its matcher.
+pub fn Odd.chooses(o: Odd, theirs: Tree, x: Exact, mut w: ExactWork, mut own: ExactWork, line: [u8]) -> bool {
+    if o.sure.len() > 0 {
+        let n: u64 = o.sure.len()
+        if n > line.len { return false }
+        if o.begins { return std.bytes.eq(line[..n], o.sure) && (!o.ends || n == line.len) }
+        if o.ends { return std.bytes.eq(line[line.len - n..], o.sure) }
+        return std.bytes.find(line, 0, line.len, o.sure) < line.len
+    }
+    if !o.asks { return o.own.strictly(o.tree, mut own, line) }
+    if o.filters && !o.own.loosely(o.tree, mut own, line) { return false }
+    match x.find(theirs, mut w, line, 0, false) {
+        .Some(h) => !o.whole_line || h.from == 0 && h.to == line.len,
+        .None => false,
+    }
+}

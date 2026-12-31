@@ -10,9 +10,9 @@ pub struct Defer {}
 
 pub const NONE: u32 = 0xFFFFFFFFu32
 
-priv const MAX_DEPTH: u64 = 60
-priv const MAX_REPEAT: u32 = 32767u32
-priv const MAX_PATTERN: u64 = 20000
+const MAX_DEPTH: u64 = 60
+const MAX_REPEAT: u32 = 32767u32
+const MAX_PATTERN: u64 = 20000
 
 @derive(Copy, Eq)
 pub enum Syntax { Basic, Extended, Fixed, Perl }
@@ -75,7 +75,7 @@ pub struct Tree {
     warnings: Vec<u8> = []
 }
 
-priv struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool, groups: u32 = 0u32, closed: u32 = 0u32 }
+struct Reader { text: Vec<u8>, at: u64, syntax: Syntax, utf8: bool, fold: bool, groups: u32 = 0u32, closed: u32 = 0u32 }
 
 @derive(Copy, Eq)
 priv enum Token { End, Open, Close, Bar, Star, Plus, Quest, Brace, Hat, Dollar, Dot, Bracket, Escape, Char }
@@ -123,25 +123,25 @@ pub fn Tree.whole_word(mut t: Tree) {
     t.all_literal = false
 }
 
-priv fn Tree.node(mut t: Tree, n: Node) -> u32 {
+fn Tree.node(mut t: Tree, n: Node) -> u32 {
     t.nodes.push(n)
     (t.nodes.len() - 1).to_u32()
 }
 
-priv fn Tree.char(mut t: Tree, c: u32) -> u32 {
+fn Tree.char(mut t: Tree, c: u32) -> u32 {
     if c >= 128u32 { t.non_ascii = true }
     if c == 105u32 || c == 73u32 || c == 115u32 || c == 83u32 { t.odd_case = true }
     t.node(Node { kind: .Char, a: c })
 }
 
-priv fn Tree.join(mut t: Tree, left: u32, right: u32) -> u32 {
+fn Tree.join(mut t: Tree, left: u32, right: u32) -> u32 {
     if left == NONE { return right }
     if right == NONE { return left }
     t.node(Node { kind: .Cat, a: left, b: right })
 }
 
 /// Whether the node at `root` holds `^`, `$` or a word's edge.
-priv fn Tree.has_anchor(t: Tree, root: u32) -> bool {
+fn Tree.has_anchor(t: Tree, root: u32) -> bool {
     if !t.anchors { return false }
     let work: Vec<u32> = [root]
     while work.len() > 0 {
@@ -225,7 +225,7 @@ priv fn Tree.plain_text(t: Tree, root: u32, utf8: bool, mut out: std.bytes.Bytes
 }
 
 /// The next character. Outside UTF-8 each byte is one.
-priv fn Reader.take_char(mut r: Reader) -> u32 {
+fn Reader.take_char(mut r: Reader) -> u32 {
     let b: u8 = r.text[r.at]
     if b < 128u8 || !r.utf8 {
         r.at += 1
@@ -271,12 +271,17 @@ priv fn Reader.peek(r: Reader, at: u64) -> (Token, u64) {
 
 priv fn read_alt(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer } {
     if depth > MAX_DEPTH { fail Defer {} }
+    // A group can only be referred to from its own way, and from behind the bracket.
+    let closed: u32 = r.closed
     let all: u32 = read_branch(mut t, mut r, depth)?
     loop {
         let (tok, width) = r.peek(r.at)
         if !(tok is .Bar) { break }
         r.at += width
+        let found: u32 = r.closed
+        r.closed = closed
         let next: u32 = read_branch(mut t, mut r, depth)?
+        r.closed = r.closed | found
         all = t.node(Node { kind: .Alt, a: all, b: next })
         continue
     }
@@ -445,7 +450,7 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
 
 /// Reads `N}`, `N,}`, `,N}`, `,}` or `N,N}` (closed by `\}` in a basic pattern) from `from`:
 /// whether it is one, both limits, and the byte after it.
-priv fn Reader.interval(r: Reader, from: u64) -> (bool, u32, u32, u64) {
+fn Reader.interval(r: Reader, from: u64) -> (bool, u32, u32, u64) {
     let bad: (bool, u32, u32, u64) = (false, 0u32, 0u32, 0)
     let at: u64 = from
     let n: u64 = r.text.len()
@@ -482,7 +487,7 @@ priv fn Reader.interval(r: Reader, from: u64) -> (bool, u32, u32, u64) {
 }
 
 /// The character after a backslash. Returns its node and whether a repeat may follow.
-priv fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
+fn read_escape(mut t: Tree, mut r: Reader) -> (u32, bool) fails { Defer } {
     let c: u8 = r.text[r.at]
     if c >= '1' && c <= '9' {
         let group: u32 = (c - '0').to_u32()
@@ -530,7 +535,7 @@ priv fn Reader.set_char(mut r: Reader) -> u32 fails { Defer } {
     r.take_char()
 }
 
-priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
+fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
     let n: u64 = r.text.len()
     let set: CharSet = CharSet { neg: false, classes: 0u32, lo: [], hi: [] }
     if r.at < n && r.text[r.at] == '^' {
@@ -606,7 +611,7 @@ priv fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
 }
 
 /// Adds a named class. False for one whose members past ASCII aren't known here.
-priv fn add_class(mut set: CharSet, name: [u8]) -> bool {
+fn add_class(mut set: CharSet, name: [u8]) -> bool {
     if std.bytes.eq(name, b"upper") { set.classes = set.classes | CLASS_UPPER; return true }
     if std.bytes.eq(name, b"lower") { set.classes = set.classes | CLASS_LOWER; return true }
     if std.bytes.eq(name, b"blank") { set.classes = set.classes | CLASS_BLANK; return true }
@@ -644,7 +649,7 @@ priv fn is_even(lo: u32, hi: u32) -> bool {
     hi < 65u32 || lo > 122u32 || (lo >= 65u32 && hi <= 90u32) || (lo >= 97u32 && hi <= 122u32) || (lo > 90u32 && hi < 97u32)
 }
 
-priv fn is_ascii_letter(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
+fn is_ascii_letter(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
 
 /// Whether the ASCII character `c` is listed in `set`, before `neg` applies.
 pub fn ascii_in_set(set: CharSet, c: u32) -> bool {
