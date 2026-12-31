@@ -1,5 +1,5 @@
 /// The text and file-search tools, and what they share.
 Workspace {
     members: ["lib", "grep", "find", "rg"]
-    toolchain: "0.0.22"
+    toolchain: "0.0.28"
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds grep, find and rg for Linux x86-64 into dist/linux-x86_64: static, with full LTO.
 # ONLY=grep builds one of them, QUICK=1 leaves out LTO.
-# Needs Blood 0.0.22, clang 16 or newer, lld and musl-dev. Blood writes LLVM IR, clang and lld link it.
+# Needs Blood 0.0.28, clang 16 or newer, lld and musl-dev. Blood writes LLVM IR, clang and lld link it.
 set -eu
 cd "$(dirname "$0")"; here=$PWD; mkdir -p dist/linux-x86_64
 blood pkg fetch > /dev/null
@@ -17,16 +17,11 @@ one() { # name, package
   sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
   # Blood's own cache of blocks reads /proc/self/environ and maps 2 MiB before the first allocation.
   # heap.c does its work, so start with it settled as BLOOD_RT_NOCACHE=1 would leave it.
-  # TLS_FLAGS is the first word. Blood 0.0.23 starts it at zero, earlier releases set bit 32.
-  # Accept only these two 512-byte initializers and keep all bits except the two we set.
+  # The flags are the first word of the thread state, which starts as 512 zeroed bytes.
   tls='@__blood_rt_tls = hidden thread_local(initialexec) global'
-  case $(grep -h '^@__blood_rt_tls = ' "$w"/ir/*-rt.ll) in
-    "$tls { i64, [63 x i64] } { i64 4294967296, [63 x i64] zeroinitializer }, align 16") flags=4294967296 ;;
-    "$tls [512 x i8] zeroinitializer, align 16") flags=0 ;;
-    *) echo "build: the runtime's thread state moved" >&2; exit 1 ;;
-  esac
-  flags=$((flags | 0x80000000 | 0x20000000))
-  sed -i "s/^@__blood_rt_tls = .*/$tls { i64, [63 x i64] } { i64 $flags, [63 x i64] zeroinitializer }, align 16/" "$w"/ir/*-rt.ll
+  [ "$(grep -h '^@__blood_rt_tls = ' "$w"/ir/*-rt.ll)" = "$tls [512 x i8] zeroinitializer, align 16" ] || { echo "build: the runtime's thread state moved" >&2; exit 1; }
+  flags=$((0x80000000 | 0x20000000))
+  sed -i "/^@__blood_rt_tls = /c\\$tls { i64, [63 x i64] } { i64 $flags, [63 x i64] zeroinitializer }, align 16" "$w"/ir/*-rt.ll
   mkdir "$w/o"
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags $lto"' "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   # What our own messages begin with, and the code for an error.
