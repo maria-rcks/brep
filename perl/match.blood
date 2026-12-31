@@ -41,15 +41,17 @@ priv fn Work.undo(mut w: Work, x: Later) {
 /// Forgets the ways above `height`, but not the values to put back.
 priv fn Work.cut(mut w: Work, height: u64) {
     let k: u64 = height
-    for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < TAKE { w.stack[k] = x; k += 1 } }
+    for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < NEAR { w.stack[k] = x; k += 1 } }
     w.stack.truncate(k)
 }
 
 priv fn Regex.word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.words.to_u64()].has(char_of(d, at, r.utf).0) }
+priv fn Regex.plain_word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.plain_words.to_u64()].has(char_of(d, at, r.utf).0) }
 
 /// Tries at `start`. `begins` and `ends` tell whether `^` and `$` hold at the ends of `d`.
-priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begins: bool, ends: bool) -> Found {
+priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, begins: bool, ends: bool) -> Found {
     let utf: bool = r.utf
+    let d: [u8] = whole
     let pc: u64 = 0
     let s: u64 = start
     let lead: u64 = if r.lead is .Some(l) { if start < w.lead_end { l.0 } else { std.u64.MAX } } else { std.u64.MAX }
@@ -59,6 +61,7 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
     for i in 0..w.slots.len() { w.slots[i] = -1 }
     w.slots[S_KEEP] = start.to_i64()
     w.slots[S_COUNT] = 0
+    w.slots[S_TOP] = d.len.to_i64()
     loop {
         let op: Op = r.ops[pc]
         let next: u64 = pc + 1
@@ -139,7 +142,7 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                 while w.stack.len() > h {
                     let x: Later = w.stack[w.stack.len() - 1]
                     w.stack.truncate(w.stack.len() - 1)
-                    if x.slot < TAKE { w.undo(x) }
+                    if x.slot < NEAR { w.undo(x) }
                 }
                 ok = false
             }
@@ -148,16 +151,25 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                 if utf { while n > 0 && s > 0 { s = before(d, s, true); n -= 1 }; if n > 0 { ok = false } }
                 else if n.to_u64() > s { ok = false } else { s -= n.to_u64() }
             }
+            .Reach => {
+                let n: u32 = 0
+                while n < op.a && s > 0 { s = before(d, s, utf); n += 1 }
+                if n < op.b { ok = false } else if n > op.b { w.stack.push(Later { slot: NEAR, pc: pc.to_u32(), pos: s, old: (n - op.b).to_i64() }) }
+            }
+            .Hide => if w.inside { ok = false } else { w.set(op.b, w.slots[S_TOP]); w.set(S_TOP.to_u32(), w.slots[op.a.to_u64()]); d = whole[..w.slots[S_TOP].to_u64()] }
+            .Show => { w.set(S_TOP.to_u32(), w.slots[op.a.to_u64()]); d = whole[..w.slots[S_TOP].to_u64()] }
+            .There => ok = s.to_i64() == w.slots[op.a.to_u64()],
             .Edge => {
                 ok = match op.a {
                     0 => s == 0,
                     1 => s == d.len,
                     2 => s == d.len || (s + 1 == d.len && d[s] == '\n'),
                     3 => s == 0 && begins,
-                    4 => s == d.len && ends,
+                    4 => s == d.len && (ends || d.len < whole.len),
                     5 => (s == 0 && begins) || (s > 0 && s < d.len && d[s - 1] == '\n'),
-                    6 => if s < d.len { d[s] == '\n' } else { ends },
+                    6 => if s < d.len { d[s] == '\n' } else { ends || d.len < whole.len },
                     7 => s == search,
+                    10 | 11 => ((s > 0 && r.plain_word_at(d, before(d, s, utf))) != r.plain_word_at(d, s)) == (op.a == 10),
                     _ => ((s > 0 && r.word_at(d, before(d, s, utf))) != r.word_at(d, s)) == (op.a == 8),
                 }
             }
@@ -184,7 +196,7 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
                                 if s >= d.len { ok = false; break }
                                 let (a, n) = char_of(d, from, utf)
                                 let (b, k) = char_of(d, s, utf)
-                                if a != b && !twins(a, b, utf) { ok = false; break }
+                                if a != b && (!twins(a, b, r.cased) || op.b == 2 && (a < 128) != (b < 128)) { ok = false; break }
                                 from += n
                                 s += k
                             }
@@ -236,13 +248,20 @@ priv fn Regex.run(r: Regex, mut w: Work, d: [u8], start: u64, search: u64, begin
             let n: u64 = w.stack.len()
             if n == 0 { return .None }
             let x: Later = w.stack[n - 1]
-            if x.slot < TAKE { w.stack.truncate(n - 1); w.undo(x); continue }
+            if x.slot < NEAR { w.stack.truncate(n - 1); w.undo(x); continue }
+            if r.hides { d = whole[..w.slots[S_TOP].to_u64()] }
             w.steps += 1
             if w.steps > MOST_STEPS { return .Steps }
             if x.slot == WAY {
                 w.stack.truncate(n - 1)
                 s = x.pos
                 pc = x.pc.to_u64()
+                break
+            }
+            if x.slot == NEAR {
+                s = x.pos + char_of(d, x.pos, utf).1
+                if x.old == 1 { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s; w.stack[n - 1].old = x.old - 1 }
+                pc = x.pc.to_u64() + 1
                 break
             }
             let run: Op = r.ops[x.pc.to_u64()]
@@ -385,7 +404,9 @@ pub fn Regex.search(r: Regex, mut w: Work, line: [u8], from: u64) -> Found {
 pub fn Regex.search_bytes(r: Regex, mut w: Work, text: [u8], from: u64, begins: bool) -> Found {
     let p: u64 = from
     while r.utf && p < text.len && broken(text[p..std.num.min(p + 4, text.len)]) == 0 {
+        w.inside = p > 0 && text[p] & 0xc0 == 0x80
         let x: Found = r.exec(mut w, b"", 0, begins && p == 0, false)
+        w.inside = false
         if !(x is .None) { return shifted(x, p) }
         p += 1
     }

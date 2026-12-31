@@ -475,7 +475,7 @@ priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, text
     if why.is_empty() {
         if g.word && !g.whole_line { one = "(?<!\\w)(?:$one)(?!\\w)" }
         try {
-            let r: perl.Regex = perl.compile(std.bytes.of_str(one), g.fold, utf8, g.whole_line)?
+            let r: perl.Regex = perl.compile(std.bytes.of_str(one), g.fold, utf8, g.whole_line, 46)?
             // The original tries every pattern on an empty line first.
             let w: perl.Work = perl.Work {}
             if !(r.search(mut w, b"", 0) is .Steps | .Memory) { return r }

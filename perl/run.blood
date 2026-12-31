@@ -8,7 +8,11 @@ priv enum K {
     Lit, Set, Dot, All, NewLine
     /// One character again and again: `a` is its number in `ones`, `b` and `c` the least and the most.
     Greedy, Lazy, Possessive
-    Split, Jump, Save, Close, Mark, Same, Zero, Loop, Height, Cut, Return, Refuse, Back, Edge, Ref, WhenSet, WhenIn, Call, Leave, Keep, Fail, Match
+    Split, Jump, Save, Close, Mark, Same, Zero, Loop, Height, Cut, Return, Refuse, Back, Edge, Ref, WhenSet, WhenIn, Call, Leave, Keep, Fail, Match,
+    /// Back by up to `a` characters and at least `b`, trying one less each time; and whether that led back to where `a` says.
+    Reach, There
+    /// Hides what comes behind the place `a`, with the old end in `b`, and shows it again.
+    Hide, Show
 }
 
 @derive(Copy)
@@ -41,6 +45,10 @@ pub struct Regex {
     lists: Vec<Vec<u32>> = []
     loops: Vec<Counted> = []
     pub utf: bool
+    /// Whether letters past ASCII have another case: also with `(*UCP)` alone.
+    cased: bool = false
+    /// Whether a lookbehind hides what comes behind it.
+    hides: bool = false
     slots: u32
     /// Which bytes a match can begin with, unless that says nothing.
     first: [bool; 256]
@@ -66,21 +74,31 @@ pub struct Regex {
     entries: Vec<(u32, u32)> = []
     calls: Vec<(u32, u32)> = []
     words: u32 = 0
+    /// The same for `(?aW)`, which keeps to ASCII.
+    plain_words: u32 = 0
 }
 
 priv const S_KEEP: u64 = 0
 priv const S_FRAME: u64 = 1
 priv const S_COUNT: u64 = 2
-priv const S_GROUPS: u32 = 3
+/// Where the text ends for now.
+priv const S_TOP: u64 = 3
+priv const S_GROUPS: u32 = 4
 
 /// So many operations are more than any pattern by hand has.
 priv const MOST_OPS: u64 = 400_000
 
-pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool) -> Regex fails { Bad } {
-    let (p, root) = read(d, fold, utf, whole_line)?
+/// `minor` is the release of PCRE2 to be, 10.46 or another one.
+pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> Regex fails { Bad } {
+    let (p, root) = read(d, fold, utf, whole_line, minor)?
+    // What the whole pattern has, not what the last option in it says.
+    p.o.plain_w = false
     let w: u32 = p.set(p.kind('w'), false)
-    let r: Regex = Regex { utf, slots: S_GROUPS + (p.groups + 1) * 2, first: [false; 256] }
+    let plain: u32 = p.set([('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')], false)
+    let cased: bool = utf || p.ucp
+    let r: Regex = Regex { utf, cased, slots: S_GROUPS + (p.groups + 1) * 2, first: [false; 256] }
     if p.nodes[w.to_u64()] is .Set { set } { r.words = set }
+    if p.nodes[plain.to_u64()] is .Set { set } { r.plain_words = set }
     r.sets = std.mem.take(mut p.sets)
     r.emit(p, root)?
     r.op(.Match, 0, 0, 0)
@@ -102,7 +120,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool) -> Regex fails 
     if r.starts(p, root, 0) { r.choosy = false }
     r.fixed = p.begins(root)
     r.spreads = p.spreads(root)
-    if r.ops[0].k is .Edge && r.ops[0].a >= 8 { r.edge = r.ops[0].a }
+    if r.ops[0].k is .Edge && (r.ops[0].a == 8 || r.ops[0].a == 9) { r.edge = r.ops[0].a }
     let k: u64 = 0
     while r.ops[k].k is .Save { k += 1 }
     let run: Op = r.ops[k]
@@ -117,7 +135,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool) -> Regex fails 
             if l.len() == 1 && S_GROUPS + l[0] * 2 == r.ops[2].b { r.again = r.ops[3].b.to_u64() }
         }
     }
-    let (must, last) = p.needed(root, utf)
+    let (must, last) = p.needed(root, utf, cased)
     r.must = must
     r.last = last
     r
@@ -183,7 +201,7 @@ priv fn lone(c: u32, utf: bool) -> bool {
 
 priv fn Regex.cases(mut r: Regex, c: u32) -> u32 {
     let all: Vec<(u32, u32)> = [(c, c)]
-    add_cases(c, c, r.utf, mut all)
+    add_cases(c, c, r.cased, false, mut all)
     r.sets.push(CharSet.of(all, false, if r.utf { 0x10ffff } else { 255 }))
     (r.sets.len() - 1).to_u32()
 }
@@ -194,7 +212,7 @@ priv fn Regex.one(mut r: Regex, p: Pattern, n: u32) -> Option<One> {
         .Set { set } => .Some(One { k: .Set, set }),
         .Dot { all } => .Some(One { k: if all { .All } else { .Dot }, set: 0 }),
         .Char { c, fold } => {
-            if fold && !lone(c, r.utf) { return .Some(One { k: .Set, set: r.cases(c) }) }
+            if fold && !lone(c, r.cased) { return .Some(One { k: .Set, set: r.cases(c) }) }
             r.sets.push(CharSet.of([(c, c)], false, 0x10ffff))
             .Some(One { k: .Set, set: (r.sets.len() - 1).to_u32() })
         }
@@ -208,7 +226,7 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
         .Empty => {}
         .Fail => r.op(.Fail, 0, 0, 0),
         .Char { c, fold } => {
-            if fold && !lone(c, r.utf) { let set: u32 = r.cases(c); r.op(.Set, set, 0, 0); return }
+            if fold && !lone(c, r.cased) { let set: u32 = r.cases(c); r.op(.Set, set, 0, 0); return }
             let from: u32 = r.lits.len().to_u32()
             push_char(mut r.lits, c, r.utf)
             r.op(.Lit, from, r.lits.len().to_u32() - from, 0)
@@ -224,7 +242,7 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
                 // Plain characters in a row are one text.
                 let from: u32 = r.lits.len().to_u32()
                 while i < of.len() {
-                    if p.nodes[of[i].to_u64()] is .Char { c, fold } { if fold && !lone(c, r.utf) { break }; push_char(mut r.lits, c, r.utf); i += 1 } else { break }
+                    if p.nodes[of[i].to_u64()] is .Char { c, fold } { if fold && !lone(c, r.cased) { break }; push_char(mut r.lits, c, r.utf); i += 1 } else { break }
                 }
                 let many: u32 = r.lits.len().to_u32() - from
                 if many > 0 { r.op(.Lit, from, many, 0); continue }
@@ -263,19 +281,27 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
             if not { r.op(.Split, r.here() + 1, 0, 0) }
             if behind {
                 let ways: Vec<u32> = if p.nodes[of.to_u64()] is .Alt { of: w } { w.clone() } else { [of] }
+                let varies: bool = false
+                for (most, least) in back { varies = varies || most != least }
+                let top: u32 = 0
+                // As PCRE2's compiled matcher does, but not its other one.
+                if varies { r.hides = true; top = r.slot(); r.op(.Hide, place, top, 0) }
                 let ends: Vec<u64> = []
                 for i in 0..ways.len() {
                     let split: u64 = r.ops.len()
                     if i + 1 < ways.len() { r.op(.Split, split.to_u32() + 1, 0, 0) }
-                    if back[i] > 0 { r.op(.Back, back[i], 0, 0) }
+                    let (most, least) = back[i]
+                    if most != least { r.op(.Reach, most, least, 0) } else if most > 0 { r.op(.Back, most, 0, 0) }
                     r.emit(p, ways[i])?
+                    if most != least { r.op(.There, place, 0, 0) }
                     if i + 1 < ways.len() { ends.push(r.ops.len()); r.op(.Jump, 0, 0, 0); r.ops[split].b = r.here() }
                 }
                 for e in ends { r.ops[e].a = r.here() }
+                if varies { r.op(.Show, top, 0, 0) }
             } else { r.emit(p, of)? }
             if not { r.op(.Refuse, s, 0, 0); r.ops[at].b = r.here() } else { r.op(.Return, s, place, 0) }
         }
-        .Same { groups, fold } => { let l: u32 = r.list(groups); r.op(.Ref, l, if fold { 1 } else { 0 }, 0) }
+        .Same { groups, how } => { let l: u32 = r.list(groups); r.op(.Ref, l, how, 0) }
         .Call { group } => { r.calls.push((r.here(), group)); r.op(.Call, group, 0, 0) }
         .When { cond, yes, no } => {
             match cond {
@@ -313,7 +339,7 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
 }
 
 priv fn edge_number(e: Edge) -> u32 {
-    match e { .TextStart => 0, .TextEnd => 1, .LastLine => 2, .LineStart => 3, .LineEnd => 4, .LinesStart => 5, .LinesEnd => 6, .SearchStart => 7, .Word => 8, .NotWord => 9 }
+    match e { .TextStart => 0, .TextEnd => 1, .LastLine => 2, .LineStart => 3, .LineEnd => 4, .LinesStart => 5, .LinesEnd => 6, .SearchStart => 7, .Word => 8, .NotWord => 9, .PlainWord => 10, .NotPlainWord => 11 }
 }
 
 priv fn Regex.repeat(mut r: Regex, p: Pattern, of: u32, low: u32, high: u32, how: u8) fails { Bad } {
@@ -391,7 +417,7 @@ priv fn Regex.starts(mut r: Regex, p: Pattern, n: u32, depth: u64) -> bool {
     match p.nodes[n.to_u64()] {
         .Char { c, fold } => {
             let all: Vec<(u32, u32)> = [(c, c)]
-            if fold { add_cases(c, c, r.utf, mut all) }
+            if fold { add_cases(c, c, r.cased, false, mut all) }
             for (x, _) in all { let b: Vec<u8> = []; push_char(mut b, x, r.utf); r.first[b[0].to_u64()] = true }
             false
         }
@@ -434,11 +460,11 @@ priv fn Pattern.spreads(p: Pattern, n: u32) -> bool {
 }
 
 /// The longest text that has to be in every match, and the last one.
-priv fn Pattern.needed(p: Pattern, n: u32, utf: bool) -> (Vec<u8>, Vec<u8>) {
+priv fn Pattern.needed(p: Pattern, n: u32, utf: bool, cased: bool) -> (Vec<u8>, Vec<u8>) {
     let best: Vec<u8> = []
     let last: Vec<u8> = []
     let row: Vec<u8> = []
-    p.gather(n, utf, mut row, mut best, mut last)
+    p.gather(n, utf, cased, mut row, mut best, mut last)
     keep_best(mut row, mut best, mut last)
     if same(best, last) { last.clear() }
     (move best, move last)
@@ -451,16 +477,16 @@ priv fn keep_best(mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
     row.clear()
 }
 
-priv fn Pattern.gather(p: Pattern, n: u32, utf: bool, mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
+priv fn Pattern.gather(p: Pattern, n: u32, utf: bool, cased: bool, mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
     match p.nodes[n.to_u64()] {
-        .Char { c, fold } => { if !fold || lone(c, utf) { push_char(mut row, c, utf); return } }
-        .List { of } => { for k in of { p.gather(k, utf, mut row, mut best, mut last) }; return }
-        .Group { of, .. } | .Plain { of } | .Atomic { of } => { p.gather(of, utf, mut row, mut best, mut last); return }
+        .Char { c, fold } => { if !fold || lone(c, cased) { push_char(mut row, c, utf); return } }
+        .List { of } => { for k in of { p.gather(k, utf, cased, mut row, mut best, mut last) }; return }
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => { p.gather(of, utf, cased, mut row, mut best, mut last); return }
         .Edge { .. } | .Look { .. } | .Keep | .Empty => return,
         .Repeat { of, low, .. } => {
             if low > 0 {
                 keep_best(mut row, mut best, mut last)
-                p.gather(of, utf, mut row, mut best, mut last)
+                p.gather(of, utf, cased, mut row, mut best, mut last)
             }
         }
         _ => {}
@@ -475,6 +501,8 @@ priv struct Later { slot: u32, pc: u32, pos: u64, old: i64 }
 priv const WAY: u32 = 0xffff_ffff
 priv const GIVE: u32 = 0xffff_fffe
 priv const TAKE: u32 = 0xffff_fffd
+/// A lookbehind that can begin further on, `old` more times.
+priv const NEAR: u32 = 0xffff_fffc
 
 @derive(Copy)
 priv struct Frame { ret: u32, below: i64, group: u32 }
@@ -490,6 +518,8 @@ pub struct Work {
     /// The first broken character of the line at hand, and the line's length.
     bad_at: u64 = 0
     line: u64 = 0
+    /// Whether the search stands inside a character, where a lookbehind of varying length never holds.
+    inside: bool = false
 }
 
 pub enum Found {

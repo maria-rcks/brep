@@ -108,8 +108,9 @@ pub fn next_case(c: u32) -> u32 {
     c
 }
 
-/// Adds the other cases of `from..=to`. Outside UTF-8 only ASCII letters have any.
-pub fn add_cases(from: u32, to: u32, utf: bool, mut into: Vec<(u32, u32)>) {
+/// Adds the other cases of `from..=to`. Outside UTF-8 only ASCII letters have any. With `apart` none is of ASCII when
+/// the other one isn't.
+pub fn add_cases(from: u32, to: u32, utf: bool, apart: bool, mut into: Vec<(u32, u32)>) {
     if !utf {
         let c: u32 = from
         while c <= to && c < 128 {
@@ -125,7 +126,7 @@ pub fn add_cases(from: u32, to: u32, utf: bool, mut into: Vec<(u32, u32)>) {
         a += (r[3] - (a - r[0]) % r[3]) % r[3]
         while a <= b {
             let c: u32 = next_case(a.to_u32())
-            while c != a.to_u32() { into.push((c, c)); c = next_case(c) }
+            while c != a.to_u32() { if !apart || (c < 128) == (a < 128) { into.push((c, c)) }; c = next_case(c) }
             a += r[3]
         }
     }

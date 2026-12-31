@@ -1,4 +1,4 @@
-/// Perl-compatible patterns by the rules of PCRE2 10.42, for grep and rg.
+/// Perl-compatible patterns by the rules of PCRE2 10.46, for grep and rg.
 Package {
     name: "perl"
 }

@@ -1,4 +1,4 @@
-/// Reads a pattern as PCRE2 10.42 does. The order of the checks and the messages follow `parse_regex`,
+/// Reads a pattern as PCRE2 10.46 does. The order of the checks and the messages follow `parse_regex`,
 /// `check_escape` and `check_lookbehinds` in its `pcre2_compile.c` (BSD, University of Cambridge).
 namespace perl
 
@@ -21,17 +21,18 @@ pub enum Node {
     Group { of: u32, number: u32 }
     Plain { of: u32 }
     Atomic { of: u32 }
-    /// Looks ahead, or behind by as many characters as each way has.
-    Look { of: u32, not: bool, behind: bool, back: Vec<u32> }
+    /// Looks ahead, or behind by as many characters as each way has at most and at least.
+    Look { of: u32, not: bool, behind: bool, back: Vec<(u32, u32)> }
     Edge { at: Edge }
-    Same { groups: Vec<u32>, fold: bool }
+    /// `how` is 0 for the same text, 1 for any case, 2 for any but ASCII only like ASCII.
+    Same { groups: Vec<u32>, how: u32 }
     Call { group: u32 }
     When { cond: Test, yes: u32, no: u32 }
     Keep
 }
 
 @derive(Copy, Eq)
-pub enum Edge { TextStart, TextEnd, LastLine, LineStart, LineEnd, LinesStart, LinesEnd, SearchStart, Word, NotWord }
+pub enum Edge { TextStart, TextEnd, LastLine, LineStart, LineEnd, LinesStart, LinesEnd, SearchStart, Word, NotWord, PlainWord, NotPlainWord }
 
 pub enum Test {
     Set { groups: Vec<u32> }
@@ -45,7 +46,11 @@ pub enum Test {
 pub const FOREVER: u32 = 0xffff_ffff
 
 @derive(Copy)
-struct Options { fold: bool = false, lines: bool = false, dot_all: bool = false, spaces: bool = false, more: bool = false, lazy: bool = false, no_capture: bool = false, twins: bool = false }
+struct Options { fold: bool = false, lines: bool = false, dot_all: bool = false, spaces: bool = false, more: bool = false, lazy: bool = false, no_capture: bool = false, twins: bool = false
+    /// With `i`, letters of ASCII are only like others of ASCII.
+    apart: bool = false
+    /// What keeps to ASCII with `(*UCP)`: `\\d`, `\\s`, `\\w`, named classes, and `[:digit:]` and `[:xdigit:]`.
+    plain_d: bool = false, plain_s: bool = false, plain_w: bool = false, plain_posix: bool = false, plain_digit: bool = false }
 
 /// What can only be told when all groups are known, in the order of the pattern.
 enum Late {
@@ -72,11 +77,15 @@ pub struct Pattern {
     quoted: bool = false
     depth: u64 = 0
     in_look: u64 = 0
+    /// Lookbehinds that are repeated without a limit, which another lookbehind can't have in it.
+    endless: Vec<u32> = []
     /// Whether numbers of groups are used twice.
     resets: bool = false
     calls: bool = false
     steps: u64 = 0
-    widths: Vec<(u32, Option<u64>)> = []
+    widths: Vec<(u32, Option<(u64, u64)>)> = []
+    /// Which release of PCRE2 it is, for `(?(VERSION`.
+    minor: u32 = 46
 }
 
 fn wrong(msg: str) -> Bad { Bad { msg: msg.clone() } }
@@ -125,33 +134,36 @@ pub fn char_at(d: [u8], at: u64) -> (u32, u64) {
     (((c & 7) << 18) | (b << 12) | (e << 6) | (d[at + 3] & 63).to_u32(), 4)
 }
 
-/// `N}`, `N,}` or `N,M}` at `at`, or none. A `{` before anything else is only that.
+fn blank(d: [u8], at: u64) -> bool { at < d.len && (d[at] == ' ' || d[at] == 9) }
+
+/// `N}`, `N,}`, `,M}` or `N,M}` at `at`, with blanks anywhere but in a number, or none. A `{` before anything else is
+/// only that.
 fn counts(d: [u8], mut at: u64) -> Option<(u32, u32)> fails { Bad } {
     let i: u64 = at
-    let comma: bool = false
-    loop {
+    let found: [(u64, u64); 2] = [(0, 0), (0, 0)]
+    let parts: u64 = 1
+    for k in 0..2u64 {
+        while blank(d, i) { i += 1 }
+        let from: u64 = i
+        while i < d.len && digit(d[i]) { i += 1 }
+        found[k] = (from, i)
+        while blank(d, i) { i += 1 }
         if i >= d.len { return .None }
-        if d[i] == '}' { break }
-        if d[i] == ',' { if comma { return .None }; comma = true } else if !digit(d[i]) { return .None }
-        i += 1
+        if k == 0 && d[i] == ',' { parts = 2; i += 1 } else { break }
     }
-    i = at
-    let low: u32 = 0
-    let from: u64 = i
-    while digit(d[i]) { low = low * 10 + (d[i] - '0').to_u32(); i += 1; if low > 65535 { fail wrong("number too big in {} quantifier") } }
-    if i == from { return .None }
-    let high: u32 = low
-    if d[i] == ',' {
-        i += 1
-        high = FOREVER
-        if d[i] != '}' {
-            high = 0
-            while digit(d[i]) { high = high * 10 + (d[i] - '0').to_u32(); i += 1; if high > 65535 { fail wrong("number too big in {} quantifier") } }
-            if high < low { fail wrong("numbers out of order in {} quantifier") }
-        }
+    if d[i] != '}' { return .None }
+    let none: [bool; 2] = [found[0].0 == found[0].1, parts == 1 || found[1].0 == found[1].1]
+    if none[0] && none[1] { return .None }
+    let all: [u32; 2] = [0, FOREVER]
+    for k in 0..parts {
+        if none[k] { continue }
+        all[k] = 0
+        for x in d[found[k].0..found[k].1] { all[k] = all[k] * 10 + (x - '0').to_u32(); if all[k] > 65535 { fail wrong("number too big in {} quantifier") } }
     }
+    if parts == 1 { all[1] = all[0] }
+    if all[1] < all[0] { fail wrong("numbers out of order in {} quantifier") }
     at = i + 1
-    .Some((low, high))
+    .Some((all[0], all[1]))
 }
 
 /// A number, `+N` or `-N` counted from the groups so far when `signs`. None when there isn't any.
@@ -181,6 +193,7 @@ priv const E_GROUP: str = "subpattern number is too big"
 fn Pattern.name(mut p: Pattern, close: u8) -> Vec<u8> fails { Bad } {
     let verb: bool = close == 0
     p.at += 1
+    if close == '}' { p.blanks() }
     if p.at >= p.d.len() { fail wrong(if verb { "(*VERB) not recognized or malformed" } else { "subpattern name expected" }) }
     let from: u64 = p.at
     if p.utf && !verb {
@@ -198,10 +211,11 @@ fn Pattern.name(mut p: Pattern, close: u8) -> Vec<u8> fails { Bad } {
         if !verb && digit(p.d[p.at]) { fail wrong("subpattern name must start with a non-digit") }
         while p.at < p.d.len() && word(p.d[p.at]) { p.at += 1 }
     }
-    if p.at - from > 32 { fail wrong("subpattern name is too long (maximum 32 code units)") }
+    if p.at - from > 128 { fail wrong("subpattern name is too long (maximum 128 code units)") }
     let name: Vec<u8> = p.d[from..p.at].to_vec()
     if !verb {
         if name.len() == 0 { fail wrong("subpattern name expected") }
+        if close == '}' { p.blanks() }
         if !p.is(0, close) { fail wrong("syntax error in subpattern name (missing terminator?)") }
         p.at += 1
     }
@@ -211,10 +225,17 @@ fn Pattern.name(mut p: Pattern, close: u8) -> Vec<u8> fails { Bad } {
 /// What stands behind a backslash: a character, a letter with a meaning, or a group.
 enum Escape { Char(u32), Kind(u8), Group(u32) }
 
+fn Pattern.blanks(mut p: Pattern) { while blank(p.d, p.at) { p.at += 1 } }
+
+priv const E_DIGITS: str = "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}"
+priv const E_NAMED: str = "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u"
+
 priv fn Pattern.braced(mut p: Pattern, bits: u32) -> u32 fails { Bad } {
-    // At the brace.
+    // At the brace, or at the plus sign of `\N{U+`.
+    let brace: bool = p.is(0, '{')
     p.at += 1
-    if p.at >= p.d.len() || p.d[p.at] == '}' { fail wrong("digits missing in \\x{} or \\o{} or \\N{U+}") }
+    if brace { p.blanks() }
+    if p.at >= p.d.len() || p.d[p.at] == '}' { fail wrong(E_DIGITS) }
     let c: u32 = 0
     while p.at < p.d.len() {
         let x: u32 = hex(p.d[p.at])
@@ -223,6 +244,7 @@ priv fn Pattern.braced(mut p: Pattern, bits: u32) -> u32 fails { Bad } {
         c = (c << bits) | x
         if c > p.top() { fail wrong("character code point value in \\x{} or \\o{} is too large") }
     }
+    p.blanks()
     if !p.is(0, '}') { fail wrong(if bits == 4 { "non-hex character in \\x{} (closing brace missing?)" } else { "non-octal character in \\o{} (closing brace missing?)" }) }
     p.at += 1
     if p.utf && c >= 0xd800 && c <= 0xdfff { fail wrong("disallowed Unicode code point (>= 0xd800 && <= 0xdfff)") }
@@ -239,17 +261,20 @@ fn Pattern.escape(mut p: Pattern, class: bool) -> Escape fails { Bad } {
         'A' | 'B' | 'C' | 'D' | 'E' | 'G' | 'H' | 'K' | 'P' | 'Q' | 'R' | 'S' | 'V' | 'W' | 'X' | 'Z' | 'b' | 'd' | 'h' | 'k' | 'p' | 's' | 'v' | 'w' | 'z' => return .Kind(b),
         'N' => {
             if p.is(0, '{') {
-                if p.is(1, 'U') && p.is(2, '+') && p.left() > 2 {
+                let i: u64 = p.at + 1
+                while blank(p.d, i) { i += 1 }
+                if i + 1 < p.d.len() && p.d[i] == 'U' && p.d[i + 1] == '+' {
                     if !p.utf { fail wrong("\\N{U+dddd} is supported only in Unicode (UTF) mode") }
-                    p.at += 2
+                    p.at = i + 1
                     return .Char(p.braced(4)?)
                 }
-                let i: u64 = p.at + 1
-                if counts(p.d, mut i)? is .None { fail wrong("PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u") }
+                i = p.at + 1
+                if class { fail wrong(E_NAMED) }
+                if counts(p.d, mut i)? is .None { fail wrong(E_NAMED) }
             }
             return .Kind(b)
         }
-        'F' | 'l' | 'L' | 'u' | 'U' => fail wrong("PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u"),
+        'F' | 'l' | 'L' | 'u' | 'U' => fail wrong(E_NAMED),
         'g' => {
             let e: str = "\\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number"
             if class { return .Char(c) }
@@ -257,13 +282,13 @@ fn Pattern.escape(mut p: Pattern, class: bool) -> Escape fails { Bad } {
             if p.is(0, '<') || p.is(0, '\'') { return .Kind('g') }
             let from: u64 = p.at
             let brace: bool = p.is(0, '{')
-            if brace { p.at += 1 }
+            if brace { p.at += 1; p.blanks() }
             let .Some(n) = p.number(true, 65535, E_GROUP)? else {
                 p.at = from
                 if brace { return .Kind('k') }
                 fail wrong(e)
             }
-            if brace { if !p.is(0, '}') { fail wrong(e) }; p.at += 1 }
+            if brace { p.blanks(); if !p.is(0, '}') { fail wrong(e) }; p.at += 1 }
             if n == 0 { fail wrong(E_REF) }
             return .Group(n)
         }
@@ -273,6 +298,7 @@ fn Pattern.escape(mut p: Pattern, class: bool) -> Escape fails { Bad } {
         }
         'x' => {
             if p.is(0, '{') { return .Char(p.braced(4)?) }
+            if p.at >= p.d.len() || hex(p.d[p.at]) >= 16 { fail wrong(E_DIGITS) }
             let v: u32 = 0
             for _ in 0..2 { if p.at < p.d.len() && hex(p.d[p.at]) < 16 { v = v * 16 + hex(p.d[p.at]); p.at += 1 } else { break } }
             return .Char(v)
@@ -292,8 +318,8 @@ fn Pattern.escape(mut p: Pattern, class: bool) -> Escape fails { Bad } {
         // A group, or a character by its number when there aren't as many groups.
         let i: u64 = p.at - 1
         let n: u64 = 0
-        while i < p.d.len() && digit(p.d[i]) && n < 214748364 { n = n * 10 + (p.d[i] - '0').to_u64(); i += 1 }
-        if n < 214748364 && (n < 10 || b >= '8' || n <= p.groups.to_u64()) {
+        while i < p.d.len() && digit(p.d[i]) { if n < 214748364 { n = n * 10 + (p.d[i] - '0').to_u64() }; i += 1 }
+        if (n < 214748364 || b >= '8') && (n < 10 || b >= '8' || n <= p.groups.to_u64()) {
             if n > 65535 { fail wrong(E_GROUP) }
             p.at = i
             return .Group(n.to_u32())
@@ -317,14 +343,14 @@ fn Pattern.property(mut p: Pattern) -> (Vec<(u32, u32)>, bool) fails { Bad } {
     let colon: u64 = 0
     if c == '{' {
         if p.at >= p.d.len() { fail wrong(e) }
-        if p.d[p.at] == '^' { not = true; p.at += 1 }
         loop {
             if p.at >= p.d.len() { fail wrong(e) }
             c = p.d[p.at]
             p.at += 1
             if c == '_' || c == '-' || space(c.to_u32()) { continue }
-            if c == 0 { fail wrong(e) }
             if c == '}' { break }
+            if c == '^' && name.len() == 0 && !not { not = true; continue }
+            if c < '&' || c > 'z' { fail wrong(e) }
             if name.len() == 49 { fail wrong(e) }
             if (c == ':' || c == '=') && colon == 0 { colon = name.len() + 1 }
             name.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
@@ -340,6 +366,8 @@ fn Pattern.property(mut p: Pattern) -> (Vec<(u32, u32)>, bool) fails { Bad } {
         else if same(kind, b"scriptextensions") || same(kind, b"scx") { script = true; name = move rest }
         else { fail wrong("unknown property after \\P or \\p") }
     }
+    // In any case, these three are all letters that have one.
+    if p.o.fold && !script && (same(name, b"ll") || same(name, b"lu") || same(name, b"lt")) { name = b"l&" }
     let .Some(r) = property(name, strict, script) else { fail wrong("unknown property after \\P or \\p") }
     (r, not)
 }
@@ -353,19 +381,16 @@ fn Pattern.kind(p: Pattern, k: u8) -> Vec<(u32, u32)> {
     match k {
         'h' => across,
         'v' => down,
-        'd' => if p.ucp { property(b"nd", false, false) ?? [] } else { [('0', '9')] },
+        'd' => if p.ucp && !p.o.plain_d { property(b"nd", false, false) ?? [] } else { [('0', '9')] },
         's' => {
-            if !p.ucp { return [(9, 13), (32, 32)] }
+            if !p.ucp || p.o.plain_s { return [(9, 13), (32, 32)] }
             for r in property(b"z", false, false) ?? [] { across.push(r) }
             for r in down { across.push(r) }
             across
         }
         _ => {
             let r: Vec<(u32, u32)> = [('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')]
-            if p.ucp {
-                for x in property(b"l", false, false) ?? [] { r.push(x) }
-                for x in property(b"n", false, false) ?? [] { r.push(x) }
-            }
+            if p.ucp && !p.o.plain_w { for k in ["l", "n", "mn", "pc"] { for x in property(std.bytes.of_str(k), false, false) ?? [] { r.push(x) } } }
             r
         }
     }
@@ -386,13 +411,19 @@ priv fn posix_end(d: [u8], at: u64) -> Option<u64> {
 
 priv fn Pattern.posix(p: Pattern, name: [u8]) -> Vec<(u32, u32)> fails { Bad } {
     let n: str = try { std.bytes.to_str(name)? } catch { std.Malformed { .. } => "" }
-    if p.o.fold && (n == "upper" || n == "lower") { n = "alpha" }
-    if p.ucp {
+    if p.ucp && !p.o.plain_posix && !(p.o.plain_digit && (n == "digit" || n == "xdigit")) {
         match n {
+            "cntrl" => return property(b"cc", false, false) ?? [],
+            "xdigit" => return [('0', '9'), ('A', 'F'), ('a', 'f'), (0xff10, 0xff19), (0xff21, 0xff26), (0xff41, 0xff46)],
             "alpha" => return property(b"l", false, false) ?? [],
             "lower" => return property(b"ll", false, false) ?? [],
             "upper" => return property(b"lu", false, false) ?? [],
-            "digit" | "word" | "space" => return p.kind(n.byte(0)),
+            "digit" | "word" | "space" => {
+                // Those of `\d` and the like may keep to ASCII without these.
+                let q: Options = p.o
+                q.plain_d = false; q.plain_w = false; q.plain_s = false
+                return Pattern { d: [], utf: p.utf, ucp: true, o: q }.kind(n.byte(0))
+            }
             "alnum" => { let r: Vec<(u32, u32)> = property(b"l", false, false) ?? []; for x in property(b"n", false, false) ?? [] { r.push(x) }; return move r }
             "blank" => return p.kind('h'),
             "punct" => {
@@ -408,13 +439,14 @@ priv fn Pattern.posix(p: Pattern, name: [u8]) -> Vec<(u32, u32)> fails { Bad } {
                 let r: Vec<(u32, u32)> = others(none, 0x10ffff)
                 for (a, b) in property(b"cf", false, false) ?? [] {
                     let c: u32 = a
-                    while c <= b { if c != 0x061c && c != 0x180e && (c < 0x2066 || c > 0x2069) { r.push((c, c)) }; c += 1 }
+                    while c <= b { if c != 0x061c && (c != 0x180e || n == "print") && (c < 0x2066 || c > 0x2069) { r.push((c, c)) }; c += 1 }
                 }
                 return move r
             }
             _ => {}
         }
     }
+    if p.o.fold && (n == "upper" || n == "lower") { n = "alpha" }
     match n {
         "alpha" => [('A', 'Z'), ('a', 'z')],
         "lower" => [('a', 'z')],
@@ -443,7 +475,7 @@ priv fn Pattern.add_others(p: Pattern, set: Vec<(u32, u32)>, mut near: Vec<(u32,
 
 priv fn Pattern.put_range(p: Pattern, a: u32, b: u32, mut into: Vec<(u32, u32)>) {
     into.push((a, b))
-    if p.o.fold { add_cases(a, b, p.utf, mut into) }
+    if p.o.fold { add_cases(a, b, p.utf || p.ucp, p.o.apart, mut into) }
 }
 
 /// A class, from behind its `[`.
@@ -462,7 +494,8 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
         else if !not && c == '^' { not = true } else { break }
     }
     let r: Vec<(u32, u32)> = []
-    // The character before, for a range: 0 for none, 1 for one, 2 when a `-` came behind it.
+    // The character before, for a range: 0 for none, 1 for one, 2 when a `-` came behind it. 3 behind what is more than
+    // one character, and 4 when a `-` came behind that, which then has to be the last one.
     let state: u8 = 0
     let last: u32 = 0
     // What `\D` and the like add beyond a byte, and whether a property is in it too.
@@ -477,7 +510,7 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
             if c == '\\' && p.is(0, 'E') { quoted = false; p.at += 1; skip = true; literal = false }
         } else if p.o.more && (c == ' ' || c == 9) { skip = true }
         else if c == '[' && p.left() >= 3 && (p.is(0, ':') || p.is(0, '.') || p.is(0, '=')) && posix_end(p.d, p.at) is .Some(end) {
-            if state == 2 { fail wrong(hyphen) }
+            if state == 2 || state == 4 { fail wrong(hyphen) }
             if !p.is(0, ':') { fail wrong("POSIX collating elements are not supported") }
             p.at += 1
             let other: bool = p.is(0, '^')
@@ -486,10 +519,10 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
             let set: Vec<(u32, u32)> = p.posix(name)?
             if other { p.add_others(set, mut r, mut wide) } else { for x in set { r.push(x) } }
             p.at = end + 2
-            if p.left() > 1 && p.is(0, '-') && !p.is(1, ']') { fail wrong(hyphen) }
-            state = 0
+            state = 3
             skip = true
         } else if c == '-' && state == 1 { state = 2; skip = true }
+        else if c == '-' && state == 3 { r.push(('-', '-')); state = 4; skip = true }
         else if c != '\\' { literal = true }
         else {
             match p.escape(true)? {
@@ -498,12 +531,11 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
                 .Kind(k) => {
                     let bad: str = "escape sequence is invalid in character class"
                     if k == 'b' { c = 8; literal = true }
+                    else if k == 'k' { c = 'k'; literal = true }
                     else if k == 'Q' { quoted = true; skip = true }
                     else if k == 'E' { skip = true }
                     else {
                         if k == 'B' || k == 'R' || k == 'X' { fail wrong(bad) }
-                        if state == 2 { fail wrong(hyphen) }
-                        state = 0
                         skip = true
                         if k == 'N' { fail wrong("\\N is not supported in a class") }
                         if k == 'p' || k == 'P' {
@@ -514,12 +546,14 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
                         else if k == 'D' || k == 'S' || k == 'W' { p.add_others(p.kind(k + 32), mut r, mut wide) }
                         else if k == 'H' || k == 'V' { for x in others(p.kind(k + 32), p.top()) { r.push(x) } }
                         else { fail wrong(bad) }
-                        if p.left() > 1 && p.is(0, '-') && !p.is(1, ']') { fail wrong(hyphen) }
+                        if state == 2 || state == 4 { fail wrong(hyphen) }
+                        state = 3
                     }
                 }
             }
         }
         if literal && !skip {
+            if state == 4 { fail wrong(hyphen) }
             if state == 2 {
                 if last > c { fail wrong("range out of order in character class") }
                 p.put_range(last, c, mut r)

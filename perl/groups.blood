@@ -3,21 +3,22 @@ namespace perl
 
 priv const E_PAREN: str = "missing closing parenthesis"
 priv const E_VERB: str = "(*VERB) not recognized or malformed"
-priv const E_LOOK: str = "lookbehind assertion is not fixed length"
+priv const E_LOOK: str = "length of lookbehind assertion is not limited"
 priv const E_KEEP: str = "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)"
-priv const E_CONDITION: str = "assertion expected after (?( or (?(?C)"
+priv const E_CONDITION: str = "atomic assertion expected after (?( or (?(?C)"
 
 /// A pattern ready to be made into a program.
-pub fn read(d: [u8], fold: bool, utf: bool, whole_line: bool) -> (Pattern, u32) fails { Bad } {
-    let p: Pattern = Pattern { d: d.to_vec(), utf, o: Options { fold } }
+pub fn read(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> (Pattern, u32) fails { Bad } {
+    let p: Pattern = Pattern { d: d.to_vec(), utf, o: Options { fold }, minor }
     while p.is(0, '(') && p.is(1, '*') {
         if std.bytes.starts_with(p.d[p.at..], b"(*UCP)") { p.ucp = true; p.at += 6 }
         else if utf && std.bytes.starts_with(p.d[p.at..], b"(*UTF)") { p.at += 6 }
         else if utf && std.bytes.starts_with(p.d[p.at..], b"(*UTF8)") { p.at += 7 }
         else if std.bytes.starts_with(p.d[p.at..], b"(*LF)") { p.at += 5 }
         else if std.bytes.starts_with(p.d[p.at..], b"(*NO_JIT)") { p.at += 9 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*CASELESS_RESTRICT)") { p.o.apart = true; p.at += 20 }
         else {
-            for x in ["UTF", "UTF8", "NOTEMPTY", "NOTEMPTY_ATSTART", "NO_AUTO_POSSESS", "NO_DOTSTAR_ANCHOR", "NO_START_OPT", "CR", "CRLF", "ANY", "NUL", "ANYCRLF", "BSR_ANYCRLF", "BSR_UNICODE"] {
+            for x in ["UTF", "UTF8", "NOTEMPTY", "NOTEMPTY_ATSTART", "NO_AUTO_POSSESS", "NO_DOTSTAR_ANCHOR", "NO_START_OPT", "CR", "CRLF", "ANY", "NUL", "ANYCRLF", "BSR_ANYCRLF", "BSR_UNICODE", "TURKISH_CASING"] {
                 if std.bytes.starts_with(p.d[p.at + 2..], std.bytes.of_str("$x)")) { fail unknown("(*$x)") }
             }
             if std.bytes.starts_with(p.d[p.at + 2..], b"LIMIT_") { fail unknown("(*LIMIT_...)") }
@@ -26,7 +27,7 @@ pub fn read(d: [u8], fold: bool, utf: bool, whole_line: bool) -> (Pattern, u32) 
     }
     if utf { let f: str = utf_fault(d); if !f.is_empty() { fail wrong(f) } }
     let root: u32 = p.ways(false, false)?
-    for i in 0..p.behinds.len() { p.measure(p.behinds[i])? }
+    for i in 0..p.behinds.len() { p.measure(p.behinds[i], [])? }
     p.settle()?
     if whole_line {
         let a: u32 = p.add(.Edge { at: .LineStart })
@@ -56,7 +57,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
         let c: u32 = p.next()
         if p.quoted {
             if c == '\\' && p.is(0, 'E') { p.quoted = false; p.at += 1 } else {
-                v.row.push(p.add(.Char { c, fold: p.o.fold }))
+                v.row.push(p.letter(c))
                 // Only the last one may be repeated, once the quotes end.
                 v.ready = true
                 v.repeat = FOREVER
@@ -97,7 +98,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
             if !ready { fail wrong("quantifier does not follow a repeatable item") }
             let of: u32 = v.row[v.row.len() - 1]
             // Looking on and on tells nothing new.
-            if p.nodes[of.to_u64()] is .Look { .. } { if high == FOREVER { high = low + 1 } }
+            if p.nodes[of.to_u64()] is .Look { behind, .. } { if high == FOREVER { high = low + 1; if behind { p.endless.push(of) } } }
             if p.nodes[of.to_u64()] is .When { cond: .Define, .. } { low = 1; high = 1 }
             let n: u32 = p.add(.Repeat { of, low, high, how: if p.o.lazy { 1 } else { 0 } })
             v.row[v.row.len() - 1] = n
@@ -113,9 +114,9 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
             if std.bytes.starts_with(p.d[p.at..], b"[:<:]]") || std.bytes.starts_with(p.d[p.at..], b"[:>:]]") {
                 let begins: bool = p.is(2, '<')
                 p.at += 6
-                v.row.push(p.add(.Edge { at: .Word }))
+                v.row.push(p.add(.Edge { at: p.word_edge(false) }))
                 let w: u32 = p.set(p.kind('w'), false)
-                v.row.push(p.add(.Look { of: w, not: false, behind: !begins, back: if begins { [] } else { [1] } }))
+                v.row.push(p.add(.Look { of: w, not: false, behind: !begins, back: if begins { [] } else { [(1, 1)] } }))
                 continue
             }
             v.row.push(p.class()?)
@@ -132,7 +133,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
         }
         if c == '\\' { p.escaped(mut v)?; continue }
         if c == '(' { p.group(mut v)?; continue }
-        v.row.push(p.add(.Char { c, fold: p.o.fold }))
+        v.row.push(p.letter(c))
         v.ready = true
     }
     p.end_row(mut v)
@@ -141,13 +142,27 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
     if v.ways.len() == 1 { v.ways[0] } else { p.add(.Alt { of: std.mem.take(mut v.ways) }) }
 }
 
+/// A character by itself.
+priv fn Pattern.letter(mut p: Pattern, c: u32) -> u32 {
+    // The four that have a case on either side of ASCII.
+    if p.o.fold && p.o.apart && p.utf && (c == 'k' || c == 'K' || c == 's' || c == 'S' || c == 0x17f || c == 0x212a) {
+        if c >= 128 { return p.add(.Char { c, fold: false }) }
+        return p.set([(c, c), (c ^ 32, c ^ 32)], false)
+    }
+    p.add(.Char { c, fold: p.o.fold })
+}
+priv fn Pattern.how(p: Pattern) -> u32 { if !p.o.fold { 0 } else if p.o.apart { 2 } else { 1 } }
+priv fn Pattern.word_edge(p: Pattern, not: bool) -> Edge {
+    if p.ucp && p.o.plain_w { if not { .NotPlainWord } else { .PlainWord } } else if not { .NotWord } else { .Word }
+}
+
 /// An escape outside a class.
 priv fn Pattern.escaped(mut p: Pattern, mut v: Level) fails { Bad } {
     let k: u8 = 0
     match p.escape(false)? {
-        .Char(c) => { v.row.push(p.add(.Char { c, fold: p.o.fold })); v.ready = true; return }
+        .Char(c) => { v.row.push(p.letter(c)); v.ready = true; return }
         .Group(g) => {
-            let n: u32 = p.add(.Same { groups: [g], fold: p.o.fold })
+            let n: u32 = p.add(.Same { groups: [g], how: p.how() })
             p.late.push(.Number { node: n, group: g })
             v.row.push(n)
             v.ready = true
@@ -155,7 +170,7 @@ priv fn Pattern.escaped(mut p: Pattern, mut v: Level) fails { Bad } {
         }
         .Kind(b) => { k = b }
     }
-    let edge: Option<Edge> = match k { 'A' => .Some(.TextStart), 'z' => .Some(.TextEnd), 'Z' => .Some(.LastLine), 'G' => .Some(.SearchStart), 'b' => .Some(.Word), 'B' => .Some(.NotWord), _ => .None }
+    let edge: Option<Edge> = match k { 'A' => .Some(.TextStart), 'z' => .Some(.TextEnd), 'Z' => .Some(.LastLine), 'G' => .Some(.SearchStart), 'b' => .Some(p.word_edge(false)), 'B' => .Some(p.word_edge(true)), _ => .None }
     if edge is .Some(at) { v.row.push(p.add(.Edge { at })); return }
     if k == 'K' {
         let n: u32 = p.add(.Keep)
@@ -207,7 +222,7 @@ priv fn Pattern.call_named(mut p: Pattern, name: Vec<u8>) -> u32 {
     n
 }
 priv fn Pattern.same_named(mut p: Pattern, name: Vec<u8>) -> u32 {
-    let n: u32 = p.add(.Same { groups: [], fold: p.o.fold })
+    let n: u32 = p.add(.Same { groups: [], how: p.how() })
     p.late.push(.Named { node: n, name: name.clone() })
     n
 }
@@ -290,11 +305,14 @@ priv fn Pattern.group(mut p: Pattern, mut v: Level) fails { Bad } {
         return
     }
     if c == 'C' { fail unknown("(?C)") }
+    if c == '[' { fail unknown("(?[...])") }
     if c == '(' { v.row.push(p.condition()?); return }
     if c == '|' { p.at += 1; p.resets = true; let of: u32 = p.inside(true)?; v.row.push(p.add(.Plain { of })); return }
     let kept: Options = p.o
     let hyphen: bool = true
-    if c == '^' { p.o = Options { lazy: kept.lazy, twins: kept.twins }; hyphen = false; p.at += 1 }
+    if c == '^' {
+        p.o = Options { lazy: kept.lazy, twins: kept.twins, plain_d: kept.plain_d, plain_s: kept.plain_s, plain_w: kept.plain_w, plain_posix: kept.plain_posix, plain_digit: kept.plain_digit }
+        hyphen = false; p.at += 1 }
     let on: bool = true
     let spaces: Option<bool> = .None
     let more: bool = false
@@ -305,6 +323,17 @@ priv fn Pattern.group(mut p: Pattern, mut v: Level) fails { Bad } {
             '-' => { if !hyphen { fail wrong("invalid hyphen in option setting") }; on = false; hyphen = false }
             'J' => p.o.twins = on,
             'i' => p.o.fold = on,
+            'r' => p.o.apart = on,
+            'a' => {
+                let k: u8 = if p.at < p.d.len() { p.d[p.at] } else { 0 }
+                let one: bool = k == 'D' || k == 'S' || k == 'W' || k == 'P' || k == 'T'
+                if one { p.at += 1 }
+                if !one || k == 'D' { p.o.plain_d = on }
+                if !one || k == 'S' { p.o.plain_s = on }
+                if !one || k == 'W' { p.o.plain_w = on }
+                if !one || k == 'P' { p.o.plain_posix = on }
+                if !one || k == 'P' || k == 'T' { p.o.plain_digit = on }
+            }
             'm' => p.o.lines = on,
             'n' => p.o.no_capture = on,
             's' => p.o.dot_all = on,
@@ -358,7 +387,7 @@ priv fn Pattern.verb(mut p: Pattern, mut v: Level) fails { Bad } {
             "plb" | "positive_lookbehind" => v.row.push(p.look(false, true)?),
             "nlb" | "negative_lookbehind" => v.row.push(p.look(true, true)?),
             "atomic" => { let of: u32 = p.inside(false)?; v.row.push(p.add(.Atomic { of })) }
-            "napla" | "naplb" | "non_atomic_positive_lookahead" | "non_atomic_positive_lookbehind" | "sr" | "asr" | "script_run" | "atomic_script_run" => fail unknown("(*$n:...)"),
+            "scs" | "scan_substring" | "napla" | "naplb" | "non_atomic_positive_lookahead" | "non_atomic_positive_lookbehind" | "sr" | "asr" | "script_run" | "atomic_script_run" => fail unknown("(*$n:...)"),
             _ => fail wrong(e),
         }
         return
@@ -431,7 +460,7 @@ priv fn Pattern.condition(mut p: Pattern) -> u32 fails { Bad } {
     node
 }
 
-/// `VERSION>=10.4`, for a library that is 10.42.
+/// `VERSION>=10.4`
 priv fn Pattern.version(mut p: Pattern) -> bool fails { Bad } {
     let e: str = "syntax error or number too big in (?(VERSION condition"
     p.at += 7
@@ -452,7 +481,7 @@ priv fn Pattern.version(mut p: Pattern) -> bool fails { Bad } {
         if !p.is(0, ')') { fail wrong(e) }
     }
     if p.at >= p.d.len() { fail wrong(e) }
-    if more { 10 > major || (major == 10 && 42 >= minor) } else { major == 10 && minor == 42 }
+    if more { 10 > major || (major == 10 && p.minor >= minor) } else { major == 10 && minor == p.minor }
 }
 
 /// The groups called `name`.
@@ -471,7 +500,7 @@ priv fn Pattern.settle(mut p: Pattern) fails { Bad } {
             .Named { node, name } => {
                 let g: Vec<u32> = p.called(name)
                 if g.len() == 0 { fail wrong(E_REF) }
-                if p.nodes[node.to_u64()] is .Same { fold, .. } { p.nodes[node.to_u64()] = .Same { groups: move g, fold } }
+                if p.nodes[node.to_u64()] is .Same { how, .. } { p.nodes[node.to_u64()] = .Same { groups: move g, how } }
                 else { p.nodes[node.to_u64()] = .Call { group: g[0] } }
             }
             .Condition { node, name, called, quoted } => {
@@ -499,74 +528,92 @@ fn Pattern.group_node(p: Pattern, number: u32) -> Option<u32> {
     .None
 }
 
-/// Finds how far back each way of a lookbehind begins.
-priv fn Pattern.measure(mut p: Pattern, n: u32) fails { Bad } {
+/// Finds how far back each way of a lookbehind begins: the most and the least.
+priv fn Pattern.measure(mut p: Pattern, n: u32, within: Vec<u32>) fails { Bad } {
     let .Look { of, not, back, .. } = p.nodes[n.to_u64()].clone() else { return }
     if back.len() > 0 { return }
     let ways: Vec<u32> = if p.nodes[of.to_u64()] is .Alt { of: w } { w.clone() } else { [of] }
-    let all: Vec<u32> = []
+    let all: Vec<(u32, u32)> = []
+    let varies: bool = false
+    let most: u32 = 0
     for w in ways {
-        let .Some(k) = p.branch(w, [])? else { fail wrong(E_LOOK) }
-        all.push(k)
+        let .Some((k, least)) = p.branch(w, within)? else { fail wrong(E_LOOK) }
+        varies = varies || k != least
+        most = std.num.max(most, k)
+        all.push((k, least))
     }
+    if varies && most > 255 { fail wrong("branch too long in variable-length lookbehind assertion") }
     p.nodes[n.to_u64()] = .Look { of, not, behind: true, back: move all }
 }
 
-/// The length of one alternative, none when it varies.
-priv fn Pattern.branch(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<u32> fails { Bad } {
+/// The lookbehinds in a lookahead, which are within the same groups.
+priv fn Pattern.measure_in(mut p: Pattern, at: u32, within: Vec<u32>) fails { Bad } {
+    for i in 0..p.behinds.len() { let b: u32 = p.behinds[i]; if b != 0 && p.holds(at, b) { p.measure(b, within)? } }
+}
+
+/// The most and the least characters that one alternative takes, none when there is no limit.
+priv fn Pattern.branch(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<(u32, u32)> fails { Bad } {
     p.steps += 1
     if p.steps > 2000 { fail wrong("lookbehind is too complicated") }
     let row: Vec<u32> = if p.nodes[n.to_u64()] is .List { of } { of.clone() } else { [n] }
     let sum: u64 = 0
+    let low: u64 = 0
     for x in row {
         // Nothing behind this counts.
         if p.nodes[x.to_u64()] is .Fail { break }
-        let .Some(k) = p.width(x, within)? else { return .None }
+        let .Some((k, least)) = p.width(x, within)? else { return .None }
         sum += k
+        low += least
         if sum > 65535 { fail wrong("lookbehind assertion is too long") }
     }
-    .Some(sum.to_u32())
+    .Some((sum.to_u32(), low.to_u32()))
 }
 
-priv fn Pattern.level_width(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<u64> fails { Bad } {
+priv fn Pattern.level_width(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<(u64, u64)> fails { Bad } {
     let ways: Vec<u32> = if p.nodes[n.to_u64()] is .Alt { of } { of.clone() } else { [n] }
-    let first: Option<u32> = .None
+    let most: u32 = 0
+    let low: u32 = 65535
     for w in ways {
-        let .Some(k) = p.branch(w, within)? else { return .None }
-        if first is .Some(f) { if f != k { return .None } } else { first = .Some(k) }
+        let .Some((k, least)) = p.branch(w, within)? else { return .None }
+        most = std.num.max(most, k)
+        low = std.num.min(low, least)
     }
-    .Some((first ?? 0).to_u64())
+    .Some((most.to_u64(), low.to_u64()))
 }
 
 /// The length of a group, found once for all.
-priv fn Pattern.group_width(mut p: Pattern, of: u32, number: u32, within: Vec<u32>) -> Option<u64> fails { Bad } {
+priv fn Pattern.group_width(mut p: Pattern, of: u32, number: u32, within: Vec<u32>) -> Option<(u64, u64)> fails { Bad } {
     if !p.resets { for (n, w) in p.widths { if n == number { return w } } }
-    let w: Option<u64> = p.level_width(of, within)?
+    let w: Option<(u64, u64)> = p.level_width(of, within)?
     p.widths.push((number, w))
     w
 }
 
-priv fn Pattern.width(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<u64> fails { Bad } {
+priv fn Pattern.width(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<(u64, u64)> fails { Bad } {
     match p.nodes[n.to_u64()].clone() {
-        .Char { .. } | .Set { .. } | .Dot { .. } => .Some(1),
-        .Empty | .Edge { .. } | .Keep | .Fail => .Some(0),
-        .NewLine => .None,
+        .Char { .. } | .Set { .. } | .Dot { .. } => .Some((1, 1)),
+        .Empty | .Edge { .. } | .Keep | .Fail => .Some((0, 0)),
+        .NewLine => .Some((2, 1)),
         .List { .. } | .Alt { .. } => p.level_width(n, within)?,
         .Group { of, number } => p.group_width(of, number, within)?,
         .Plain { of } | .Atomic { of } => p.level_width(of, within)?,
-        .Look { behind, .. } => { if behind { p.measure(n)? }; .Some(0) }
+        .Look { of, behind, .. } => { if behind { p.measure(n, within)? } else { p.measure_in(of, within)? }; .Some((0, 0)) }
         .Repeat { of, low, high, .. } => {
-            if p.nodes[of.to_u64()] is .Look { .. } { return .Some(0) }
-            if low != high { return .None }
-            let .Some(k) = p.width(of, within)? else { return .None }
-            .Some(k * low.to_u64())
+            if p.nodes[of.to_u64()] is .Look { .. } {
+                let _ = p.width(of, within)?
+                for x in p.endless { if x == of { return .None } }
+                return .Some((0, 0))
+            }
+            if high == FOREVER { return .None }
+            let .Some((k, least)) = p.width(of, within)? else { return .None }
+            .Some((k * high.to_u64(), least * low.to_u64()))
         }
         .When { cond, yes, no } => {
-            if cond is .Define { return .Some(0) }
+            if cond is .Define { return .Some((0, 0)) }
             let .Some(a) = p.level_width(yes, within)? else { return .None }
             if p.nodes[no.to_u64()] is .Empty { return .Some(a) }
             let .Some(b) = p.level_width(no, within)? else { return .None }
-            if a == b { .Some(a) } else { .None }
+            .Some((std.num.max(a.0, b.0), std.num.min(a.1, b.1)))
         }
         .Same { .. } | .Call { .. } => {
             let group: u32 = 0

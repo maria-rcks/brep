@@ -13,7 +13,7 @@ Search recursively, skipping hidden and ignored files by default.
   -n, --line-number       Show line numbers
       --no-heading        Print a path on each line when showing paths
   -H, -I                  Show or hide paths
-  -P, --pcre2             Perl-compatible patterns, as PCRE2 10.42 reads them
+  -P, --pcre2             Perl-compatible patterns, as PCRE2 10.45 reads them
   -F, -i, -S, -w, -v      Fixed strings, ignore case, smart case, words, invert
   -l, -c, -q, -o          Matching files, counts, quiet, matching text only
   -r, --replace TEXT      Replace matches in output ($$0, $${0}, $$$$)

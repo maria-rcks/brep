@@ -257,7 +257,7 @@ priv fn perl_search(move o: bgrep.Options, stdin_patterns: bool) -> u8
     fails { std.os.Errno, regex.Refused, NotFound }
 {
     if bgrep.budget_spent(o.limit) || (o.patterns.len() == 0 && !o.invert) { return 1 }
-    let r: perl.Regex = perl.compile(joined(o), o.ignore_case, true, false) catch { perl.Bad { msg, .. } => { return error("PCRE2: error compiling pattern: $msg") } }
+    let r: perl.Regex = perl.compile(joined(o), o.ignore_case, true, false, 45) catch { perl.Bad { msg, .. } => { return error("PCRE2: error compiling pattern: $msg") } }
     let implicit_stdin: bool = o.implicit_root && !stdin_patterns && bgrep.stdin_is_readable()
     let single: bool = o.roots.len() == 1
     let stdin_only: bool = implicit_stdin || (single && std.bytes.eq(o.roots[0].view_of(), b"-"))

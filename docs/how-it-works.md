@@ -5,7 +5,7 @@ All three tools run independently. The only commands find starts are those reque
 | Folder | Contents |
 |---|---|
 | `grep/` | GNU grep's command line, patterns and output on the matching engine of Blood's bgrep |
-| `perl/` | the patterns of `grep -P` and `rg -P`, by the rules of PCRE2 10.42 |
+| `perl/` | the patterns of `grep -P` and `rg -P`, by the rules of PCRE2 10.46, which is Debian 13's. ripgrep 16 has 10.45, which reads patterns the same way |
 | `find/` | GNU find's expressions and actions, reading folders on several threads |
 | `lib/` | the walk on several threads, output in order, opening and listing folders, name patterns |
 | `heap.c`, `copy.c`, `start.c` | memory for many threads, copying with AVX2, and the check for a processor that has it |
@@ -57,7 +57,8 @@ When the output can't be written any more, because the reader is gone or the dis
 Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
 - grep takes all options in GNU grep's help. It rejects `-X` with a kind of awk, which isn't in the help.
-- grep -P rejects `\X`, `\C`, `(*ACCEPT)`, `(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)`, `(*MARK)`, callouts, lookarounds that aren't atomic, script runs, and options at the start other than `(*UCP)`, `(*UTF)`, `(*UTF8)`, `(*LF)` and `(*NO_JIT)`. The message names what it was.
+- grep -P rejects `\X`, `\C`, `(*ACCEPT)`, `(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)`, `(*MARK)`, callouts, lookarounds that aren't atomic, script runs, `(*scan_substring:...)`, the classes of `(?[...])`, and options at the start other than `(*UCP)`, `(*UTF)`, `(*UTF8)`, `(*LF)`, `(*CASELESS_RESTRICT)` and `(*NO_JIT)`. The message names what it was.
+- grep rejects a pattern that isn't UTF-8, in the C locale too.
 - grep rejects a group that repeats, as in `(^a){2}` or `(\bx)+`, when it has an anchor in it and glibc has to find the match: with `-w`, `-o` or colour, and in UTF-8 also with the edge of a word or a class in the pattern. glibc misses matches there. It also rejects patterns that GNU grep reads in two ways when they have a backreference or come with `-z`, some ranges, and `\d` with `-i` in the C locale. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
 - find accepts -H, -L and -follow with commands and deletion. These options can act on entries outside the starting tree. For linked directories the walk checks the opened directory against the target it inspected and keeps the parent open for the return trip. Commands passed to -exec resolve paths themselves. Some expressions with tests after commands fail validation.
 - find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and the -context predicate are unsupported. Permissions take octal and symbolic modes. Date arguments accept ISO timestamps, epoch seconds and common relative dates. Free-form dates and named time zones are limited. All 13 regex types are recognized, with restrictions on backreferences, escapes and bracket expressions. Print widths and precisions are capped at 1 MiB. Birth times are unavailable on this build.
@@ -65,8 +66,8 @@ Unsupported options, locales and expressions fail with a diagnostic. grep return
 ## Known differences
 
 - grep -P and rg -P count steps their own way. A pattern that takes very long can end with an error where the original still answers, or the other way round.
-- grep -P, an atomic group with an empty way out behind a run, as in `(?>\S+ |)b.` on `xbc `: the compiled matcher of PCRE2 10.42 finds `bc`, which Perl's rules don't allow. With `(*NO_JIT)` PCRE2 finds nothing there, as grep does here.
-- rg -P follows PCRE2 10.42. With `-i`, `\p{Lu}` matches only capitals there, and also small letters from 10.43 on. With `-o`, a `\b` alone can count one place more or less beside broken UTF-8.
+- grep -P and rg -P, a run of `\P{Lu}` or another property that is left out, with a different one of the same kind behind it, as in `\P{Lu}*\P{Lt}`: PCRE2 10.46 never lets that run give anything back, and so misses matches. Here they are found.
+- rg -P, with `-o`: a `\b` alone can count one place more or less beside broken UTF-8.
 
 - grep, `-m` with a number below 0: that means no limit, and here it does with `-v` as well. GNU grep 3.11 then prints a part of the lines, as context.
 - grep, `-x` and `-w` together on an empty line: GNU grep takes the line feed for the match with `-o` and in colour.

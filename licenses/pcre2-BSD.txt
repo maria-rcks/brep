@@ -1,6 +1,7 @@
-PCRE2 10.42
+PCRE2 10.42 and 10.46
 
 Copyright (c) 1997-2022 University of Cambridge. All rights reserved.
+Copyright (c) 1997-2007 University of Cambridge, and 2007-2024 Philip Hazel (10.46)
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

@@ -59,7 +59,7 @@ def rx(r,d,ere):
     if k<.86: return r.choice(['.','[abc]','[^a-z]','[A-Za-z_]','[[:space:]]','[[:alpha:]]','[[:digit:]]','[^[:alnum:]]','\\w','\\W','\\s','\\S','[]a]','[^]a]','[a-]','[é-ü]','[.*]','[\\n]','[[:upper:]]','.*','[^ ]*'])
     if k<.93: return r.choice(['\\b','\\B','\\<','\\>','^','$','^','$'])
     return rx(r,d-1,ere)+rx(r,d-1,ere)
-PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)\k<n>',r'\p{Lu}\w*',r'a++b',r'x*?',r'(?>a|ab)c',r'fo(?!o)',r'(?(?=f)foo|\w)',r'\Qa.b\E',r'\w+(?=\()',r'[^\W\d]+',r'(?x) f o # o',r'\x{e9}',r'(?:(a)|b)(?(1)b|a)',r'(a|b(?1)?)x',r'\S+$',r'(?<!\w)the',r'\p{Greek}|\p{Han}+',r'(',r'(?<=a*)b',r'[b-a]',r'a{2,1}',r'\p{No}',r'(?s:.)$']
+PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)\k<n>',r'\p{Lu}\w*',r'a++b',r'x*?',r'(?>a|ab)c',r'fo(?!o)',r'(?(?=f)foo|\w)',r'\Qa.b\E',r'\w+(?=\()',r'[^\W\d]+',r'(?x) f o # o',r'\x{e9}',r'(?:(a)|b)(?(1)b|a)',r'(a|b(?1)?)x',r'\S+$',r'(?<!\w)the',r'\p{Greek}|\p{Han}+',r'(',r'(?<=a*)b',r'[b-a]',r'a{2,1}',r'\p{No}',r'(?s:.)$',r'a{,2}b',r'x{ 1, 2 }',r'(?<=a?|fo{1,2})\w',r'(?<!ab?)b',r'(?<=(a|ab)x?)b',r'(?<=a*|b)x',r'(?r)k',r'(?i)\p{Lu}+',r'(*UCP)\w+',r'(*UCP)(?aW)\w+\b',r'(*UCP)(?i)[[:lower:]]',r'(*UCP)[[:xdigit:]]+',r'\x',r'[\w-]',r'[\d-a]',r'\x{ e9 }',r'\p{ ^Lu }',r'(*CASELESS_RESTRICT)(?i)s+']
 def px(r):
     k=r.random(); p=r.choice(PERL) if k<.6 else rx(r,r.choice([1,2,3]),True) if k<.9 else r.choice(PERL)+r.choice(['','|'])+r.choice(PERL)
     return p.replace('\n','')

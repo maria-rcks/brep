@@ -42,6 +42,18 @@ For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU g
 | `src/pcre2_error.c` | the messages | the same |
 | the finished library | asked about every character | `perl/tables.blood` |
 
+**PCRE2 10.46** (BSD, University of Cambridge), by the third author, to follow Debian 13:
+
+| File | What was opened | Used in |
+|---|---|---|
+| `ChangeLog`, `NEWS` | from 10.43 on | what to look at |
+| `src/pcre2_compile.c` | what changed since 10.42 in `parse_regex`, `check_escape`, `read_number`, `read_repeat_counts`, `read_name`, `get_ucp`, `handle_escdsw` and the options at the start, and `get_branchlength`, `get_grouplength`, `set_lookbehind_lengths` and `check_lookbehinds` | `perl/parse.blood`, `perl/groups.blood` |
+| `src/pcre2_compile_class.c`, `src/pcre2_xclass.c`, `src/pcre2_auto_possess.c` | named classes, and why `\P{Lu}*\P{Lt}` misses matches | `perl/parse.blood`, docs |
+| `src/pcre2_error.c` | the messages | the same |
+| `src/pcre2_ucptables.c` | the names of properties | `perl/tables.blood` |
+| the finished library | asked about every character with every property, and which ones differ in case only | `perl/tables.blood` |
+| `testdata/testinput1`, `2`, `4` and `5` | their patterns were run through both programs. None is kept here | nothing |
+
 **[bq](https://github.com/maria-rcks/bq)** (MIT, by the same owner): the matcher in `perl/run.blood` and `perl/match.blood` began from `engine/match.blood` and `engine/pattern.blood`, which follow Oniguruma's rules. The one stack for what is left to try comes from there.
 
 **Blood 0.0.19 and 0.0.20** (MIT, by Anomaly), by both: the packages `bgrep` and `regex`, which grep uses as they are, and parts of the standard library. The second author also read bgrep's `search/literal.blood`, to find out why it was faster, and for the same reason parts of its `prefilter.blood` and of bfd's `par_walk.blood`. That bfd opens folders relative to their parent gave the idea to do so here. No code was taken over.
