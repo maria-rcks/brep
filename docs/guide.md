@@ -18,7 +18,7 @@ They are fixed in the next version.
 
 ## Build
 
-You need Blood 0.0.28, clang 16 or newer, lld and musl-dev.
+You need Blood 0.0.30, clang 16 or newer, lld and musl-dev.
 
 ```sh
 ./build        # makes grep, find and rg in dist/linux-x86_64

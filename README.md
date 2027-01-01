@@ -25,7 +25,7 @@ The [earlier 56-test run](https://github.com/maria-rcks/brep/blob/cb7618b163a9f5
 ## Build
 
 ```sh
-./build        # needs Blood 0.0.28, clang 16 or newer, lld and musl-dev; makes grep, find and rg
+./build        # needs Blood 0.0.30, clang 16 or newer, lld and musl-dev; makes grep, find and rg
 ```
 
 Put grep and find in a folder that comes first on `PATH`.

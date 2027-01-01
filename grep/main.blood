@@ -35,6 +35,7 @@ priv fn diagnose(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.L
 /// Everything one call asks for.
 priv struct Plan { settings: Settings, matching: Matching, rules: Rules, files: Vec<std.bytes.Bytes> }
 
+@inline(never)
 priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
     let s: Search = Search.new()
     let o: textlib.Out = textlib.Out.direct(write_failure())
