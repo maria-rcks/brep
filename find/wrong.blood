@@ -36,7 +36,7 @@ priv fn is_digits(d: [u8]) -> bool {
     true
 }
 
-pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
+pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault needs { std.sys.Env, std.os.Libc, textlib.Sys } {
     let unsure: Fault = Fault { text: std.bytes.Bytes.new(), unsure: true }
     let i: u64 = from
     while i < args.len() && !begins_expression(args[i]) { i += 1 }
@@ -45,6 +45,7 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
     let deep: bool = false
     let asked: bool = false
     let prunes: bool = false
+    let syntax: u32 = 0
     let acts: bool = false
     let last: std.bytes.Bytes = std.bytes.Bytes.new()
     while i < args.len() {
@@ -92,6 +93,7 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
                 return Fault { text: t }
             }
             i += 1
+            match lookup_fault(w, args[i - 1], 0, utf8) { .Some(f) => return f, .None => {} }
             continue
         }
         if !is_one_of(w, ONE) {
@@ -114,6 +116,8 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
             .Wrong(f) => return f,
             .Fine => {}
         }
+        match lookup_fault(w, v, syntax, utf8) { .Some(f) => return f, .None => {} }
+        if std.bytes.eq(w, b"-regextype") { syntax = dialect(v) ?? 0 }
     }
     if deep && !asked && prunes { return wrong("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.", b"", "") }
     if words.len() > 0 {
@@ -126,6 +130,33 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
         if list_fault(all, mut at, 0) is .Some(f) { return f }
     }
     Fault { text: std.bytes.Bytes.new() }
+}
+
+/// What only a look at the system or the pattern itself can tell, as the reader of a right call finds out on its way.
+priv fn lookup_fault(w: [u8], v: [u8], syntax: u32, utf8: bool) -> Option<Fault> needs { std.sys.Env, std.os.Libc, textlib.Sys } {
+    let dated: bool = std.bytes.starts_with(w, b"-newer") && w.len == 8
+    if is_one_of(w, ["-newer", "-anewer", "-cnewer", "-samefile"]) || dated && w[7] != 't' {
+        let code: i32 = try { let _ = textlib.stat_path(v)?; 0 } catch { std.os.Errno { code } => code }
+        return if code == 0 { .None } else { .Some(Fault { text: trouble(v, code, utf8) }) }
+    }
+    if dated {
+        if read_date(v, textlib.TimeSpec { sec: 1000000000, nsec: 0 }) is .Some(_) { return .None }
+        let f: Fault = quoted("I cannot figure out how to interpret ", v, utf8)
+        f.text.truncate(f.text.len() - 1)
+        f.text.push_str(" as a date or time\n")
+        return .Some(f)
+    }
+    if is_one_of(w, ["-user", "-group"]) {
+        let user: bool = std.bytes.eq(w, b"-user")
+        let id: u64 = try { account_id(accounts(if user { "/etc/passwd" } else { "/etc/group" })?, v)? } catch { Defer { .. } => std.u64.MAX }
+        if id <= 4294967295 { return .None }
+        return .Some(quoted(if user { "invalid user name or UID argument to -user: " } else { "invalid group name or GID argument to -group: " }, v, utf8))
+    }
+    if is_one_of(w, ["-regex", "-iregex"]) {
+        let why: str = try { let _ = path_regex(v, syntax, std.bytes.eq(w, b"-iregex"), utf8)?; "" } catch { BadPattern { why } => why }
+        if why.len() > 0 { return .Some(wrong("failed to compile regular expression '", v, "': ${why}")) }
+    }
+    .None
 }
 
 priv enum Look { Fine, Wrong(Fault) }

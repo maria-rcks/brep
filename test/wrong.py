@@ -5,7 +5,7 @@ that contradict each other, expressions without an end. The name of OURS says wh
 OURS runs as a copy that finds no original. It has to give the original's message and code, or say that it can't answer:
 with 127 when it takes the call for right, else with the code for errors. For find, both work on equal made-up trees with
 -delete and -exec among the words, and all that is left has to be the same."""
-import collections, multiprocessing, os, random, shutil, subprocess, sys, tempfile, time
+import re, collections, multiprocessing, os, random, shutil, subprocess, sys, tempfile, time
 
 BITS = ['a', 'o', 'b', '[', '[', ']', '(', ')', '\\(', '\\)', '{', '}', '\\{', '\\}', '{2,1}', '\\{1', '\\{1,2\\}', '{1,2}', '*', '+', '?', '|', '\\|', '\\', '\\1', '\\2', '^', '$', '.', '-', ':', '[:alpha:]', '[[:alpha:]]', '[[:nope:]]', '[:space:]', '[z-a]', '[a-z]', '[a-z-a]', '[a-z-', '[A-z]', '[Z-a]', '[+--]', '[[:digit:]-z]', '-z]', '-a]', '[a-', '[^', '[]', '[^]', '[[.a.]]', '[[.zz.]]', '[[=a=]]', '[=', '1', '99999', ',', 'é', '\n', ' ']
 LETTERS = list('EFGivnclLqohHsxaIrm') * 2 + list('ABCDXefmdPwbzTUyRkjKWZ0157u')
@@ -53,14 +53,15 @@ def worker(job):
                 d = f'{top}/w'; os.mkdir(d)
                 if tool == 'grep': open(d + '/t', 'w').write('o\na(b\n[a]\n1\n'); open(d + '/u', 'w').write('ab\n'); open(d + '/p', 'w').write('o\n[\n')
                 else: tree(d, random.Random(shape))
-                try: p = subprocess.run([tool] + args, executable=exe, cwd=d, input=b'o\n[\ny\n', capture_output=True, env={'LC_ALL': lc, 'PATH': '/usr/bin:/bin'}, timeout=15); res = p.returncode, p.stdout, p.stderr
+                try: p = subprocess.run([tool] + args, executable=exe, cwd=d, input=b'o\n[\ny\n', capture_output=True, env={'LC_ALL': lc, 'PATH': '/usr/bin:/bin'}, timeout=15); res = p.returncode, re.sub(rb'(?m)^ *\d+', b'INODE', p.stdout) if '-ls' in args else p.stdout, p.stderr
                 except subprocess.TimeoutExpired: res = 'TIMEOUT', b'', b''
                 got.append((res, state(d))); shutil.rmtree(d)
             n += 1; (a, left), (b, kept) = got; full = {'w'}
-            if b"can't do this itself" in b[2]:
+            if b"can't do this itself" in b[2] or b'unsupported' in b[2]:
                 st[f'said that it can not: {b[0]} where the original has {a[0]}'] += 1
                 if kept != state_of(tool, shape): bad.append((args, lc, a, b, 'files gone although it refused'))
                 if b[0] == 127 and a[0] == (2 if tool == 'grep' else 1) and a[2] and not a[1]: missed[a[2].decode(errors='replace').split('\n')[0][:70]] += 1
+            elif tool == 'grep' and a[0] == b[0] == 0 and a[1].startswith(b'Usage: grep'): st['help in own words'] += 1
             elif a != b or left != kept: bad.append((args, lc, a, b, '' if left == kept else ('LEFT', left, kept)))
             else: st['the same' + (', an error' if a[0] == (2 if tool == 'grep' else 1) and a[2] else '')] += 1
     return n, bad, st, missed

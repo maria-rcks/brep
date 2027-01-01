@@ -828,7 +828,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
 pub struct NamedId { name: Vec<u8>, id: u64 }
 
 /// Load each local name database once, before any workers start.
-priv fn accounts(path: [u8]) -> Vec<NamedId> needs { std.os.Libc } fails { Defer } {
+fn accounts(path: [u8]) -> Vec<NamedId> needs { std.os.Libc } fails { Defer } {
     let data: std.bytes.Bytes = textlib.read_list(path) catch { std.os.Errno { .. } => fail Defer {} }
     let result: Vec<NamedId> = []
     let at: u64 = 0
@@ -848,7 +848,7 @@ priv fn accounts(path: [u8]) -> Vec<NamedId> needs { std.os.Libc } fails { Defer
     result
 }
 
-priv fn account_id(entries: [NamedId], value: [u8]) -> u64 fails { Defer } {
+fn account_id(entries: [NamedId], value: [u8]) -> u64 fails { Defer } {
     for entry in entries { if std.bytes.eq(entry.name, value) { return entry.id } }
     size_number(value)?
 }

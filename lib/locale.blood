@@ -172,14 +172,16 @@ priv fn word(b: std.bytes.Bytes, at: u64) -> u64 {
 /// Whether a pattern has a range or a class of equal characters, which depend on a language's order. That
 /// goes for digits too: in en_US `[0-9]` also holds `²`, `½`, `１` and the digits of other scripts.
 /// Says yes too often rather than too rarely.
-pub fn has_order(p: [u8]) -> bool {
+pub fn has_order(p: [u8]) -> bool { orders(p, false) || orders(p, true) }
+
+/// `bang` when `!` at the beginning of a set negates it, as in names. Then a `]` behind it is a member.
+priv fn orders(p: [u8], bang: bool) -> bool {
     let i: u64 = 0
     while i < p.len {
         if p[i] == '\\' { i += 2; continue }
         if p[i] != '[' { i += 1; continue }
         i += 1
-        // `!` negates only in find's patterns. Here it counts as a member, which says yes more often.
-        if i < p.len && p[i] == '^' { i += 1 }
+        if i < p.len && (p[i] == '^' || bang && p[i] == '!') { i += 1 }
         let first: u64 = i
         while i < p.len && (p[i] != ']' || i == first) {
             let b: u8 = p[i]

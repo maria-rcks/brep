@@ -101,7 +101,7 @@ def worker(job):
             base = top + b'/w'; grow(random.Random(tree), base)
             res = run(exe, args, base, typed, files if exe == ours else None, lc); left = state(base); got.append((res, left)); shutil.rmtree(base)
         n += 1
-        if b"can't do this itself" in got[1][0][2]: continue
+        if b"can't do this itself" in got[1][0][2] or b'unsupported' in got[1][0][2]: continue
         own += 1
         # GNU find says so at its end when it can't go back to where it began. It has no other effect.
         back = b'find: Failed to restore initial working directory: Permission denied\n'

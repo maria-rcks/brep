@@ -26,7 +26,7 @@ def worker(job):
             args = r.choice([['p'], ['p'], ['.'], ['q', 'p'], ['s'], ['p/a', 'p/d']]) + r.choice([[], [], ['-depth'], ['-maxdepth', '1'], ['-mindepth', '1']]) + expression(r, 2)
             a, b = (subprocess.run(['find'] + args, executable=x, cwd=top, capture_output=True, env={'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/bin'}, timeout=20) for x in (real, ours)); n += 1
             a, b = ((x.returncode, x.stdout, x.stderr) for x in (a, b))
-            if b"can't do this itself" in b[2]: continue
+            if b"can't do this itself" in b[2] or b'unsupported' in b[2]: continue
             own += 1
             if a != b: bad.append((args, a, b))
         for p in ('p', 'q/a', 'n', 's/a'): os.chmod(f'{top}/{p}', 0o755)

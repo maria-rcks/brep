@@ -66,14 +66,47 @@ When the output can't be written any more, because the reader is gone or the dis
 
 ## Unsupported calls
 
-Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
+What grep, find and rg refuse, each with what it would take. They say so and end with code 2, find with 1. None looks for the original. Everything else of GNU grep 3.11, findutils 4.10 and PCRE2 is there.
 
-- grep takes all options in GNU grep's help. It rejects `-X` with a kind of awk, which isn't in the help.
-- grep -P and rg -P reject `\C`, and of the options at the start `(*CR)`, `(*CRLF)`, `(*ANY)`, `(*ANYCRLF)`, `(*NUL)`, `(*NOTEMPTY)`, `(*NOTEMPTY_ATSTART)`, `(*LIMIT_...)` and `(*TURKISH_CASING)`. The message names what it was.
-- grep rejects a pattern that isn't UTF-8, in the C locale too.
-- grep rejects a group that repeats, as in `(^a){2}` or `(\bx)+`, when it has an anchor in it and glibc has to find the match: with `-w`, `-o` or colour, and in UTF-8 also with the edge of a word or a class in the pattern. glibc misses matches there. It also rejects patterns that GNU grep reads in two ways when they have a backreference or come with `-z`, some ranges, and `\d` with `-i` in the C locale. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
-- find rejects `-context`, because there is no SELinux here to ask, and counts birth times as missing, as GNU find does on Debian. In a language's locale it rejects ranges such as `[a-c]` and equivalents such as `[=a=]` in names and patterns, whose order only glibc knows. It takes ranges in `C` and `C.UTF-8`. Widths in `-printf` go up to 1 MiB.
-- find reads users and groups from `/etc/passwd` and `/etc/group`, not from a directory service, and the names of file systems from `/proc/self/mountinfo`.
+**grep**
+
+| Refused | What it would take |
+|---|---|
+| Locales other than C, C.UTF-8 and en_US.UTF-8, and in en_US every range and equivalent, as `[a-z]`, `[0-9]` and `[=a=]` | that language's order of letters from glibc, a table for each: large |
+| More than 20,000 bytes of patterns, as from a long list with `-f`, but for `-Fx` | the engine takes such lists, as `rg -F -f` shows. Only what is done around it doesn't: medium |
+| A pattern that isn't UTF-8 | patterns as bytes from the command line to the matchers: medium |
+| A repeated group with an anchor in it, as `(^a){2}` or `(\bx)+`, with `-o`, `-w` or colour | glibc misses matches there, and they would have to be missed alike: large, for little |
+| A few patterns that GNU grep reads in two ways, with a back-reference or `-z`; `\d` with `-i` in the C locale | the same, one by one: medium |
+| `-X` with a kind of awk, which `--help` doesn't mention | find reads those already: small |
+
+**grep -P and rg -P**
+
+| Refused | What it would take |
+|---|---|
+| `(*CR)`, `(*CRLF)`, `(*ANY)`, `(*ANYCRLF)`, `(*NUL)` | other ends of lines for `.`, `^` and `$`: medium |
+| `(*NOTEMPTY)`, `(*NOTEMPTY_ATSTART)`, `(*LIMIT_...)` | small |
+| `\C`, `(*TURKISH_CASING)` | a byte within a character, and another table of cases: small each |
+
+**find**
+
+| Refused | What it would take |
+|---|---|
+| `-context` | SELinux. GNU find refuses it too where there is none |
+| Ranges such as `[a-c]` and equivalents such as `[=a=]` in a language's locale | as for grep |
+| Widths above 1 MiB in `-printf` | nothing but a use for it |
+| Users and groups that aren't in `/etc/passwd` and `/etc/group` | asking a directory service: medium |
+
+**rg** has a part of ripgrep.
+
+| Refused | What it would take |
+|---|---|
+| `-U` (`--multiline`), `--null-data` | matches over several lines in the search and in the printing: large |
+| `--json`, `--stats`, sorting by time | small to medium |
+| `-L`, `-z`, `--pre`, `--pre-glob`, `--binary`, `-uuu` | following links with a check for loops, and starting programs: medium |
+| `--auto-hybrid-regex`, lookarounds without `-P` | choosing the engine by the pattern: small |
+| `--stop-on-nonmatch`, `--no-ignore-messages`, `--pcre2-version`, `--generate`, `--hostname-bin`, `--dfa-size-limit`, `--regex-size-limit`, `--debug`, `--trace`, `RIPGREP_CONFIG_PATH` | small each, and some can only be accepted without effect |
+| With `-P`: colour, `--replace`, `--column`, `--byte-offset`, `--vimgrep`, `--trim`, `--max-columns`, `--passthru`, `--no-unicode`, own separators | one printer for both engines: medium |
+| With `--replace`: context, colour and several ways to print, see [the guide](guide.md#rg) | the same |
 
 ## Known differences
 

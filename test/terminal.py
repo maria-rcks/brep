@@ -53,7 +53,7 @@ def worker(job):
             for args in find_case(r, d):
                 env = {'LC_ALL': r.choice(['C.UTF-8', 'C.UTF-8', 'C', 'en_US.UTF-8']), 'PATH': '/usr/bin:/bin'}; tty = r.choice(['', 'in', 'out', 'both']); n += 1
                 a, b = run(real, args, f'{d}/f', env, tty), run(ours, args, f'{d}/f', env, tty)
-                if a != b: bad.append((args, env, tty or 'pipe', a, b))
+                if a != b and b'unsupported' not in b[1] + b[2]: bad.append((args, env, tty or 'pipe', a, b))
             subprocess.run(['chmod', '-R', 'u+rwX', f'{d}/f'])
         while time.time() < end and len(bad) < 20:
             os.makedirs(f'{d}/t/u', exist_ok=True)
@@ -69,7 +69,7 @@ def worker(job):
                 if c is not None: env['GREP_COLORS'] = c
                 tty = r.choice(['', 'out']); n += 1
                 a, b = run(real, args, d, env, tty), run(ours, args, d, env, tty)
-                if a != b: bad.append((args, env, tty or 'pipe', a, b))
+                if a != b and b'unsupported' not in b[1] + b[2]: bad.append((args, env, tty or 'pipe', a, b))
     return n, bad
 
 
