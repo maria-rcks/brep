@@ -56,7 +56,7 @@ def rx(r,d,ere):
         if not ere: q=q if q=='*' else ('\\'+q if q in '+?' else '\\'+q[:-1]+'\\}')
         a=r.choice(['.','[a-z]','x','a','\\w','\\s',o+rx(r,d-1,ere)+c,'[^a]','é'])
         return a+q
-    if k<.86: return r.choice(['.','[abc]','[^a-z]','[A-Za-z_]','[[:space:]]','[[:alpha:]]','[[:digit:]]','[^[:alnum:]]','\\w','\\W','\\s','\\S','[]a]','[^]a]','[a-]','[é-ü]','[.*]','[\\n]','[[:upper:]]','.*','[^ ]*'])
+    if k<.86: return r.choice(['.','[abc]','[9-x]','[^A-z]','[^a-z]','[A-Za-z_]','[[:space:]]','[[:alpha:]]','[[:digit:]]','[^[:alnum:]]','\\w','\\W','\\s','\\S','[]a]','[^]a]','[a-]','[é-ü]','[.*]','[\\n]','[[:upper:]]','.*','[^ ]*'])
     if k<.93: return r.choice(['\\b','\\B','\\<','\\>','^','$','^','$'])
     return rx(r,d-1,ere)+rx(r,d-1,ere)
 PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)\k<n>',r'\p{Lu}\w*',r'a++b',r'x*?',r'(?>a|ab)c',r'fo(?!o)',r'(?(?=f)foo|\w)',r'\Qa.b\E',r'\w+(?=\()',r'[^\W\d]+',r'(?x) f o # o',r'\x{e9}',r'(?:(a)|b)(?(1)b|a)',r'(a|b(?1)?)x',r'\S+$',r'(?<!\w)the',r'\p{Greek}|\p{Han}+',r'(',r'(?<=a*)b',r'[b-a]',r'a{2,1}',r'\p{No}',r'(?s:.)$',r'a{,2}b',r'x{ 1, 2 }',r'(?<=a?|fo{1,2})\w',r'(?<!ab?)b',r'(?<=(a|ab)x?)b',r'(?<=a*|b)x',r'(?r)k',r'(?i)\p{Lu}+',r'(*UCP)\w+',r'(*UCP)(?aW)\w+\b',r'(*UCP)(?i)[[:lower:]]',r'(*UCP)[[:xdigit:]]+',r'\x',r'[\w-]',r'[\d-a]',r'\x{ e9 }',r'\p{ ^Lu }',r'(*CASELESS_RESTRICT)(?i)s+',r'\X',r'^\X{2}',r'.+\R',r'\S+\h',r'(*sr:\w+)',r'(*asr:\w{2})',r'\w+(*SKIP)\d',r'a(*COMMIT)b|k',r'(?:f(*THEN)x|foo)',r'fo(*ACCEPT)x|k',r'(*MARK:m)b(*SKIP:m)a|.',r'(\w+)(*scs:(1)fo+$)',r'(?[ \w - [a-k] ])+',r'(?[ [a-z] & ![aeiou] ]){2}',r'(?*(a+))\1b',r'(?<*a|ab)c',r'a(?C1)b',r'(?<=\s)\d+(?=\s|$)',r'(?<!_)\bfoo',r'(\w)\1\1?',r'(\w+\s*)+$',r'(a|aa)+$',r'(?:(a)|b)*?(?(1)c|d)$',r'((?:\w|\s)+)+;',r'\d{2}:\d{2}',r'^\S+ \S{3}',r'(a|b(?1)*)x']
@@ -74,7 +74,7 @@ def px(r):
     if r.random()<.3: return back(r)
     k=r.random(); p=r.choice(PERL) if k<.6 else rx(r,r.choice([1,2,3]),True) if k<.9 else r.choice(PERL)+r.choice(['','|'])+r.choice(PERL)
     return p.replace('\n','')
-OPTS=['-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w','-b','-T']
+OPTS=['-z','-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w','-b','-T']
 MORE=['-U','-u','-y','-2','-m0','-dskip','-dread','-drecurse','-Dskip','--no-ignore-case','--label=in','--group-separator=##','--group-separator=','--no-group-separator','--binary-files=text','--binary-files=binary','--binary-files=without-match','--line-buffered','--byte-off','--init','--only','--color=always','--exclude-from=/dev/null']
 def case(r,files):
     a=[]; ere=False

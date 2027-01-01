@@ -38,8 +38,10 @@ pub const CLASS_ALPHA: u32 = 4u32
 pub const CLASS_NOT_WORD: u32 = 8u32
 pub const CLASS_NOT_SPACE: u32 = 16u32
 
-/// Characters in any of the ranges `lo[i]..=hi[i]` or `classes`, or all others when `neg`.
-pub struct CharSet { neg: bool, classes: u32, lo: Vec<u32>, hi: Vec<u32> }
+/// Characters in any of the ranges `lo[i]..=hi[i]` or `classes`, or all others when `neg`. With `-i` in the plain C locale
+/// glibc makes capitals of a range and of the text, and GNU grep's automaton doesn't. Where that matters, `capitals` has
+/// the ranges of glibc.
+pub struct CharSet { neg: bool, classes: u32, lo: Vec<u32>, hi: Vec<u32>, capitals: Vec<(u32, u32)> = [] }
 
 pub struct Tree {
     utf8: bool
@@ -64,6 +66,10 @@ pub struct Tree {
     records: bool = false
     named_classes: bool = false
     captures: bool = false
+    /// Some set has [[CharSet.capitals]].
+    halved: bool = false
+    /// It has a group.
+    grouped: bool = false
     word: bool = false
     /// Has a `)` that closes nothing.
     loose: bool = false
@@ -374,6 +380,7 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
             .Open => {
                 r.at += width
                 r.groups += 1u32
+                t.grouped = true
                 let group: u32 = r.groups
                 piece = read_alt(mut t, mut r, depth + 1)?
                 let (close, close_width) = r.peek(r.at)
@@ -542,6 +549,7 @@ fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
         set.neg = true
         r.at += 1
     }
+    let halved: bool = false
     let open: u64 = r.at
     // `[:space:]` on its own is an error in GNU grep.
     if open < n && r.text[open] == ':' { fail Defer {} }
@@ -580,15 +588,15 @@ fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
             hi = r.set_char()?
             // glibc has no order for characters past ASCII here and reports an error.
             if hi >= 128u32 && r.utf8 { fail Defer {} }
-            if hi < lo && !(r.fold && r.utf8) { fail Defer {} }
+            if hi < lo && !r.fold { fail Defer {} }
             // A range can't be followed by another part of one.
             if r.at + 1 < n && r.text[r.at] == '-' && r.text[r.at + 1] != ']' { fail Defer {} }
             if r.fold && (hi < lo || !is_even(lo, hi)) {
-                // Both ends count as capitals, and then so does each letter that is looked for. In the plain C
-                // locale the original isn't of one mind about these.
+                // Both ends count as capitals, and then so does each letter that is looked for.
+                if capital(hi) < capital(lo) { fail Defer {} }
+                if !r.utf8 { halved = true; set.lo.push(lo); set.hi.push(hi); continue }
                 lo = capital(lo)
                 hi = capital(hi)
-                if hi < lo || !r.utf8 { fail Defer {} }
                 // Small letters aren't in there by themselves, only for their capitals.
                 if hi >= 97u32 {
                     if hi > 122u32 { set.lo.push(if lo > 123u32 { lo } else { 123u32 }); set.hi.push(hi) }
@@ -605,6 +613,10 @@ fn read_bracket(mut t: Tree, mut r: Reader) -> u32 fails { Defer } {
         set.hi.push(hi)
     }
     if set.neg { t.wide = true }
+    if halved {
+        t.halved = true
+        for i in 0..set.lo.len() { set.capitals.push((capital(set.lo[i]), capital(set.hi[i]))) }
+    }
     if ascii_in_set(set, 105u32) || ascii_in_set(set, 115u32) || ascii_in_set(set, 73u32) || ascii_in_set(set, 83u32) { t.odd_case = true }
     t.sets.push(set)
     t.node(Node { kind: .Set, a: (t.sets.len() - 1).to_u32() })

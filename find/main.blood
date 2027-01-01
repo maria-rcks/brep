@@ -21,7 +21,7 @@ pub fn begins_expression(a: [u8]) -> bool { (a.len > 1 && a[0] == '-') || std.by
 priv fn diagnose(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
     let f: Fault = find_fault(args, from, utf8)
     if f.text.len() > 0 { std.os.write_stderr(f.text); return 1 }
-    std.os.write_stderr("find: unsupported expression, option or locale\n")
+    textlib.complain("unsupported expression, option or locale\n")
     1
 }
 
@@ -48,14 +48,14 @@ priv fn read_args(args: Vec<std.bytes.Bytes>, leading: Leading) -> Plan needs { 
     if expression.files_from is .Some(source) {
         if roots.len() != 0 {
             let t: std.bytes.Bytes = std.bytes.Bytes.new()
-            t.push_str("find: extra operand ")
+            textlib.push_me(mut t); t.push_str("extra operand ")
             textlib.push_quoted(mut t, roots[0], utf8)
-            t.push_str("\nfind: file operands cannot be combined with -files0-from\n")
+            t.push_byte('\n'); textlib.push_me(mut t); t.push_str("file operands cannot be combined with -files0-from\n")
             end_with(t)
         }
         let asks: bool = false
         for c in expression.commands { asks = asks || c.asks }
-        if asks && std.bytes.eq(source, b"-") { end_with(b"find: option -files0-from reading from standard input cannot be combined with -ok, -okdir\n") }
+        if asks && std.bytes.eq(source, b"-") { end_as_me("option -files0-from reading from standard input cannot be combined with -ok, -okdir\n") }
         let quoted: std.bytes.Bytes = std.bytes.Bytes.new()
         if std.bytes.eq(source, b"-") { textlib.push_quoted(mut quoted, b"(standard input)", utf8) } else { textlib.push_quoted(mut quoted, source, utf8) }
         if !std.bytes.eq(source, b"-") {
@@ -70,7 +70,7 @@ priv fn read_args(args: Vec<std.bytes.Bytes>, leading: Leading) -> Plan needs { 
             // Answers and names can't come from one place.
             if asks && is_same_file(fd, 0) {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                t.push_str("find: option -files0-from: standard input must not refer to the same file when combined with -ok, -okdir: ")
+                textlib.push_me(mut t); t.push_str("option -files0-from: standard input must not refer to the same file when combined with -ok, -okdir: ")
                 t.push_bytes(quoted)
                 t.push_byte('\n')
                 end_with(t)
@@ -109,8 +109,8 @@ fn is_same_file(a: i32, b: i32) -> bool needs { std.os.Libc } {
 }
 
 priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
-    let quoted: str = if p.utf8 { "find: \u{2018}standard output\u{2019}: " } else { "find: 'standard output': " }
-    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "find: write error", status: 1, goes_on: true })
+    let quoted: str = if p.utf8 { "\u{2018}standard output\u{2019}: " } else { "'standard output': " }
+    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: quoted, at_end: "write error", status: 1, goes_on: true, named: true })
     let e: Expression = p.expression
     o.stops = e.changes()
     // Before the first folder is opened: with the output closed that may get its number.
@@ -139,7 +139,7 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
             skipped = true
             if p.listed is .Some(from) {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                t.push_str("find: ")
+                textlib.push_me(mut t)
                 t.push_bytes(from)
                 t.push_byte(':')
                 t.push_u64(i + 1)

@@ -244,7 +244,6 @@ priv fn is_both(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-
 /// Goes past `-daystart`, which isn't a test: what is before and behind it is joined as if it weren't there.
 priv fn Expression.pass(mut e: Expression, mut r: Reader) needs { textlib.Sys } {
     while std.bytes.eq(r.word(), b"-daystart") {
-        if r.first is .None { r.first = .Some("-daystart") }
         r.at += 1
         if e.day_start { continue }
         let seconds: [i64; 1] = [e.now.sec]
@@ -338,8 +337,11 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
     r.depth += 1
     if r.depth > 5000 { fail Defer {} }
     let w: Vec<u8> = r.next()?
-    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth") || std.bytes.eq(w, b"-depth") || std.bytes.eq(w, b"-d")
-    if global { if r.first is .Some(first) { e.warn_late(std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }, first) } } else {
+    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth") || std.bytes.eq(w, b"-depth") || std.bytes.eq(w, b"-d") || std.bytes.eq(w, b"-mount") || std.bytes.eq(w, b"-xdev") || std.bytes.eq(w, b"-noleaf") || std.bytes.eq(w, b"-ignore_readdir_race") || std.bytes.eq(w, b"-noignore_readdir_race")
+    // These don't count as an argument that a global option should stand before.
+    let free: bool = false
+    for x in ["-warn", "-nowarn", "-regextype", "-follow"] { free = free || std.bytes.eq(w, std.bytes.of_str(x)) }
+    if global { if r.first is .Some(first) { e.warn_late(std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }, first) } } else if !free {
         r.at -= 1
         r.begin()?
         r.at += 1
@@ -361,7 +363,7 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
             read_date(text, e.now) ?? {
                 e.say()
                 let error: std.bytes.Bytes = std.bytes.Bytes.new()
-                error.push_str("find: I cannot figure out how to interpret ")
+                textlib.push_me(mut error); error.push_str("I cannot figure out how to interpret ")
                 textlib.push_quoted(mut error, text, r.utf8)
                 error.push_str(" as a date or time\n")
                 end_with(error)
@@ -396,7 +398,7 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
             let id: u64 = account_id(if user { e.users } else { e.groups }, text) catch { Defer { .. } => std.u64.MAX }
             if id > 4294967295 {
                 let error: std.bytes.Bytes = std.bytes.Bytes.new()
-                error.push_str(if user { "find: invalid user name or UID argument to -user: " } else { "find: invalid group name or GID argument to -group: " })
+                textlib.push_me(mut error); error.push_str(if user { "invalid user name or UID argument to -user: " } else { "invalid group name or GID argument to -group: " })
                 textlib.push_quoted(mut error, text, r.utf8)
                 error.push_byte('\n')
                 end_with(error)
@@ -413,7 +415,7 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
             e.patterns.push(path_regex(pattern, e.syntax, name == "-iregex", r.utf8) catch { BadPattern { why } => {
                 if why.len() > 0 {
                     let error: std.bytes.Bytes = std.bytes.Bytes.new()
-                    error.push_str("find: failed to compile regular expression '")
+                    textlib.push_me(mut error); error.push_str("failed to compile regular expression '")
                     error.push_bytes(pattern)
                     error.push_str("': ")
                     error.push_str(why)
@@ -457,7 +459,7 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
         "-maxdepth" => { e.max_depth = depth(r.next()?)?; e.add(Term { what: .True }) }
         "-mindepth" => { e.min_depth = depth(r.next()?)?; e.add(Term { what: .True }) }
         "-d" => {
-            if e.typed { e.warnings.push_str("find: warning: the -d option is deprecated; please use -depth instead, because the latter is a POSIX-compliant feature.\n") }
+            if e.typed { textlib.push_me(mut e.warnings); e.warnings.push_str("warning: the -d option is deprecated; please use -depth instead, because the latter is a POSIX-compliant feature.\n") }
             e.depth_first = true
             e.asked_depth = true
             e.add(Term { what: .True })
@@ -506,7 +508,7 @@ priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.s
             let mode: u64 = permission(v[start..], false)?
             let directory: u64 = permission(v[start..], true)?
             if compare is .Less && mode == 0 && directory == 0 {
-                e.warnings.push_str("find: warning: you have specified a mode pattern ")
+                textlib.push_me(mut e.warnings); e.warnings.push_str("warning: you have specified a mode pattern ")
                 e.warnings.push_bytes(v)
                 e.warnings.push_str(" (which is equivalent to /000). The meaning of -perm /000 has now been changed to be consistent with -perm -000; that is, while it used to match no files, it now matches all files.\n")
             }
@@ -558,8 +560,8 @@ pub fn check_path(utf8: bool, asks: bool) needs { std.sys.Env, textlib.Sys } {
             let entry: [u8] = v.view_range(at, end)
             let msg: std.bytes.Bytes = std.bytes.Bytes.new()
             let here: bool = at == end || std.bytes.eq(entry, b".")
-            if here { msg.push_str("find: The current directory") } else {
-                msg.push_str("find: The relative path ")
+            if here { textlib.push_me(mut msg); msg.push_str("The current directory") } else {
+                textlib.push_me(mut msg); msg.push_str("The relative path ")
                 textlib.push_quoted(mut msg, entry, utf8)
             }
             msg.push_str(" is included in the PATH environment variable, which is insecure in combination with the ")
@@ -578,20 +580,20 @@ pub fn check_path(utf8: bool, asks: bool) needs { std.sys.Env, textlib.Sys } {
 }
 
 /// What the original says about a global option behind other arguments.
-priv fn Expression.warn_late(mut e: Expression, option: str, first: str) {
+priv fn Expression.warn_late(mut e: Expression, option: str, first: str) needs { textlib.Sys } {
     if !e.typed { return }
-    e.warnings.push_str("find: warning: you have specified the global option ${option} after the argument ${first}, but global options are not positional, i.e., ${option} affects tests specified before it as well as those specified after it.  Please specify global options before other arguments.\n")
+    textlib.push_me(mut e.warnings); e.warnings.push_str("warning: you have specified the global option ${option} after the argument ${first}, but global options are not positional, i.e., ${option} affects tests specified before it as well as those specified after it.  Please specify global options before other arguments.\n")
 }
 
-priv fn Expression.pattern(mut e: Expression, kind: Test, option: str, text: Vec<u8>, roots: Vec<std.bytes.Bytes>, utf8: bool) -> u64 fails { Defer } {
+priv fn Expression.pattern(mut e: Expression, kind: Test, option: str, text: Vec<u8>, roots: Vec<std.bytes.Bytes>, utf8: bool) -> u64 needs { textlib.Sys } fails { Defer } {
     let fold: bool = kind is .FoldName | .FoldPath | .FoldLink
     if kind is .Name | .FoldName {
         if e.typed && text.len() > 1 && std.bytes.find_byte(text, 0, text.len(), '/') < text.len() {
             let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
-            e.warnings.push_str("find: warning: ${l}${option}${q} matches against basenames only, but the given pattern contains a directory separator (${l}/${q}), thus the expression will evaluate to false all the time.  Did you mean ${l}${if fold { "-iwholename" } else { "-wholename" }}${q}?\n")
+            textlib.push_me(mut e.warnings); e.warnings.push_str("warning: ${l}${option}${q} matches against basenames only, but the given pattern contains a directory separator (${l}/${q}), thus the expression will evaluate to false all the time.  Did you mean ${l}${if fold { "-iwholename" } else { "-wholename" }}${q}?\n")
         }
     } else if (kind is .Path | .FoldPath) && text.len() > 0 && text[text.len() - 1] == '/' && !is_root(text, roots, fold, utf8) {
-        e.warnings.push_str("find: warning: ${option} ")
+        textlib.push_me(mut e.warnings); e.warnings.push_str("warning: ${option} ")
         e.warnings.push_bytes(text)
         e.warnings.push_str(" will not match anything because it ends with /.\n")
     }
@@ -683,7 +685,7 @@ priv fn ago(v: Vec<u8>, unit: f64, from: textlib.TimeSpec, what: str) -> (Compar
     let sec: i64 = if moved >= 9.2e18 || moved <= -9.2e18 { std.i64.MIN } else { moved.to_i64() }
     if (from.sec < sec) != (whole < 0.0) {
         let error: std.bytes.Bytes = std.bytes.Bytes.new()
-        error.push_str("find: arithmetic overflow while converting ")
+        textlib.push_me(mut error); error.push_str("arithmetic overflow while converting ")
         error.push_bytes(digits)
         error.push_str(" ${what} to a number of seconds\n")
         end_with(error)
@@ -699,7 +701,24 @@ pub fn end_with(error: [u8]) needs { textlib.Sys, std.os.Libc } {
     textlib.Sys.exit_now(1)
 }
 
-priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fails { Defer } {
+/// The same for `text`, behind the name that this was started as.
+pub fn end_as_me(text: str) needs { textlib.Sys, std.os.Libc } {
+    textlib.complain(text)
+    textlib.Sys.exit_now(1)
+}
+
+/// And with where to find help.
+pub fn end_with_help(text: str) needs { textlib.Sys, std.os.Libc } {
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    textlib.push_me(mut t)
+    t.push_str(text)
+    t.push_str("Try '")
+    t.push_bytes(textlib.my_name(false))
+    t.push_str(" --help' for more information.\n")
+    end_with(t)
+}
+
+priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> needs { textlib.Sys } fails { Defer } {
     let out: Vec<Piece> = []
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     let i: u64 = 0
@@ -708,7 +727,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
         i += 1
         if b == '\\' {
             if i >= v.len() {
-                warnings.push_str("find: warning: escape ")
+                textlib.push_me(mut warnings); warnings.push_str("warning: escape ")
                 warnings.push_byte(96u8)
                 warnings.push_str("\\' followed by nothing at all\n")
                 text.push_byte('\\')
@@ -736,7 +755,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
                 }
                 '\\' => text.push_byte('\\'),
                 _ => {
-                    warnings.push_str("find: warning: unrecognized escape ")
+                    textlib.push_me(mut warnings); warnings.push_str("warning: unrecognized escape ")
                     warnings.push_byte(96u8)
                     warnings.push_byte('\\')
                     warnings.push_byte(c)
@@ -785,7 +804,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
             'S' => .Sparse, 'Z' => .Context,
             'A' | 'T' | 'C' | 'B' => {
                 if i == v.len() {
-                    warnings.push_str("find: warning: format directive `%")
+                    textlib.push_me(mut warnings); warnings.push_str("warning: format directive `%")
                     warnings.push_byte(c)
                     warnings.push_str("' should be followed by another character\n")
                     text.push_byte('%')
@@ -806,7 +825,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
             'Y' => .TargetKind, 'y' => .Kind,
             'd' => .Depth,
             _ => {
-                warnings.push_str("find: warning: unrecognized format directive ")
+                textlib.push_me(mut warnings); warnings.push_str("warning: unrecognized format directive ")
                 warnings.push_byte(96u8)
                 warnings.push_byte('%')
                 warnings.push_byte(c)

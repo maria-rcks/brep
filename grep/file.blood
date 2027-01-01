@@ -302,7 +302,7 @@ priv fn Search.selected(mut s: Search, c: Settings, m: Matching, mut o: textlib.
         let selected: u64 = 0
         while start < to && s.left > 0 {
             let end: u64 = std.bytes.find_byte(s.buf, start, to, 0u8)
-            let matched: bool = m.find_span(choice, mut s.work, s.buf.view_range(start, end), 0) is .Some(_)
+            let matched: bool = m.takes_record(choice, mut s.work, s.buf.view_range(start, end))
             if matched != c.invert {
                 if s.work.trouble != 0 { break }
                 selected += s.select(c, m, mut o, start, end + 1)

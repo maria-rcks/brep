@@ -11,9 +11,9 @@ priv const ONE: [str; 43] = ["-name", "-iname", "-path", "-wholename", "-ipath",
 
 priv fn is_one_of(w: [u8], list: [str]) -> bool { for x in list { if std.bytes.eq(w, std.bytes.of_str(x)) { return true } }; false }
 
-priv fn wrong(a: str, w: [u8], b: str) -> Fault {
+priv fn wrong(a: str, w: [u8], b: str) -> Fault needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     t.push_str(a)
     t.push_bytes(w)
     t.push_str(b)
@@ -21,9 +21,9 @@ priv fn wrong(a: str, w: [u8], b: str) -> Fault {
     Fault { text: t }
 }
 
-priv fn quoted(a: str, w: [u8], utf8: bool) -> Fault {
+priv fn quoted(a: str, w: [u8], utf8: bool) -> Fault needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     t.push_str(a)
     textlib.push_quoted(mut t, w, utf8)
     t.push_byte('\n')
@@ -59,7 +59,7 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
             // It may have been a pattern that the shell filled in.
             if last.len() > 0 && w.len() > 0 {
                 let there: bool = try { let _ = textlib.stat_path(w)?; true } catch { std.os.Errno { .. } => false }
-                if there { f.text.push_str("find: possible unquoted pattern after predicate `"); f.text.push_bytes(last); f.text.push_str("'?\n") }
+                if there { textlib.push_me(mut f.text); f.text.push_str("possible unquoted pattern after predicate `"); f.text.push_bytes(last); f.text.push_str("'?\n") }
             }
             return f
         }
@@ -83,11 +83,11 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault ne
         if std.bytes.starts_with(w, b"-newer") && w.len() == 8 {
             let x: u8 = w.byte(6)
             let y: u8 = w.byte(7)
-            if x == 'B' || y == 'B' { return wrong("This system does not provide a way to find the birth time of a file.\nfind: invalid predicate `", w, "'") }
+            if x == 'B' || y == 'B' { let f: Fault = wrong("This system does not provide a way to find the birth time of a file.\n", b"", ""); let g: Fault = wrong("invalid predicate `", w, "'"); f.text.truncate(f.text.len() - 1); f.text.push_bytes(g.text); return f }
             if !(x == 'a' || x == 'c' || x == 'm') || !(y == 'a' || y == 'c' || y == 'm' || y == 't') { return wrong("invalid predicate `", w, "'") }
             if i >= args.len() {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                t.push_str("find: The ")
+                textlib.push_me(mut t); t.push_str("The ")
                 textlib.push_quoted(mut t, w, utf8)
                 t.push_str(" test needs an argument\n")
                 return Fault { text: t }
@@ -180,7 +180,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
         }
         if real(d) is .Some(_) { return .Fine }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
-        t.push_str("find: invalid argument `")
+        textlib.push_me(mut t); t.push_str("invalid argument `")
         t.push_bytes(v)
         t.push_str("' to `")
         t.push_bytes(w)
@@ -209,7 +209,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
             if !known {
                 // `D` is a door, which this system hasn't.
                 if v[k] == 'D' { return .Wrong(wrong("", w, " D is not supported because Solaris doors are not supported on the platform find was compiled on.")) }
-                t.push_str("find: Unknown argument to ")
+                textlib.push_me(mut t); t.push_str("Unknown argument to ")
                 t.push_bytes(w)
                 t.push_str(": ")
                 t.push_byte(v[k])
@@ -217,7 +217,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
                 return .Wrong(Fault { text: t })
             }
             for x in seen { if x == v[k] {
-                t.push_str("find: Duplicate file type '")
+                textlib.push_me(mut t); t.push_str("Duplicate file type '")
                 t.push_byte(x)
                 t.push_str("' in the argument list to ")
                 t.push_bytes(w)
@@ -244,7 +244,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
         if std.bytes.eq(w, b"-used") && real(digits) is .Some(_) { return .Fine }
         if std.bytes.eq(w, b"-used") { return .Wrong(wrong("Invalid argument ", v, " to -used")) }
         let line: std.bytes.Bytes = std.bytes.Bytes.new()
-        line.push_str("find: non-numeric argument to ")
+        textlib.push_me(mut line); line.push_str("non-numeric argument to ")
         line.push_bytes(w)
         line.push_str(": ")
         textlib.push_quoted(mut line, v, utf8)
@@ -254,7 +254,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
     if std.bytes.eq(w, b"-regextype") {
         if dialect(v) is .Some(_) { return .Fine }
         let line: std.bytes.Bytes = std.bytes.Bytes.new()
-        line.push_str("find: Unknown regular expression type ")
+        textlib.push_me(mut line); line.push_str("Unknown regular expression type ")
         textlib.push_quoted(mut line, v, utf8)
         line.push_str("; valid types are ")
         for name in ["findutils-default", "ed", "emacs", "gnu-awk", "grep", "posix-awk", "awk", "posix-basic", "posix-egrep", "egrep", "posix-extended", "posix-minimal-basic", "sed"] {
@@ -288,7 +288,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } 
 }
 
 /// `-exec` and its like, `i` being past the word itself.
-priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: bool) -> Option<Fault> {
+priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: bool) -> Option<Fault> needs { textlib.Sys } {
     let from: u64 = i
     let asks: bool = is_one_of(w, ["-ok", "-okdir"])
     while i < args.len() {
@@ -301,7 +301,7 @@ priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: boo
             if args[i - 1].len() != 2 {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
                 let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
-                t.push_str("find: In ${l}")
+                textlib.push_me(mut t); t.push_str("In ${l}")
                 t.push_bytes(w)
                 t.push_str(" ... {} +${q} the ${l}{}${q} must appear by itself, but you specified ")
                 textlib.push_quoted(mut t, args[i - 1], utf8)
@@ -327,7 +327,7 @@ priv const HIDDEN: str = "hidden"
 priv const NO_END: str = "invalid expression; expected to find a ')' but didn't see one. Perhaps you need an extra predicate after '('"
 
 /// The first fault in how tests, operators and parentheses follow each other, from `at` on.
-priv fn list_fault(w: Vec<std.bytes.Bytes>, mut at: u64, depth: u64) -> Option<Fault> {
+priv fn list_fault(w: Vec<std.bytes.Bytes>, mut at: u64, depth: u64) -> Option<Fault> needs { textlib.Sys } {
     // The operator that still needs something behind it.
     let open: Option<std.bytes.Bytes> = .None
     let any: bool = false

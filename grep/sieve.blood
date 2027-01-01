@@ -30,7 +30,7 @@ priv const NO_MORE: u64 = 0xffff_ffff_ffff_fffe
 
 /// None if some pattern has no such piece, or refers back to a group. `all` is the pattern that they make together.
 pub fn Sieve.read(texts: [str], all: Tree, syntax: Syntax, sorts: bool, fold: bool, word: bool, whole_line: bool, utf8: bool) -> Option<Sieve> {
-    if all.captures || all.blind || all.records { return .None }
+    if all.captures || all.blind || all.halved || all.records { return .None }
     let singles: Vec<Single> = []
     let pieces: Vec<(Vec<u8>, u32)> = []
     let plain: std.bytes.Bytes = std.bytes.Bytes.new()

@@ -90,7 +90,7 @@ pub enum Choice { Bytes, Wide, Exact }
 pub fn Matching.new(move tree: Tree, fold: bool, utf8: bool, whole_line: bool) -> Matching needs { textlib.Sys } fails { Defer } {
     if tree.weight(tree.root) > MAX_PROGRAM { fail Defer {} }
     let options: bgrep.Options = base_options(fold, true)
-    let exact_only: bool = tree.records || tree.blind || tree.named_classes || tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
+    let exact_only: bool = tree.records || tree.blind || tree.halved || tree.named_classes || tree.captures || tree.word || (tree.non_ascii && (fold || !utf8))
     if !exact_only && tree.all_literal && !whole_line {
         options.fixed = true
         for l in tree.literals { options.patterns.push(l.clone()) }
@@ -488,6 +488,13 @@ pub fn Matching.span_choice(m: Matching, mut w: MatchWork, line: [u8]) -> Choice
     if m.lines is .Some(_) || m.words is .Some(_) || m.perl is .Some(_) { return .Exact }
     if m.sieve is .Some(s) { if s.begin(mut w.sieve, m, line) { return .Exact } }
     w.ready(m, m.choose(line), true, line.len)
+}
+
+/// Whether the record of `-z` is chosen. Where a match is in it can be seen in another way: for glibc a newline within ends
+/// a line, for GNU grep's own automaton it doesn't.
+pub fn Matching.takes_record(m: Matching, choice: Choice, mut w: MatchWork, text: [u8]) -> bool needs { textlib.Sys, std.os.Libc } {
+    if choice is .Exact && m.perl is .None && m.words is .None && m.lines is .None && !m.tree.captures { return w.exact[0].matches(m.tree, mut w.exact_work[0], text) }
+    m.find_span(choice, mut w, text, 0) is .Some(_)
 }
 
 /// The first match in `line` at or after `from`, as long as it can be.

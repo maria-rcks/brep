@@ -35,7 +35,7 @@ pub struct Visit {
 pub fn Visit.id(v: Visit) -> Option<textlib.FolderId> { match v.stat { .Some(st) => .Some(textlib.FolderId.of(st)), .None => .None } }
 
 /// `path` is a folder on its own way: the one `up` steps below the starting point.
-pub fn loop_text(path: [u8], root_len: u64, up: u64, utf8: bool) -> std.bytes.Bytes {
+pub fn loop_text(path: [u8], root_len: u64, up: u64, utf8: bool) -> std.bytes.Bytes needs { textlib.Sys } {
     let end: u64 = root_len
     if up > 0 {
         if end < path.len && path[end] == '/' { end += 1 }
@@ -43,7 +43,7 @@ pub fn loop_text(path: [u8], root_len: u64, up: u64, utf8: bool) -> std.bytes.By
         end -= 1
     }
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: File system loop detected; ")
+    textlib.push_me(mut t); t.push_str("File system loop detected; ")
     textlib.push_quoted(mut t, path, utf8)
     t.push_str(" is part of the same file system loop as ")
     textlib.push_quoted(mut t, path[..end], utf8)
@@ -83,7 +83,7 @@ pub fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs 
 /// `find: ‘PATH’: what went wrong`
 pub fn trouble(path: [u8], code: i32, utf8: bool) -> std.bytes.Bytes needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     textlib.push_quoted(mut t, path, utf8)
     t.push_str(": ")
     textlib.push_error_text(mut t, code)
@@ -174,7 +174,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             for fs in e.mounts {
                 if fs.id == std.sys.stat_dev(st) { return std.bytes.eq(fs.name, e.texts[t.a].text) }
             }
-            o.message(b"find: file system missing from mount table\n", true)
+            let t: std.bytes.Bytes = std.bytes.Bytes.new(); textlib.push_me(mut t); t.push_str("file system missing from mount table\n"); o.message(t, true)
             false
         }
         .NoUser | .NoGroup => {
@@ -366,7 +366,7 @@ priv fn Visit.formatted(v: Visit, e: Expression, p: Piece, mut data: std.bytes.B
     while true {
         data.resize(at + room, 0)
         let n: i32 = textlib.Sys.format_field(mut data.slice_mut(at, at + room), room, p.text, value, number, ratio)
-        if n < 0 { std.os.write_stderr("find: format conversion failed\n"); textlib.Sys.exit_now(1) }
+        if n < 0 { textlib.complain("format conversion failed\n"); textlib.Sys.exit_now(1) }
         if n.to_u64() < room { data.truncate(at + n.to_u64()); return }
         room = n.to_u64() + 1
     }

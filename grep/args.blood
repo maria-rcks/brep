@@ -433,8 +433,6 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         let twofold: bool = false
         if read is .Some(t) {
             twofold = t.loose && (g.word || g.whole_line) || t.brace && (g.word || c.only_matching || c.paint.on || !g.is_plain())
-            // In the plain C locale it isn't of one mind about `\d` with `-i`.
-            if t.blind && !c.utf8 { fail Defer {} }
         }
         if twofold { read = .None }
         if read is .Some(t) {

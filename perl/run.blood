@@ -178,7 +178,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
     r.fixed = p.begins(root)
     r.spreads = p.spreads(root)
     if p.behind_first(root) is .Some((of, not)) {
-        if r.ones_of(p, of) is .Some(o) {
+        if r.any_of(p, of) is .Some(o) {
             let all: Vec<(u32, u32)> = o.high.clone()
             for c in 0..128u32 { if o.has[c.to_u64()] { all.push((c, c)) } }
             r.sets.push(CharSet.of(all, false, 0x10ffff))

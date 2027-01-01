@@ -77,7 +77,7 @@ What grep, find and rg refuse, each with what it would take. They say so and end
 | More than 20,000 bytes of patterns when one of them isn't plain text, with `-z`, or with `-i` and letters past ASCII | for expressions a way to join what was made of each alone, which 16 and more of them already have: medium |
 | A pattern that isn't UTF-8, or one with a zero byte in it, which only `-f` can bring | patterns as bytes from the command line to the matchers: medium |
 | A repeated group with an anchor in it, as `(^a){2}` or `(\bx)+`, with `-o`, `-w` or colour | glibc misses matches there, and they would have to be missed alike: large, for little |
-| A few patterns that GNU grep reads in two ways, with a back-reference or `-z`; `\d` with `-i` in the C locale | the same, one by one: medium |
+| A few patterns that GNU grep reads in two ways, with a back-reference or `-z`, as a repeat behind `\b` | the same, one by one: medium |
 | `-X` with a kind of awk, which `--help` doesn't mention | find reads those already: small |
 
 **grep -P and rg -P**
@@ -121,6 +121,8 @@ What grep, find and rg refuse, each with what it would take. They say so and end
 
 - grep, `-m` with a number below 0: that means no limit, and here it does with `-v` as well. GNU grep 3.11 then prints a part of the lines, as context.
 - grep, a long list of plain text with `-w`, and with `-o` or in colour: behind a match GNU grep shortens the next ones by too much or passes them over, by mistake. Here they are all found.
+- grep, `-z` with `^` or `$` within a pattern: as in GNU grep, they hold at a newline in the record only where glibc's regex decides, which is in UTF-8 with a class, a range or `[^...]`, and only for a newline that the match takes. With `-w` a few such matches are missed here.
+- grep, two mixtures of patterns: `-i -o -e q -e '\the'`, where GNU grep finds `the` and with `\the` alone doesn't, and `-E -e '{a*' -e '\B'`, where it selects a few more lines than with either. Here both are as with one pattern.
 - grep, `-x` and `-w` together on an empty line: GNU grep takes the line feed for the match with `-o` and in colour.
 - `--help` and `--version` have texts of their own, in find too. The first line of `--version` is the original's, for scripts.
 - grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep. So can `-i` with `ı` or `ſ` and broken UTF-8 in the same line, where a set in brackets may also select another line.

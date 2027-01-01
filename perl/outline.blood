@@ -142,7 +142,7 @@ priv fn Regex.drawn(r: Regex, p: Pattern, root: u32, wide: bool, fold: bool) -> 
 }
 
 /// Whether `n` is one character or another, and then which.
-fn Regex.ones_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
+fn Regex.any_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
     let o: Ones = Ones {}
     match p.nodes[n.to_u64()] {
         .Char { c, fold } => {
@@ -155,17 +155,22 @@ fn Regex.ones_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
             for (a, b) in r.sets[set.to_u64()].ranges { if b >= 128 { o.high.push((if a < 128 { 128u32 } else { a }, b)) } }
         }
         .Dot { .. } | .Cluster => { o.has = [true; 128]; o.high = [(128, if r.utf { 0x10ffff } else { 255 })] }
-        .NewLine => { o.has[13] = true; if !r.plain_ends { o.has[11] = true; o.has[12] = true; o.high = if r.utf { [(0x85, 0x85), (0x2028, 0x2029)] } else { [(0x85, 0x85)] } } }
+        .NewLine => { o.has[10] = true; o.has[13] = true; if !r.plain_ends { o.has[11] = true; o.has[12] = true; o.high = if r.utf { [(0x85, 0x85), (0x2028, 0x2029)] } else { [(0x85, 0x85)] } } }
         .Alt { of } => {
             for k in of {
-                if r.ones_of(p, k) is .Some(x) { for c in 0..128u64 { o.has[c] = o.has[c] || x.has[c] }; for h in x.high { o.high.push(h) } } else { return .None }
+                if r.any_of(p, k) is .Some(x) { for c in 0..128u64 { o.has[c] = o.has[c] || x.has[c] }; for h in x.high { o.high.push(h) } } else { return .None }
             }
         }
-        .List { of } => return if of.len() == 1 { r.ones_of(p, of[0]) } else { .None },
-        .Group { of, .. } | .Plain { of } | .Atomic { of } => return r.ones_of(p, of),
+        .List { of } => return if of.len() == 1 { r.any_of(p, of[0]) } else { .None },
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => return r.any_of(p, of),
         _ => return .None,
     }
-    // No line holds one.
+    .Some(o)
+}
+
+/// The same for what stands in a line, which never holds a newline. The records of `-z` can.
+fn Regex.ones_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
+    let o: Ones = r.any_of(p, n) ?? { return .None }
     o.has[10] = false
     .Some(o)
 }

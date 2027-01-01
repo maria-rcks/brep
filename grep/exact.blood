@@ -38,7 +38,9 @@ pub struct Exact { steps: Vec<Step>, fold: bool, utf8: bool, whole_line: bool, b
     /// Whether it may match nothing wherever it is.
     always: bool = false,
     /// The same, in a pattern for which glibc goes by bytes: without `-i`, classes, ranges and edges of words.
-    bare: bool = false }
+    bare: bool = false,
+    /// Whether `^` can hold at a newline within a record of `-z`, and whether `$` can.
+    inner: bool = false, ends: bool = false }
 
 /// Where one match starts and ends.
 @derive(Copy)
@@ -50,7 +52,15 @@ pub fn Exact.build(t: Tree, fold: bool, utf8: bool, whole_line: bool) -> Exact {
     x.steps.push(Step { op: .Done })
     x.find_starts(t)
     x.always = x.empty && x.passes_freely()
-    x.bare = x.always && !fold && !t.set_kinds().1
+    // glibc goes over a match again when groups can share it in several ways, and then sees no end of a line there.
+    let several: bool = false
+    for n in t.nodes { several = several || n.kind is .Alt | .Repeat }
+    x.inner = t.records
+    x.ends = t.records && !(t.grouped && several)
+    // A set that is repeated no times isn't there for glibc either.
+    let sets: bool = false
+    for s in x.steps { if s.op is .Set && set_kind(t.sets[s.a.to_u64()]).1 { sets = true } }
+    x.bare = x.always && !fold && !sets
     for n in t.nodes { if n.kind is .Edge | .NonEdge | .WordStart | .WordEnd { x.bare = false } }
     x
 }
@@ -200,7 +210,8 @@ priv fn Exact.find_starts(mut x: Exact, t: Tree) {
             }
             .Set => {
                 for c: u32 in 0..128 {
-                    if set_has(t.sets[s.a.to_u64()], c, x.fold, x.utf8) { x.starts[c.to_u64()] = true }
+                    let set: CharSet = t.sets[s.a.to_u64()]
+                    if set_has(set, c, x.fold, x.utf8) || set.capitals.len() > 0 && has_capital(set, c) { x.starts[c.to_u64()] = true }
                 }
                 x.add_high()
             }
@@ -212,6 +223,8 @@ priv fn Exact.add_high(mut x: Exact) { for c: u64 in 128..256 { x.starts[c] = tr
 
 /// The threads alive at one position, each step at most once.
 priv struct Threads { list: Vec<u32>, seen: Vec<u64>, round: u64,
+    /// Behind a `$` that holds only if the newline there is taken next.
+    later: Vec<u32> = [],
     /// Where matches end, for `-w` to judge what follows.
     ends: Vec<u64> = [] }
 
@@ -288,11 +301,25 @@ priv fn check(kind: Kind, line: [u8], at: u64, utf8: bool) -> bool {
     }
 }
 
-/// Adds the thread at `pc` and everything reachable without reading. True if that ends the pattern.
-priv fn Exact.add(x: Exact, mut into: Threads, mut stack: Vec<u32>, pc: u32, line: [u8], at: u64, open: bool) -> bool {
-    let done: bool = false
+/// Adds the thread at `pc` and everything reachable without reading. True if that ends the pattern. `took` says that
+/// glibc reads, and got here over the character before. When that was a newline it takes this for the beginning of a
+/// line, and before one that it goes on to take for the end of one, although it isn't asked to.
+priv fn Exact.add(x: Exact, mut into: Threads, mut stack: Vec<u32>, pc: u32, line: [u8], at: u64, open: bool, regex: bool, took: bool) -> bool {
+    let inner: bool = regex && x.inner
+    into.later.clear()
     stack.clear()
     stack.push(pc)
+    let done: bool = x.follow(mut into, mut stack, line, at, open, inner, inner && took, false)
+    if into.later.len() > 0 {
+        for p in into.later { stack.push(p) }
+        let _ = x.follow(mut into, mut stack, line, at, open, inner, inner && took, true)
+    }
+    done
+}
+
+/// Follows what is on the stack. With `going` only ways that read on count.
+priv fn Exact.follow(x: Exact, mut into: Threads, mut stack: Vec<u32>, line: [u8], at: u64, open: bool, inner: bool, took: bool, going: bool) -> bool {
+    let done: bool = false
     while stack.len() > 0 {
         let p: u32 = stack.pop() ?? NONE
         if p == NONE { break }
@@ -312,7 +339,9 @@ priv fn Exact.add(x: Exact, mut into: Threads, mut stack: Vec<u32>, pc: u32, lin
             }
             .Jump => stack.push(s.a),
             .Check => {
-                if s.kind is .RightClear { into.ends.push(at) }
+                if s.kind is .RightClear && !going { into.ends.push(at) }
+                if s.kind is .LineEnd && inner && x.ends && at < line.len && line[at] == '\n' { if going { stack.push(p + 1u32) } else { into.later.push(p + 1u32) }; continue }
+                if s.kind is .LineStart && took && line[at - 1] == '\n' { stack.push(p + 1u32); continue }
                 if (open && s.kind is .Edge | .WordStart | .WordEnd) || check(s.kind, line, at, x.utf8) { stack.push(p + 1u32) }
             }
             .Done => done = true,
@@ -333,6 +362,14 @@ priv fn fold_char(c: u32) -> u32 {
     if c == 0x131u32 { return 105u32 }
     if c == 0x17fu32 { return 115u32 }
     c
+}
+
+/// The same by [[CharSet.capitals]].
+priv fn has_capital(set: CharSet, v: u32) -> bool {
+    let c: u32 = capital(v)
+    let found: bool = set.classes != 0u32 && lists(CharSet { neg: false, classes: set.classes, lo: [], hi: [] }, c, false)
+    for (lo, hi) in set.capitals { if c >= lo && c <= hi { found = true } }
+    found != set.neg
 }
 
 priv fn set_has(set: CharSet, c: u32, fold: bool, utf8: bool) -> bool {
@@ -366,13 +403,13 @@ fn lists(set: CharSet, c: u32, utf8: bool) -> bool {
 
 /// The end of the longest match that starts exactly at `from`. The search began at `asked`.
 priv fn Exact.longest(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, spans: bool, asked: u64) -> Option<u64> {
+    let regex: bool = spans || x.by_regex
     let best: Option<u64> = .None
     w.now.list.clear()
     w.now.round += 1
     w.now.ends.clear()
     w.next.ends.clear()
-    if x.add(mut w.now, mut w.stack, 0u32, line, from, false) && (!x.whole_line || from == line.len) { best = .Some(from) }
-    let regex: bool = spans || x.by_regex
+    if x.add(mut w.now, mut w.stack, 0u32, line, from, false, regex, false) && (!x.whole_line || from == line.len) { best = .Some(from) }
     let at: u64 = from
     while at < line.len && w.now.list.len() > 0 {
         let (c, width) = char_at(line, at, x.utf8, regex && x.packed)
@@ -386,7 +423,7 @@ priv fn Exact.longest(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64
                 let p: u32 = w.now.list[i]
                 let s: Step = x.steps[p.to_u64()]
                 let ok: bool = x.takes(t, s, v, regex)
-                if ok && x.add(mut w.next, mut w.stack, p + 1u32, line, next, false) { ended = true }
+                if ok && x.add(mut w.next, mut w.stack, p + 1u32, line, next, false, regex, true) { ended = true }
             }
         }
         if ended && (!x.whole_line || next == line.len) { best = .Some(next) }
@@ -427,7 +464,7 @@ pub fn Exact.matches(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool {
 priv fn Exact.accepts(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool {
     if x.passes(t, mut w, line, .Strict) { return true }
     // GNU grep asks glibc only about lines that pass its automaton with the open steps left out.
-    if !x.by_regex || !x.utf8 || !has_past(line) { return false }
+    if !x.by_regex || !x.utf8 || !has_past(line) && !(x.inner && std.bytes.find_byte(line, 0, line.len, '\n') < line.len) { return false }
     x.passes(t, mut w, line, .Open) && x.passes(t, mut w, line, .Regex)
 }
 
@@ -461,7 +498,7 @@ priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View
             w.now.round += 1
         }
         if (at == 0 || !x.whole_line) && (any_start || (at < line.len && x.starts[line[at].to_u64()])) {
-            if x.add(mut w.now, mut w.stack, 0u32, line, at, open) && (!x.whole_line || at == line.len) { return true }
+            if x.add(mut w.now, mut w.stack, 0u32, line, at, open, view is .Regex, false) && (!x.whole_line || at == line.len) { return true }
         }
         if at >= line.len || (x.whole_line && w.now.list.len() == 0) { return false }
         let (c, width) = char_at(line, at, x.utf8, false)
@@ -477,7 +514,7 @@ priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View
                 if !x.takes(t, s, v, view is .Regex) { continue }
                 p + 1u32
             }
-            if x.add(mut w.next, mut w.stack, to, line, next, open) {
+            if x.add(mut w.next, mut w.stack, to, line, next, open, view is .Regex, true) {
                 if !x.whole_line || next == line.len { return true }
             }
         }
@@ -491,10 +528,12 @@ priv fn Exact.passes(x: Exact, t: Tree, mut w: ExactWork, line: [u8], view: View
 @inline
 pub fn Exact.takes(x: Exact, t: Tree, s: Step, v: u32, regex: bool) -> bool {
     match s.op {
-        .Char => if s.b == 1u32 && (regex || x.by_regex) { false } else if x.fold && (x.utf8 || (s.a < 128u32 && v < 128u32)) { same_folded(s.a, v) } else { s.a == v },
+        .Char => if s.b == 1u32 && (regex || x.by_regex && x.utf8) { false } else if x.fold && (x.utf8 || (s.a < 128u32 && v < 128u32)) { same_folded(s.a, v) } else { s.a == v },
         .Any => v < PAST_UNICODE || regex,
         .Set => {
-            set_has(t.sets[s.a.to_u64()], v, x.fold, x.utf8)
+            let set: CharSet = t.sets[s.a.to_u64()]
+            if regex && set.capitals.len() > 0 { return has_capital(set, v) }
+            set_has(set, v, x.fold, x.utf8)
         }
         _ => false,
     }

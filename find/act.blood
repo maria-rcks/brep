@@ -62,7 +62,7 @@ priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, place: Option<textlib.Fo
     if fate.why < 0 { o.message(said("Failed to change directory", 0 - fate.why), c.many) }
     else if fate.why != 0 { o.message(trouble(words[0], fate.why, utf8), c.many) } else if signal != 0 {
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
-        t.push_str("find: ")
+        textlib.push_me(mut t)
         textlib.push_quoted(mut t, words[0], utf8)
         t.push_str(" terminated by signal ")
         t.push_u64(signal.to_u64())
@@ -76,7 +76,7 @@ priv fn start(words: Vec<std.bytes.Bytes>, folder: i32, place: Option<textlib.Fo
 /// happen, and if it does, nothing may run or go in the wrong place.
 priv fn wrong_place(name: [u8], utf8: bool, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     textlib.push_quoted(mut t, name, utf8)
     t.push_str(": lost track of its folder, so nothing more is run or deleted\n")
     o.message(t, true)
@@ -86,7 +86,7 @@ priv fn wrong_place(name: [u8], utf8: bool, mut o: textlib.Out) needs { std.os.L
 /// `find: TEXT: what went wrong`
 pub fn said(text: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     t.push_bytes(text)
     t.push_str(": ")
     textlib.push_error_text(mut t, code)
@@ -195,7 +195,7 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
 /// Ends the process because a call gets too long, as the original does.
 priv fn too_long(why: [u8], p: Pending, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: ")
+    textlib.push_me(mut t)
     t.push_bytes(why)
     t.push_byte('\n')
     o.message(t, true)
@@ -269,7 +269,7 @@ pub fn Visit.delete(v: Visit, utf8: bool, ignore_gone: bool, mut o: textlib.Out)
     }
     if code == 0 || (ignore_gone && code == 2 && v.depth > 0) { return true }
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("find: cannot delete ")
+    textlib.push_me(mut t); t.push_str("cannot delete ")
     textlib.push_quoted(mut t, v.path, utf8)
     t.push_str(": ")
     textlib.push_error_text(mut t, code)

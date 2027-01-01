@@ -14,7 +14,7 @@ priv const SUBJECTS: [(str, str); 9] = [
 
 /// Prints `words` and ends well.
 pub fn tell(words: [u8]) needs { std.os.Libc, textlib.Sys } {
-    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: "find: write error: ", at_end: "find: write error", status: 1, goes_on: false })
+    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: "write error: ", at_end: "write error", status: 1, goes_on: false, named: true })
     o.data.push_bytes(words)
     finish(mut o)
 }
@@ -33,7 +33,7 @@ pub fn read_leading(args: Vec<std.bytes.Bytes>, utf8: bool) -> Leading needs { s
         else if std.bytes.eq(a, b"--") { l.next += 1; break }
         else if std.bytes.eq(a, b"-D") {
             l.next += 1
-            if l.next == args.len() { end_with(b"find: Missing argument after the -D option.\nTry 'find --help' for more information.\n") }
+            if l.next == args.len() { end_with_help("Missing argument after the -D option.\n") }
             read_subjects(args[l.next], utf8)
         }
         else if std.bytes.starts_with(a, b"-O") { read_level(a[2..], utf8) }
@@ -58,14 +58,14 @@ priv fn read_subjects(list: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys }
         for s in SUBJECTS { if std.bytes.eq(s.0, list[at..end]) { there = true } }
         if !there {
             let t: std.bytes.Bytes = std.bytes.Bytes.new()
-            t.push_str("find: Ignoring unrecognised debug flag ")
+            textlib.push_me(mut t); t.push_str("Ignoring unrecognised debug flag ")
             textlib.push_quoted(mut t, list[..first ?? end], utf8)
             t.push_byte('\n')
             std.os.write_stderr(t)
         } else if std.bytes.eq(list[at..end], b"help") { helps = true } else { known = true }
         at = end
     }
-    if first is .None { end_with(b"find: Empty argument to the -D option.\nTry 'find --help' for more information.\n") }
+    if first is .None { end_with_help("Empty argument to the -D option.\n") }
     if helps {
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         t.push_str("Valid arguments for -D:\n")
@@ -77,19 +77,19 @@ priv fn read_subjects(list: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys }
         }
         tell(t)
     }
-    if known { std.os.write_stderr("find: -D has no effect here\n") }
+    if known { textlib.complain("-D has no effect here\n") }
 }
 
 /// `-O`: the order of tests is always that of the original's usual level.
 priv fn read_level(d: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys } {
-    if d.len == 0 { end_with(b"find: The -O option must be immediately followed by a decimal integer\n") }
-    if d[0] < '0' || d[0] > '9' { end_with(b"find: Please specify a decimal number immediately after -O\n") }
+    if d.len == 0 { end_as_me("The -O option must be immediately followed by a decimal integer\n") }
+    if d[0] < '0' || d[0] > '9' { end_as_me("Please specify a decimal number immediately after -O\n") }
     let level: u64 = 0
     let huge: bool = false
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
     for b in d {
         if b < '0' || b > '9' {
-            t.push_str("find: Invalid optimisation level ")
+            textlib.push_me(mut t); t.push_str("Invalid optimisation level ")
             t.push_bytes(d)
             t.push_byte('\n')
             end_with(t)
@@ -103,7 +103,7 @@ priv fn read_level(d: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys } {
         end_with(said(t, 34))
     }
     if level > 65535 {
-        t.push_str("find: Optimisation level ")
+        textlib.push_me(mut t); t.push_str("Optimisation level ")
         t.push_u64(level)
         t.push_str(" is too high.  If you want to find files very quickly, consider using GNU locate.\n")
         end_with(t)

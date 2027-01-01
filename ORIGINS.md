@@ -20,6 +20,7 @@ The same version, by the third author, for the patterns that GNU grep reads in t
 | `src/dfasearch.c` | `kwsmusts`, `GEAcompile`, `EGexecute` | `grep/odd.blood`, and `shorten` and `find` in `grep/exact.blood` |
 | `lib/dfa.c`, from gnulib | `lex`, `atom`, `closure`, `branch`, `regexp`, `dfaparse`, `dfamust`, `dfassbuild`, `dfa_supported`, `dfacomp`, `maybe_disable_superset_dfa`, `addtok_mb` | `grep/odd.blood` |
 | `lib/regcomp.c`, glibc's in gnulib's copy (LGPL-2.1-or-later) | `peek_token`, `parse_reg_exp`, `parse_branch`, `parse_expression`, `parse_sub_exp`, `parse_dup_op` | `grep/odd.blood` |
+| `lib/regexec.c`, likewise | nothing was opened. That it takes a newline for the end of a line only when a match takes it was known, and measured | `Exact.add` in `grep/exact.blood` |
 | `lib/fnmatch_loop.c`, likewise | the rules for sets | `set_after` in `lib/glob.blood` |
 | `lib/exclude.c` | `fnmatch_pattern_has_wildcards`, `unescape_pattern` | `grep/names.blood` |
 
