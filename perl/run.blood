@@ -72,6 +72,8 @@ pub struct Regex {
     fixed: bool = false
     /// Bytes that every match holds.
     pub must: Vec<u8> = []
+    /// The bytes that can stand between the beginning of a match and `must`, where not all can.
+    before: Option<[bool; 256]> = .None
     /// Bytes that every line with a match holds: those, or longer ones that it only looks at.
     pub near: Vec<u8> = []
     /// The run that every match begins with, when it takes one character or more: where it stands, and whether a byte
@@ -81,6 +83,8 @@ pub struct Regex {
     again: u64 = 0
     /// What lies between, where it is a run of characters that the first one can't take.
     gap: Option<u32> = .None
+    /// A match begins with one character that has to come again.
+    echo: Option<Echo> = .None
     /// What can come behind that run, where it gives nothing back.
     follow: Option<[bool; 257]> = .None
     /// Whether nothing asks later where that run began. Where a start further on in it can end, an earlier one can end
@@ -210,9 +214,11 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
             }
         }
     }
+    r.echo = r.echo_at(first)
     let (must, last) = p.needed(root, utf, cased, false)
     let (near, _) = p.needed(root, utf, cased, true)
     if !p.accepts { r.must = must; r.last = last; r.near = near }
+    if r.must.len() > 0 && !r.verbs { r.before = r.ahead_of_text(p, root, r.must) }
     if r.verbs {
         // Where a search begins, and that it does so everywhere, can be seen then.
         r.lead = .None
@@ -220,6 +226,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         r.again = 0
         r.gap = .None
         r.follow = .None
+        r.echo = .None
         r.spreads = false
         r.edge = 0
         r.behind = .None

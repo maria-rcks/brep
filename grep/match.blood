@@ -29,6 +29,8 @@ pub struct Matching {
     words: Option<WordList> = .None
     /// For many patterns, to choose the lines.
     sieve: Option<Sieve> = .None
+    /// For some of a list: how glibc reads broken text, which depends on all of them: [[Exact.by_regex]] and `packed`.
+    reading: Option<(bool, bool)> = .None
     /// The pattern of `-P`, which then does it all.
     perl: Option<perl.Regex> = .None
     /// Whether its outline may choose the lines.
@@ -321,6 +323,7 @@ priv fn MatchWork.has_lazy(mut w: MatchWork, m: Matching) -> bool {
 pub fn MatchWork.use_exact(mut w: MatchWork, m: Matching) -> Choice {
     if w.exact.len() == 0 {
         let matcher: Exact = Exact.build(m.tree, m.fold, m.utf8, m.whole_line)
+        if m.reading is .Some((by_regex, packed)) { matcher.by_regex = by_regex; matcher.packed = packed; matcher.bare = matcher.bare && packed }
         w.exact_work.push(ExactWork.new(matcher))
         if !m.exact_only && !m.tree.edges { w.lazy.push(Lazy.new(matcher, m.tree)) }
         w.exact.push(matcher)

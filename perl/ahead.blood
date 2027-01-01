@@ -152,3 +152,108 @@ fn Regex.group_behind(r: Regex, at: u64) -> u32 {
     }
     NO_SET
 }
+
+/// The bytes that can be taken before `text` in every match, when that stands on its own in the pattern. So from a place
+/// where it comes next, a match can begin only as far back as all bytes are among these.
+fn Regex.ahead_of_text(r: Regex, p: Pattern, root: u32, text: [u8]) -> Option<[bool; 256]> {
+    let n: u32 = root
+    loop {
+        match p.nodes[n.to_u64()] {
+            .Group { of, .. } | .Plain { of } => { n = of },
+            .List { of } => { if of.len() == 1 { n = of[0] } else { break } },
+            _ => return .None,
+        }
+    }
+    let .List { of } = p.nodes[n.to_u64()] else { return .None }
+    let has: [bool; 256] = [false; 256]
+    let i: u64 = 0
+    while i < of.len() {
+        let row: Vec<u8> = []
+        let k: u64 = i
+        while k < of.len() { if p.nodes[of[k].to_u64()] is .Char { c, fold } { if fold && !lone(c, r.cased) { break }; push_char(mut row, c, r.utf); k += 1 } else { break } }
+        if k > i {
+            let at: u64 = std.bytes.find(row, 0, row.len(), text)
+            if at < row.len() {
+                for b in row[..at] { has[b.to_u64()] = true }
+                let many: u64 = 0
+                for b in has { if b { many += 1 } }
+                return if many > 200 { .None } else { .Some(has) }
+            }
+            for b in row { has[b.to_u64()] = true }
+            i = k
+            continue
+        }
+        if !r.takes_of(p, of[i], mut has, 0) { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Adds all bytes that `n` can take. False where there is no saying.
+priv fn Regex.takes_of(r: Regex, p: Pattern, n: u32, mut has: [bool; 256], depth: u64) -> bool {
+    if depth > 200 { return false }
+    match p.nodes[n.to_u64()] {
+        .Empty | .Edge { .. } | .Fail | .Keep | .Look { .. } => return true,
+        .List { of } | .Alt { of } => { for k in of { if !r.takes_of(p, k, mut has, depth + 1) { return false } }; return true },
+        .Repeat { of, .. } | .Group { of, .. } | .Plain { of } | .Atomic { of } => return r.takes_of(p, of, mut has, depth + 1),
+        .Char { .. } | .Set { .. } => {},
+        _ => return false,
+    }
+    let o: Ones = r.any_of(p, n) ?? { return false }
+    for c in 0..128u64 { if o.has[c] { has[c] = true } }
+    for (_, to) in o.high { if to >= 128 { for c in 128..256u64 { has[c] = true }; break } }
+    true
+}
+
+/// As in `(\w)\w*\1`: the character that a match begins with comes again behind a run of `run`, or right behind it
+/// without one. With `last` it is the last one of that run.
+priv struct Echo { run: Option<u32>, last: bool }
+
+fn Regex.echo_at(r: Regex, first: u64) -> Option<Echo> {
+    if first + 4 >= r.ops.len() { return .None }
+    let (save, set, close) = (r.ops[first], r.ops[first + 1], r.ops[first + 2])
+    if !(save.k is .Save && set.k is .Set && close.k is .Close) || close.a != save.a { return .None }
+    let at: u64 = first + 3
+    let run: Option<u32> = .None
+    let op: Op = r.ops[at]
+    if op.k is .Greedy | .Lazy | .Possessive {
+        let o: One = r.ones[op.a.to_u64()]
+        if op.b != 0 || op.c != FOREVER || !(o.k is .Set) { return .None }
+        run = .Some(o.set)
+        at += 1
+    }
+    let again: Op = r.ops[at]
+    if !(again.k is .Ref) || again.b != 0 { return .None }
+    let of: Vec<u32> = r.lists[again.a.to_u64()].clone()
+    if of.len() != 1 || S_GROUPS + of[0] * 2 != close.b { return .None }
+    let last: bool = false
+    // Where a word has to end behind it, all of this is one word, and it can only be the end of that.
+    if run is .Some(g) && at + 1 < r.ops.len() {
+        let end: Op = r.ops[at + 1]
+        last = end.k is .Edge && end.a == 8 && r.within(set.a, g) && r.within(g, r.words)
+    }
+    .Some(Echo { run, last })
+}
+
+/// Whether all characters of set `a` are in `b`.
+priv fn Regex.within(r: Regex, a: u32, b: u32) -> bool {
+    let k: u64 = 0
+    let all: Vec<(u32, u32)> = r.sets[b.to_u64()].ranges.clone()
+    for (from, to) in r.sets[a.to_u64()].ranges {
+        while k < all.len() && all[k].1 < from { k += 1 }
+        if k == all.len() || all[k].0 > from || all[k].1 < to { return false }
+    }
+    true
+}
+
+/// Whether the character at `at` comes again where it has to.
+@inline
+fn Regex.echoes(r: Regex, e: Echo, d: [u8], at: u64) -> bool {
+    let n: u64 = char_of(d, at, r.utf).1
+    let from: u64 = at + n
+    let .Some(set) = e.run else { return from + n <= d.len && d[from] == d[at] && (n == 1 || std.bytes.eq(d[at..from], d[from..from + n])) }
+    let end: u64 = r.run_end(set, d, from)
+    if e.last { return end >= from + n && d[end - 1] == d[from - 1] && (n == 1 || std.bytes.eq(d[at..from], d[end - n..end])) }
+    for i in from..std.num.min(end + 1, d.len) { if d[i] == d[at] { return true } }
+    false
+}

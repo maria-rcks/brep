@@ -422,7 +422,7 @@ priv fn twins(a: u32, b: u32, utf: bool) -> bool {
 }
 
 /// Behind the last character in a row from `at` on that is in the set.
-priv fn Regex.run_end(r: Regex, set: u32, d: [u8], at: u64) -> u64 {
+fn Regex.run_end(r: Regex, set: u32, d: [u8], at: u64) -> u64 {
     let low: [u64; 4] = r.sets[set.to_u64()].low
     let i: u64 = at
     while i < d.len {
@@ -445,13 +445,24 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
     w.dead.renew()
     w.lead_end = 0
     if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
-    if r.must.len() > 0 && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
+    if r.must.len() > 0 && r.before is .None && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
     if r.last.len() > 0 && std.bytes.find(d, from, d.len, r.last) == d.len { return .None }
     if r.verbs { return r.exec_verbs(mut w, d, from, begins, ends) }
     let at: u64 = from
     // The edge of a word at the beginning is seen to here.
     let first: u64 = if r.edge != 0 { 1 } else { 0 }
+    // Where `must` comes next, unless that is behind already.
+    let text: u64 = 0
+    let looked: bool = false
     loop {
+        if r.before is .Some(has) && (!looked || at > text) {
+            text = std.bytes.find(d, at, d.len, r.must)
+            looked = true
+            if text >= d.len { return .None }
+            let back: u64 = text
+            while back > at && has[d[back - 1].to_u64()] { back -= 1 }
+            at = back
+        }
         if r.choosy {
             while at < d.len && !r.first[d[at].to_u64()] { at += 1 }
             if at == d.len { return .None }
@@ -493,6 +504,14 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
                 if r.fixed || at >= d.len { return .None }
                 at += 1
                 if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+                continue
+            }
+        }
+        if r.echo is .Some(e) {
+            if at >= d.len { return .None }
+            if !r.echoes(e, d, at) {
+                if r.fixed { return .None }
+                at += char_of(d, at, r.utf).1
                 continue
             }
         }
