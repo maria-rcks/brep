@@ -58,6 +58,17 @@ Where it stands: [all tests](numbers.md). Next, the furthest behind first:
 - behind bgrep in many small files, in two names, in patterns without fixed text and in words with an umlaut, and behind bfd in finding by name. All on 4 cores, by 10 to 40% in the last run, and level or ahead in others.
 - level with both on one core. Nine tenths of the time there are the kernel's, and the programs make nearly the same calls.
 
+With Blood 0.0.30 one row of `-P` got slower, and it stays: `grep -P -c '\{[^{}]*\{[^{}]*\}[^{}]*\}'` over 16 MB of `grep/*.blood`, repeated, takes 8.1 ms of processor time. The same source built with 0.0.28 takes 6.2 ms. GNU grep took 19 ms in an earlier run. On January 1 the cause was looked for in Blood's `regex` package, where a profile had pointed, and it isn't there:
+
+| Same text, same pattern | 0.0.28 | 0.0.30 |
+|---|---|---|
+| the package alone, `Matcher.find_bytes_at` over 11 MB with 10,600 matches | 132 ms | 132 ms |
+| Blood's own `bgrep -j1 -c` | 5.0 ms | 5.2 ms |
+| this grep | 6.2 ms | 8.1 ms |
+| this grep on 16 MB of Blood's own sources instead | 5.6 ms | 5.7 ms |
+
+So there is no small case to hand on: made-up text with braces at any distance shows nothing either.
+
 Six traps:
 
 - Both hand calls to the original when `LANGUAGE` is set. A profile then shows GNU's program. Run with `env -i LC_ALL=C.UTF-8`.
