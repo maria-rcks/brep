@@ -120,6 +120,8 @@ pub struct Regex {
     memory: bool = false
     /// For [[Regex.outline]], unless it has verbs.
     source: Option<Source> = .None
+    /// See straight.blood.
+    straight: bool = false
     /// Whether a run gives nothing back where PCRE2 thinks that what follows can't be in it.
     greedy: bool = false
 }
@@ -232,6 +234,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         r.behind = .None
         if p.everywhere { r.choosy = false }
     }
+    r.straight = r.is_straight()
     if !p.verbs && !p.accepts { r.source = .Some(Source { pattern: move p, root }) }
     r
 }

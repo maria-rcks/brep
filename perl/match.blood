@@ -48,8 +48,8 @@ priv fn Work.cut(mut w: Work, height: u64) {
 }
 
 @inline
-priv fn Regex.word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.words.to_u64()].has(char_of(d, at, r.utf).0) }
-priv fn Regex.plain_word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.plain_words.to_u64()].has(char_of(d, at, r.utf).0) }
+fn Regex.word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.words.to_u64()].has(char_of(d, at, r.utf).0) }
+fn Regex.plain_word_at(r: Regex, d: [u8], at: u64) -> bool { at < d.len && r.sets[r.plain_words.to_u64()].has(char_of(d, at, r.utf).0) }
 
 /// Tries at `start`, beginning with operation `first`. `begins` and `ends` tell whether `^` and `$` hold at the ends of `d`.
 priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], first: u64, start: u64, search: u64, begins: bool, ends: bool) -> Found {
@@ -204,28 +204,9 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], first: u64, start: u64, se
                 next = r.leave(mut w)
             }
             .There => ok = s.to_i64() == w.slots[op.a.to_u64()],
-            .Edge => {
-                ok = match op.a {
-                    0 => s == 0,
-                    1 => s == d.len,
-                    2 => s == d.len || (s + 1 == d.len && d[s] == '\n'),
-                    3 => s == 0 && begins,
-                    4 => s == d.len && ends,
-                    5 => (s == 0 && begins) || (s > 0 && s < d.len && d[s - 1] == '\n'),
-                    6 => if s < d.len { d[s] == '\n' } else { ends },
-                    7 => s == search,
-                    10 | 11 => ((s > 0 && r.plain_word_at(d, before(d, s, utf))) != r.plain_word_at(d, s)) == (op.a == 10),
-                    _ => ((s > 0 && r.word_at(d, before(d, s, utf))) != r.word_at(d, s)) == (op.a == 8),
-                }
-            }
-            .NewLine => {
-                // Taken whole or not at all.
-                if s >= d.len { ok = false } else {
-                    let (c, n) = char_of(d, s, utf)
-                    if c == 13 && s + 1 < d.len && d[s + 1] == '\n' { s += 2 }
-                    else if c == 10 || c == 13 || !r.plain_ends && ((c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029) { s += n } else { ok = false }
-                }
-            }
+            .Edge => ok = r.holds(op.a, d, s, search, begins, ends),
+            // Taken whole or not at all.
+            .NewLine => { let to: u64 = r.behind_line(d, s); if to == s { ok = false } else { s = to } }
             .Ref => {
                 let group: Option<u32> = .None
                 for g in r.lists[op.a.to_u64()] { if w.is_set(g) { group = .Some(g); break } }
@@ -494,6 +475,8 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
         }
         if r.edge != 0 && ((at > 0 && r.word_at(d, before(d, at, r.utf))) != r.word_at(d, at)) != (r.edge == 8) {
             if at >= d.len { return .None }
+            // Within a word there is no edge before its end.
+            if r.edge == 8 && r.word_at(d, at) { at = r.run_end(r.words, d, at); continue }
             at += 1
             if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
             continue
@@ -515,7 +498,7 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
                 continue
             }
         }
-        match r.run(mut w, d, first, at, from, begins, ends) {
+        match if r.straight { r.pass(d, first, at, from, begins, ends, w.lead_end) } else { r.run(mut w, d, first, at, from, begins, ends) } {
             .None => {}
             x => return x,
         }

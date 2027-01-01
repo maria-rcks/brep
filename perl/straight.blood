@@ -1,0 +1,89 @@
+/// Patterns without a choice. Where nothing can be taken in another way, there is nothing to remember, and one pass over
+/// the operations tells whether a match begins at a place.
+namespace perl
+
+/// Whether no operation leaves another way open or asks what an earlier one noted down.
+fn Regex.is_straight(r: Regex) -> bool {
+    if r.verbs { return false }
+    for o in r.ops {
+        let plain: bool = match o.k {
+            .Lit | .Set | .Dot | .All | .Edge | .NewLine | .Possessive | .Save | .Close | .Mark | .Fail | .Match => true,
+            .Greedy => o.b == o.c || r.ones[o.a.to_u64()].then == NONE,
+            _ => false,
+        }
+        if !plain { return false }
+    }
+    true
+}
+
+@inline
+fn Regex.holds(r: Regex, edge: u32, d: [u8], s: u64, search: u64, begins: bool, ends: bool) -> bool {
+    match edge {
+        0 => s == 0,
+        1 => s == d.len,
+        2 => s == d.len || (s + 1 == d.len && d[s] == '\n'),
+        3 => s == 0 && begins,
+        4 => s == d.len && ends,
+        5 => (s == 0 && begins) || (s > 0 && s < d.len && d[s - 1] == '\n'),
+        6 => if s < d.len { d[s] == '\n' } else { ends },
+        7 => s == search,
+        10 | 11 => ((s > 0 && r.plain_word_at(d, before(d, s, r.utf))) != r.plain_word_at(d, s)) == (edge == 10),
+        _ => ((s > 0 && r.word_at(d, before(d, s, r.utf))) != r.word_at(d, s)) == (edge == 8),
+    }
+}
+
+/// Behind a `\R` at `s`, or `s` itself where there is none.
+@inline
+fn Regex.behind_line(r: Regex, d: [u8], s: u64) -> u64 {
+    if s >= d.len { return s }
+    let (c, n) = char_of(d, s, r.utf)
+    if c == 13 && s + 1 < d.len && d[s + 1] == '\n' { return s + 2 }
+    if c == 10 || c == 13 || !r.plain_ends && ((c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029) { s + n } else { s }
+}
+
+/// [[Regex.run]] for such a pattern. `lead_end` is where the run ends that it begins with, if `start` is before that.
+@inline(never)
+fn Regex.pass(r: Regex, d: [u8], first: u64, start: u64, search: u64, begins: bool, ends: bool, lead_end: u64) -> Found {
+    let s: u64 = start
+    let lead: u64 = if r.lead is .Some(l) { if start < lead_end { l.0 + 1 } else { 0 } } else { 0 }
+    let pc: u64 = first
+    loop {
+        let op: Op = r.ops[pc]
+        pc += 1
+        match op.k {
+            .Lit => {
+                let n: u64 = op.b.to_u64()
+                if s + n > d.len { return .None }
+                let a: u64 = op.a.to_u64()
+                for i in 0..n { if d[s + i] != r.lits[a + i] { return .None } }
+                s += n
+            }
+            .Set => { if s >= d.len { return .None }; let (c, n) = char_of(d, s, r.utf); if !r.sets[op.a.to_u64()].has(c) { return .None }; s += n }
+            .Dot => { if s >= d.len || d[s] == '\n' { return .None }; s += char_of(d, s, r.utf).1 }
+            .All => { if s >= d.len { return .None }; s += char_of(d, s, r.utf).1 }
+            .NewLine => { let to: u64 = r.behind_line(d, s); if to == s { return .None }; s = to }
+            .Greedy | .Possessive => {
+                if pc == lead { s = lead_end; continue }
+                let o: One = r.ones[op.a.to_u64()]
+                if op.c == FOREVER && op.b <= 1 && o.k is .Set {
+                    let to: u64 = r.run_end(o.set, d, s)
+                    if op.b == 1 && to == s { return .None }
+                    s = to
+                    continue
+                }
+                let many: u32 = 0
+                while many < op.c && s < d.len {
+                    let (c, n) = char_of(d, s, r.utf)
+                    if !r.fits(o, c) { break }
+                    s += n
+                    many += 1
+                }
+                if many < op.b { return .None }
+            }
+            .Edge => if !r.holds(op.a, d, s, search, begins, ends) { return .None },
+            .Match => return .At { from: start, to: s },
+            .Fail => return .None,
+            _ => {}
+        }
+    }
+}
