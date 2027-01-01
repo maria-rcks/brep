@@ -8,5 +8,6 @@
 | Unicode data in Blood's libraries, Unicode, Inc. | [Unicode License](licenses/unicode.txt) | the same |
 | PCRE2, University of Cambridge | [BSD](licenses/pcre2-BSD.txt) | the reader of `perl/` follows its source, and its answers gave `perl/tables.blood`, see [ORIGINS.md](ORIGINS.md) |
 | [bq](https://github.com/maria-rcks/bq), maria-rcks | MIT, the text is the one of [bproc](licenses/bproc-MIT.txt) | the matcher in `perl/` began from its |
+| [bcore](https://github.com/maria-rcks/bcore), maria-rcks | MIT, the same text | `find/date.blood` is its reader of dates |
 | [bproc](https://github.com/maria-rcks/bproc), maria-rcks | [MIT](licenses/bproc-MIT.txt) | how `start.c` finds the original is written after it |
 | musl | [MIT](licenses/musl-MIT.txt) | linked into the finished programs |

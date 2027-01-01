@@ -33,7 +33,7 @@ def worker(job):
             else: args = ['n'] + r.choice([[], ['!']]) + [r.choice(['-name', '-iname', '-path', '-ipath']), r.choice([p, p, '*' + p, p + '*', '?' + p, p + bracket(r)])]
             if args[-2] in ('-path', '-ipath'): args[-1] = 'n/' + args[-1]
             a, b = (subprocess.run([tool] + args, executable=x, cwd=d, capture_output=True, env={'LC_ALL': lc, 'PATH': '/usr/bin:/bin'}, timeout=20) for x in (real, ours)); a, b = ((x.returncode, x.stdout, x.stderr) for x in (a, b))
-            if b"can't do this itself" in b[2]: st['ours says it can not'] += 1
+            if b"can't do this itself" in b[2] or b'unsupported' in b[2]: st['ours says it can not'] += 1
             elif a == b: st['the same' + (', refused' if a[2] else '')] += 1
             else: bad.append((args, lc, a, b))
     return bad, st

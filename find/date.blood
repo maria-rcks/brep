@@ -1,0 +1,871 @@
+/// Dates in words, for `-newermt` and its like, as GNU's `date -d` takes them.
+///
+/// From `src/date.blood` of bcore (MIT, by the same owner). The zones are read here and not by the C library: musl and glibc
+/// don't agree on the time before the first change in a zone's file, nor on names that lead to none.
+namespace gnufind
+
+priv const DATE_DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const DATE_MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+priv fn own(d: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(d.len())
+    b.push_bytes(d)
+    b
+}
+
+/// Where the digits from `from` on end.
+priv fn digits_end(w: [u8], from: u64) -> u64 {
+    let i = from
+    while i < w.len() && w[i] >= '0' && w[i] <= '9' { i += 1 }
+    i
+}
+
+/// The moment that `text` means, in the zone of this system. What it doesn't say is as `now`.
+pub fn read_date(text: [u8], now: textlib.TimeSpec) -> Option<textlib.TimeSpec> needs { std.sys.Env, std.os.Libc } {
+    let zone = zone_load(std.os.env_bytes("TZ"))
+    let at = date_read(text, zone, std.os.Timespec { sec: now.sec, nsec: now.nsec })?
+    .Some(textlib.TimeSpec { sec: at.sec, nsec: at.nsec })
+}
+
+/// How far from UTC, in summer or not, and under which name.
+@derive(Copy)
+priv struct ZoneKind { offset: i64, summer: bool, from: u64, to: u64 }
+
+/// When a year's change is: `M` month, week and day, `J` a day that never counts February 29, or `0` one that does. And the second of that day.
+@derive(Copy)
+priv struct ZoneDay { kind: u8 = 0, month: i64 = 0, week: i64 = 0, day: i64 = 0, time: i64 = 7200 }
+
+priv struct Zone {
+    names: std.bytes.Bytes, kinds: Vec<ZoneKind> = [], times: Vec<i64> = [], picks: Vec<u8> = []
+    /// What holds after the last change: one kind, or two and the days between them.
+    rule: bool = false, winter: ZoneKind = ZoneKind { offset: 0, summer: false, from: 0, to: 0 }, summer: Option<ZoneKind> = .None
+    starts: ZoneDay = ZoneDay {}, ends: ZoneDay = ZoneDay {}
+}
+
+/// The zone that `TZ` names, or that of the system without it.
+priv fn zone_load(tz: Option<std.bytes.Bytes>) -> Zone needs { std.sys.Env, std.os.Libc } {
+    let z = Zone { names: std.bytes.Bytes.new() }
+    let path = own(b"/etc/localtime")
+    if tz is .Some(v) {
+        let name = own(if v.len() > 0 && v.byte(0) == ':' { v.view_range(1, v.len()) } else { v.view_of() })
+        // glibc's own choices for no name at all.
+        if name.len() == 0 { name = own(if v.len() == 0 { "Universal" } else { "UTC" }) }
+        path = own(b"")
+        if name.byte(0) != '/' {
+            path = own(b"/usr/share/zoneinfo")
+            if std.os.env_bytes("TZDIR") is .Some(d) && d.len() > 0 { path = d.clone() }
+            path.push_byte('/')
+        }
+        path.push_bytes(name)
+        if zone_file(path, mut z) { return z }
+        z = Zone { names: std.bytes.Bytes.new() }
+        zone_rule(name, mut z)
+        z.rule = true
+        if z.summer is .Some(k) && std.bytes.find_byte(name, 0, name.len(), ',') == name.len() { zone_usual(k, mut z) }
+        return z
+    }
+    if !zone_file(path, mut z) { zone_rule(b"UTC0", mut z); z.rule = true }
+    z
+}
+
+/// Two names and no days to change at: the system's usual changes in the past, at the same time on these clocks.
+priv fn zone_usual(summer: ZoneKind, mut z: Zone) needs { std.sys.Env, std.os.Libc } {
+    let other = Zone { names: std.bytes.Bytes.new() }
+    if !zone_file(b"/usr/share/zoneinfo/posixrules", mut other) { return }
+    z.kinds = [z.winter, summer]
+    let before = other.kinds[0].offset
+    let shown = z.winter.offset
+    for k in 0..other.times.len() {
+        let next = other.kinds[other.picks[k].to_u64()]
+        z.times.push(other.times[k] + before - (if k == 0 { before } else { shown }))
+        z.picks.push(if next.summer { 1 } else { 0 })
+        before = next.offset
+        shown = if next.summer { summer.offset } else { z.winter.offset }
+    }
+}
+
+/// Reads a file as RFC 8536 has it: a header with six counts and a block with times of 32 bits, then both again with 64, and a rule.
+priv fn zone_file(path: [u8], mut z: Zone) -> bool needs { std.sys.Env, std.os.Libc } {
+    let st: Option<std.sys.CStat> = try { .Some(textlib.stat_path(path)?) } catch { std.os.Errno { .. } => .None }
+    if st is .None { return false }
+    let data = textlib.read_list(path) catch { std.os.Errno { .. } => return false }
+    let d: [u8] = data.view_of()
+    if d.len() < 44 || !std.bytes.starts_with(d, b"TZif") { return false }
+    let at: u64 = 0
+    let wide: u64 = 4
+    if d[4] >= '2' {
+        at = 44 + date_big(d, 20, 4) + date_big(d, 24, 4) + date_big(d, 28, 4) * 8 + date_big(d, 32, 4) * 5 + date_big(d, 36, 4) * 6 + date_big(d, 40, 4)
+        wide = 8
+        if d.len() < at + 44 || !std.bytes.starts_with(d[at..], b"TZif") { return false }
+    }
+    let marks = date_big(d, at + 20, 4) + date_big(d, at + 24, 4)
+    let leaps = date_big(d, at + 28, 4)
+    let changes = date_big(d, at + 32, 4)
+    let kinds = date_big(d, at + 36, 4)
+    let letters = date_big(d, at + 40, 4)
+    let times = at + 44
+    let picks = times + changes * wide
+    let table = picks + changes
+    let names = table + kinds * 6
+    let end = names + letters + leaps * (wide + 4) + marks
+    if kinds == 0 || d.len() < end { return false }
+    z.names.push_bytes(d[names..names + letters])
+    for k in 0..kinds {
+        let from = d[table + k * 6 + 5].to_u64()
+        if from > letters { return false }
+        z.kinds.push(ZoneKind { offset: date_signed(d, table + k * 6, 4), summer: d[table + k * 6 + 4] != 0, from, to: std.bytes.find_byte(z.names, from, letters, 0) })
+    }
+    for k in 0..changes {
+        if d[picks + k].to_u64() >= kinds { return false }
+        z.times.push(date_signed(d, times + k * wide, wide))
+        z.picks.push(d[picks + k])
+    }
+    if wide == 8 && end + 2 < d.len() && d[end] == '\n' {
+        let stop = std.bytes.find_byte(d, end + 1, d.len(), '\n')
+        if stop > end + 1 { zone_rule(d[end + 1..stop], mut z); z.rule = true }
+    }
+    true
+}
+
+/// `EST5EDT,M3.2.0,M11.1.0` and the like. What is wrong in it counts as not being there.
+priv fn zone_rule(text: [u8], mut z: Zone) {
+    let i: u64 = 0
+    let winter = zone_name(text, mut i, mut z)
+    let offset: i64 = 0
+    let known = winter.1 > winter.0 && zone_offset(text, mut i, 24, mut offset)
+    z.winter = ZoneKind { offset: -offset, summer: false, from: winter.0, to: winter.1 }
+    if !known || i >= text.len() { return }
+    let summer = zone_name(text, mut i, mut z)
+    if summer.1 == summer.0 { return }
+    let ahead = offset - 3600
+    let _ = zone_offset(text, mut i, 24, mut ahead)
+    z.summer = .Some(ZoneKind { offset: -ahead, summer: true, from: summer.0, to: summer.1 })
+    z.starts = ZoneDay { kind: 'M', month: 3, week: 2, day: 0 }
+    z.ends = ZoneDay { kind: 'M', month: 11, week: 1, day: 0 }
+    if i < text.len() && text[i] == ',' {
+        i += 1
+        if zone_day(text, mut i) is .Some(a) && i < text.len() && text[i] == ',' {
+            i += 1
+            if zone_day(text, mut i) is .Some(b) { z.starts = a; z.ends = b }
+        }
+    }
+}
+
+/// Three letters or more, or anything between `<` and `>`. Answers where in the names it went.
+priv fn zone_name(text: [u8], mut i: u64, mut z: Zone) -> (u64, u64) {
+    let from = i
+    let to = i
+    if i < text.len() && text[i] == '<' {
+        from = i + 1
+        to = std.bytes.find_byte(text, from, text.len(), '>')
+        i = if to < text.len() { to + 1 } else { to }
+    } else {
+        while i < text.len() && (text[i] | 32) >= 'a' && (text[i] | 32) <= 'z' { i += 1 }
+        to = i
+        if to - from < 3 { to = from }
+    }
+    let at = z.names.len()
+    z.names.push_bytes(text[from..to])
+    let end = z.names.len()
+    z.names.push_byte(0)
+    (at, end)
+}
+
+/// `[+-]hh[:mm[:ss]]` in seconds, with `most` hours at the most.
+priv fn zone_offset(text: [u8], mut i: u64, most: i64, mut out: i64) -> bool {
+    let k = i
+    let minus = k < text.len() && text[k] == '-'
+    if k < text.len() && (text[k] == '-' || text[k] == '+') { k += 1 }
+    let total: i64 = 0
+    let unit: i64 = 3600
+    let parts: u64 = 0
+    while parts < 3 {
+        let e = digits_end(text, k)
+        if e == k || e > k + 3 { break }
+        let n = date_number_at(text, k, e)
+        total += (if parts == 0 && n > most { most } else { n }) * unit
+        unit = unit / 60
+        parts += 1
+        k = e
+        if k + 1 < text.len() && text[k] == ':' && text[k + 1] >= '0' && text[k + 1] <= '9' { k += 1 } else { break }
+    }
+    if parts == 0 { return false }
+    out = if minus { -total } else { total }
+    i = k
+    true
+}
+
+priv fn date_number_at(text: [u8], from: u64, to: u64) -> i64 {
+    let v: i64 = 0
+    for b in text[from..to] { v = v * 10 + (b - '0').to_i64() }
+    v
+}
+
+priv fn zone_day(text: [u8], mut i: u64) -> Option<ZoneDay> {
+    let d = ZoneDay { kind: '0' }
+    if i < text.len() && text[i] == 'M' {
+        d.kind = 'M'
+        i += 1
+        let e = digits_end(text, i)
+        if e == i || e > i + 2 || e >= text.len() || text[e] != '.' { return .None }
+        d.month = date_number_at(text, i, e)
+        i = e + 1
+        e = digits_end(text, i)
+        if e != i + 1 || e >= text.len() || text[e] != '.' { return .None }
+        d.week = date_number_at(text, i, e)
+        i = e + 1
+        e = digits_end(text, i)
+        if e != i + 1 { return .None }
+        d.day = date_number_at(text, i, e)
+        i = e
+        if d.month < 1 || d.month > 12 || d.week < 1 || d.week > 5 || d.day > 6 { return .None }
+    } else {
+        if i < text.len() && text[i] == 'J' { d.kind = 'J'; i += 1 }
+        let e = digits_end(text, i)
+        if e == i || e > i + 3 { return .None }
+        d.day = date_number_at(text, i, e)
+        i = e
+        if d.day > 365 || d.kind == 'J' && d.day == 0 { return .None }
+    }
+    if i < text.len() && text[i] == '/' {
+        i += 1
+        let t: i64 = 0
+        if !zone_offset(text, mut i, 167, mut t) { return .None }
+        d.time = t
+    }
+    .Some(d)
+}
+
+/// The second of a year's change, counted as if its clock were UTC.
+priv fn zone_change(year: i64, d: ZoneDay) -> i64 {
+    let first = date_days(year, 1, 1)
+    if d.kind == 'J' { return (first + d.day - 1 + (if d.day >= 60 && date_year_days(year) == 366 { 1 } else { 0 })) * 86400 + d.time }
+    if d.kind != 'M' { return (first + d.day) * 86400 + d.time }
+    let month = date_days(year, d.month, 1)
+    let weekday = (month % 7 + 11) % 7
+    let day = month + (d.day - weekday + 7) % 7 + (d.week - 1) * 7
+    let next = if d.month == 12 { date_days(year + 1, 1, 1) } else { date_days(year, d.month + 1, 1) }
+    while day >= next { day -= 7 }
+    day * 86400 + d.time
+}
+
+/// What holds at a moment.
+priv fn zone_at(z: Zone, at: i64) -> ZoneKind {
+    let n = z.times.len()
+    if n > 0 && at < z.times[0] || n == 0 && !z.rule {
+        // Before the first change it is winter.
+        for k in z.kinds { if !k.summer { return k } }
+        return z.kinds[0]
+    }
+    if n == 0 || at >= z.times[n - 1] && z.rule {
+        let .Some(summer) = z.summer else { return z.winter }
+        let year = date_civil((at + z.winter.offset).div_floor(86400)).0
+        // Rules begin in 1970: before that it is as it was when they did.
+        if year < 1970 { year = 1970 }
+        let from = zone_change(year, z.starts) - z.winter.offset
+        let to = zone_change(year, z.ends) - summer.offset
+        let inside = if from < to { at >= from && at < to } else { at >= from || at < to }
+        return if inside { summer } else { z.winter }
+    }
+    let lo: u64 = 0
+    let hi = n
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if z.times[mid] <= at { lo = mid } else { hi = mid }
+    }
+    z.kinds[z.picks[lo].to_u64()]
+}
+
+/// The moment at which clocks in the zone show `flat`, which is counted as if they showed UTC. Of two it is the one that
+/// comes out when the clock is first taken for UTC: the earlier one west of Greenwich, the later one east of it. `summer` is 1 or 0 to
+/// have it in summer time or not. `None` if there is no such moment.
+priv fn zone_find(z: Zone, flat: i64, summer: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    let guess = flat
+    for _k in 0..4 {
+        let k = zone_at(z, guess)
+        if guess + k.offset == flat && (summer < 0 || (summer == 1) == k.summer) { return .Some(guess) }
+        guess = flat - k.offset
+    }
+    for near in [flat - 129600, flat + 129600, flat - 40000, flat + 40000] {
+        let at = flat - zone_at(z, near).offset
+        let k = zone_at(z, at)
+        if at + k.offset != flat || summer >= 0 && (summer == 1) != k.summer { continue }
+        if best is .Some(b) && b <= at { continue }
+        best = .Some(at)
+    }
+    best
+}
+
+/// The same for a clock that need not have shown this: then as if the change hadn't been. With `summer` it reads the clock as one that
+/// is in summer time or not, though the day itself may not be.
+priv fn zone_near(z: Zone, flat: i64, summer: i64, first: i64) -> i64 {
+    // `first` is the distance from UTC to try first.
+    let k = zone_at(z, flat - first)
+    if k.offset == first && (summer < 0 || (summer == 1) == k.summer) { return flat - first }
+    if zone_find(z, flat, summer) is .Some(at) { return at }
+    if summer >= 0 {
+        for week in 1..444i64 {
+            for near in [flat - week * 604_800, flat + week * 604_800] {
+                let k = zone_at(z, near)
+                if (summer == 1) == k.summer { return flat - k.offset }
+            }
+        }
+    }
+    let at = zone_find(z, flat, -1) ?? flat - zone_at(z, flat - 129600).offset
+    // With no summer time for years around, an hour makes the difference.
+    if summer < 0 { at } else { at - (summer - (if zone_at(z, at).summer { 1 } else { 0 })) * 3600 }
+}
+
+/// A moment taken apart. `None` for years that no program could hold.
+priv fn zone_parts(z: Zone, at: i64) -> Option<[i32; 9]> {
+    if at > 67_767_976_233_532_799 || at < -67_768_040_609_740_800 { return .None }
+    let k = zone_at(z, at)
+    let flat = at + k.offset
+    let days = flat.div_floor(86400)
+    let rest = flat - days * 86400
+    let (year, month, day) = date_civil(days)
+    let f: [i32; 9] = [0; 9]
+    f[0] = (rest % 60).to_i32()
+    f[1] = (rest / 60 % 60).to_i32()
+    f[2] = (rest / 3600).to_i32()
+    f[3] = day.to_i32()
+    f[4] = (month - 1).to_i32()
+    f[5] = (year - 1900).to_i32()
+    f[6] = ((days % 7 + 11) % 7).to_i32()
+    f[7] = (days - date_days(year, 1, 1)).to_i32()
+    f[8] = if k.summer { 1 } else { 0 }
+    .Some(f)
+}
+
+/// Days from 1970-01-01 to a date of the calendar used today.
+priv fn date_days(year: i64, month: i64, day: i64) -> i64 {
+    // Years begin in March here, so that the odd day comes last. 146097 days are 400 years.
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y.div_floor(400)
+    let of = y - era * 400
+    let m = if month > 2 { month - 3 } else { month + 9 }
+    era * 146097 + of * 365 + of / 4 - of / 100 + (153 * m + 2) / 5 + day - 1 - 719468
+}
+
+/// The year, month and day of a number of days.
+priv fn date_civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = z.div_floor(146097)
+    let of = z - era * 146097
+    let y = (of - of / 1460 + of / 36524 - of / 146096) / 365
+    let day = of - (365 * y + y / 4 - y / 100)
+    let m = (5 * day + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    (y + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day - (153 * m + 2) / 5 + 1)
+}
+
+// Dates in words.
+
+@derive(Copy)
+priv struct DateSaid { year: i64, month: i64, day: i64, hour: i64 = 0, minute: i64 = 0, second: i64 = 0 }
+
+/// Whether the calendar and the clock have it.
+priv fn date_real(d: DateSaid) -> bool {
+    if d.month < 1 || d.month > 12 || d.day < 1 || d.hour < 0 || d.hour > 23 || d.minute < 0 || d.minute > 59 || d.second < 0 || d.second > 59 { return false }
+    let next = if d.month == 12 { date_days(d.year + 1, 1, 1) } else { date_days(d.year, d.month + 1, 1) }
+    d.day <= next - date_days(d.year, d.month, 1)
+}
+
+priv fn date_flat(d: DateSaid) -> i64 { date_days(d.year, d.month, d.day) * 86400 + d.hour * 3600 + d.minute * 60 + d.second }
+
+@derive(Copy, Eq)
+priv enum DateWord { End, Number, Word, Sign, Other }
+
+/// A piece of the text. A number has its sign, how many digits it has and what comes behind its point, in nanoseconds.
+@derive(Copy)
+priv struct DateToken { kind: DateWord, sign: i64 = 0, value: i64 = 0, digits: u64 = 0, point: bool = false, nano: i64 = 0, from: u64 = 0, to: u64 = 0, ch: u8 = 0 }
+
+/// What the text has said so far.
+priv struct DateTalk {
+    text: std.bytes.Bytes, tokens: Vec<DateToken> = [], at: u64 = 0
+    d: DateSaid, nano: i64 = 0, half: u8 = 0
+    dates: u64 = 0, times: u64 = 0, days: u64 = 0, zones: u64 = 0, rels: u64 = 0, year_seen: bool = false
+    weekday: i64 = 0, ordinal: i64 = 0
+    offset: i64 = 0, local: bool = false, summer: i64 = -1
+    years: i64 = 0, months: i64 = 0, more_days: i64 = 0, seconds: i64 = 0, more_nano: i64 = 0
+}
+
+/// Cuts the text into pieces. `None` if a number is too large.
+priv fn date_cut(text: [u8]) -> Option<Vec<DateToken>> {
+    let all: Vec<DateToken> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text[i]
+        if std.bytes.is_space(b) { i += 1; continue }
+        if b == '(' {
+            // A remark, which can hold others.
+            let depth: u64 = 0
+            while i < text.len() {
+                if text[i] == '(' { depth += 1 } else if text[i] == ')' { depth -= 1 }
+                i += 1
+                if depth == 0 { break }
+            }
+            continue
+        }
+        let sign: i64 = 0
+        let k = i
+        if b == '-' || b == '+' {
+            sign = if b == '-' { -1 } else { 1 }
+            k += 1
+            while k < text.len() && std.bytes.is_space(text[k]) { k += 1 }
+            // A sign with nothing to it is passed over.
+            if k == text.len() || text[k] < '0' || text[k] > '9' { i = k; continue }
+        }
+        if text[k] >= '0' && text[k] <= '9' {
+            let e = digits_end(text, k)
+            let v: i64 = 0
+            for x in text[k..e] {
+                if v > 922_337_203_685_477_579 { return .None }
+                v = v * 10 + (x - '0').to_i64()
+            }
+            let t = DateToken { kind: .Number, sign, value: if sign < 0 { -v } else { v }, digits: e - k, from: i, to: e }
+            if e + 1 < text.len() && (text[e] == '.' || text[e] == ',') && text[e + 1] >= '0' && text[e + 1] <= '9' {
+                let end = digits_end(text, e + 1)
+                let unit: i64 = 100_000_000
+                for x in text[e + 1..end] { t.nano += (x - '0').to_i64() * unit; unit = unit / 10 }
+                // Before 0 the rest counts downwards.
+                if sign < 0 && t.nano > 0 { t.value -= 1; t.nano = 1_000_000_000 - t.nano }
+                t.point = true
+                t.to = end
+                e = end
+            }
+            all.push(t)
+            i = e
+            continue
+        }
+        if (b | 32) >= 'a' && (b | 32) <= 'z' {
+            let e = i
+            while e < text.len() && ((text[e] | 32) >= 'a' && (text[e] | 32) <= 'z' || text[e] == '.') { e += 1 }
+            all.push(DateToken { kind: .Word, from: i, to: e })
+            i = e
+            continue
+        }
+        all.push(DateToken { kind: .Other, ch: b, from: i, to: i + 1 })
+        i += 1
+    }
+    all.push(DateToken { kind: .End })
+    .Some(all)
+}
+
+priv const DATE_ZONES: [(str, i64); 58] = [
+    ("GMT", 0), ("UT", 0), ("UTC", 0), ("WET", 0), ("WEST", 60), ("BST", 60), ("ART", -180), ("BRT", -180), ("BRST", -120), ("NST", -210), ("NDT", -150), ("AST", -240), ("ADT", -180),
+    ("CLT", -240), ("CLST", -180), ("EST", -300), ("EDT", -240), ("CST", -360), ("CDT", -300), ("MST", -420), ("MDT", -360), ("PST", -480), ("PDT", -420), ("AKST", -540), ("AKDT", -480),
+    ("HST", -600), ("HAST", -600), ("HADT", -540), ("SST", -720), ("WAT", 60), ("CET", 60), ("CEST", 120), ("MET", 60), ("MEZ", 60), ("MEST", 120), ("MESZ", 120), ("EET", 120), ("EEST", 180),
+    ("CAT", 120), ("SAST", 120), ("EAT", 180), ("MSK", 180), ("MSD", 240), ("IST", 330), ("SGT", 480), ("KST", 540), ("JST", 540), ("GST", 600), ("NZST", 720), ("NZDT", 780),
+    ("", 0), ("", 0), ("", 0), ("", 0), ("", 0), ("", 0), ("", 0), ("", 0),
+]
+
+priv const DATE_ORDERS: [(str, i64); 14] = [
+    ("last", -1), ("this", 0), ("next", 1), ("first", 1), ("third", 3), ("fourth", 4), ("fifth", 5), ("sixth", 6), ("seventh", 7), ("eighth", 8), ("ninth", 9), ("tenth", 10), ("eleventh", 11), ("twelfth", 12),
+]
+
+/// The word at `k` in small letters, without a dot behind it. Empty for anything else.
+priv fn DateTalk.word(t: DateTalk, k: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    if t.tokens[k].kind != .Word { return b }
+    for x in t.text.view_range(t.tokens[k].from, t.tokens[k].to) { if x != '.' { b.push_byte(x | 32) } }
+    b
+}
+
+/// The month or the day of the week a word means, by its first three letters or whole; 99 for none.
+priv fn date_named(word: [u8], months: bool) -> i64 {
+    if months && std.bytes.eq(word, b"sept") { return 9 }
+    if !months && (std.bytes.eq(word, b"tues") || std.bytes.eq(word, b"wednes") || std.bytes.eq(word, b"thur") || std.bytes.eq(word, b"thurs")) { return if word[0] == 'w' { 3 } else if word[1] == 'u' { 2 } else { 4 } }
+    let n: u64 = if months { 12 } else { 7 }
+    for k in 0..n {
+        let name: [u8] = if months { DATE_MONTHS[k] } else { DATE_DAYS[k] }
+        if word.len() != 3 && word.len() != name.len() { continue }
+        let same = true
+        for i in 0..word.len() { if (name[i] | 32) != word[i] { same = false } }
+        if same { return k.to_i64() + (if months { 1 } else { 0 }) }
+    }
+    99
+}
+
+/// What a unit of time counts: years, months, days or seconds, and how many of them. 0 for no unit.
+priv fn date_unit(word: [u8]) -> (u8, i64) {
+    let w = if word.len() > 1 && word[word.len() - 1] == 's' { word[..word.len() - 1] } else { word }
+    let all: [(str, u8, i64); 10] = [("year", 'y', 1), ("month", 'm', 1), ("fortnight", 'd', 14), ("week", 'd', 7), ("day", 'd', 1), ("hour", 's', 3600), ("minute", 's', 60), ("min", 's', 60), ("second", 's', 1), ("sec", 's', 1)]
+    for u in all { if std.bytes.eq(u.0, w) { return (u.1, u.2) } }
+    (0, 0)
+}
+
+priv fn DateTalk.unit(t: DateTalk, k: u64) -> (u8, i64) { if k < t.tokens.len() { date_unit(t.word(k)) } else { (0, 0) } }
+
+/// Adds `n` units, and takes them away if the next word is `ago`.
+priv fn DateTalk.add(mut t: DateTalk, unit: (u8, i64), count: i64, nano: i64) -> bool {
+    let n = count
+    let rest = nano
+    let after = t.word(t.at)
+    if std.bytes.eq(after, b"ago") { t.at += 1; n = -n; rest = -rest } else if std.bytes.eq(after, b"hence") { t.at += 1 }
+    t.rels += 1
+    if n > 1 << 53 || n < -(1 << 53) { return false }
+    match unit.0 {
+        'y' => t.years += n
+        'm' => t.months += n
+        'd' => t.more_days += n * unit.1
+        _ => { t.seconds += n * unit.1; t.more_nano += rest }
+    }
+    if rest != 0 && !(unit.0 == 's' && unit.1 == 1) { return false }
+    true
+}
+
+/// A distance from UTC in minutes: `+1`, `+0130`, or `+1:30` with the minutes after a colon.
+priv fn DateTalk.distance(mut t: DateTalk, k: u64) -> Option<i64> {
+    let n = t.tokens[k]
+    t.at = k + 1
+    let minutes: i64 = 0
+    let size = if n.value < 0 { -n.value } else { n.value }
+    if t.tokens[t.at].kind == .Other && t.tokens[t.at].ch == ':' && t.tokens[t.at + 1].kind == .Number && t.tokens[t.at + 1].sign == 0 {
+        if size > 24 { return .None }
+        minutes = size * 60 + t.tokens[t.at + 1].value
+        t.at += 2
+    } else if n.digits <= 2 { minutes = size * 60 } else { minutes = size / 100 * 60 + size % 100 }
+    if minutes > 1440 { return .None }
+    .Some(if n.sign < 0 { -minutes } else { minutes })
+}
+
+/// `am` or `pm`, 0 for neither.
+priv fn DateTalk.noon(t: DateTalk, k: u64) -> u8 {
+    if t.tokens[k].kind != .Word { return 0 }
+    let raw = t.text.view_range(t.tokens[k].from, t.tokens[k].to)
+    let w = t.word(k)
+    // With dots it needs both of them.
+    if raw.len() != 2 && raw.len() != 4 || w.len() != 2 || w.byte(1) != 'm' || raw.len() == 4 && (raw[1] != '.' || raw[3] != '.') { return 0 }
+    if w.byte(0) == 'a' || w.byte(0) == 'p' { w.byte(0) } else { 0 }
+}
+
+/// `12:34`, `12:34:56.7`, with `am` or a distance from UTC behind it. The first number is at hand.
+priv fn DateTalk.clock(mut t: DateTalk) -> bool {
+    let h = t.tokens[t.at]
+    let m = t.tokens[t.at + 2]
+    if m.kind != .Number || m.sign != 0 { return false }
+    t.at += 3
+    t.times += 1
+    t.d.hour = h.value
+    t.d.minute = m.value
+    t.d.second = 0
+    t.nano = 0
+    if m.point { return false }
+    if t.tokens[t.at].kind == .Other && t.tokens[t.at].ch == ':' && t.tokens[t.at + 1].kind == .Number && t.tokens[t.at + 1].sign == 0 {
+        t.d.second = t.tokens[t.at + 1].value
+        t.nano = t.tokens[t.at + 1].nano
+        t.at += 2
+    }
+    if t.noon(t.at) != 0 { t.half = t.noon(t.at); t.at += 1; return true }
+    if t.tokens[t.at].kind == .Number && t.tokens[t.at].sign != 0 && !t.tokens[t.at].point {
+        let .Some(o) = t.distance(t.at) else { return false }
+        t.zones += 1
+        t.offset = o * 60
+    }
+    true
+}
+
+priv fn date_year(n: DateToken) -> i64 {
+    let v = if n.value < 0 { -n.value } else { n.value }
+    if n.digits == 2 && n.sign <= 0 { v + (if v < 69 { 2000 } else { 1900 }) } else { v }
+}
+
+priv fn DateTalk.is(t: DateTalk, k: u64, ch: u8) -> bool { t.tokens[k].kind == .Other && t.tokens[k].ch == ch }
+
+priv fn DateTalk.ago(t: DateTalk, k: u64) -> bool { std.bytes.eq(t.word(k), b"ago") || std.bytes.eq(t.word(k), b"hence") }
+
+/// Whether a whole number without a sign is there, or one with a minus.
+priv fn DateTalk.plain(t: DateTalk, k: u64) -> bool { t.tokens[k].kind == .Number && t.tokens[k].sign == 0 && !t.tokens[k].point }
+priv fn DateTalk.minus(t: DateTalk, k: u64) -> bool { t.tokens[k].kind == .Number && t.tokens[k].sign < 0 && !t.tokens[k].point }
+
+/// One item. False for what isn't a date.
+priv fn DateTalk.item(mut t: DateTalk, zone: Zone, now: i64) -> bool {
+    let a = t.tokens[t.at]
+    let b = t.tokens[t.at + 1]
+    if a.kind == .Number {
+        let unit = t.unit(t.at + 1)
+        if a.sign == 0 && t.is(t.at + 1, ':') && !a.point { return t.clock() }
+        if unit.0 != 0 { t.at += 2; return t.add(unit, a.value, a.nano) }
+        if a.point || a.sign != 0 { return false }
+        if t.noon(t.at + 1) != 0 {
+            t.times += 1
+            t.d.hour = a.value
+            t.d.minute = 0
+            t.d.second = 0
+            t.nano = 0
+            t.half = t.noon(t.at + 1)
+            t.at += 2
+            return true
+        }
+        if t.is(t.at + 1, '/') && t.plain(t.at + 2) {
+            let m = t.tokens[t.at + 2]
+            t.dates += 1
+            if t.is(t.at + 3, '/') && t.plain(t.at + 4) {
+                let y = t.tokens[t.at + 4]
+                t.year_seen = true
+                // A long number in front is the year.
+                if a.digits >= 4 { t.d.year = date_year(a); t.d.month = m.value; t.d.day = y.value } else { t.d.month = a.value; t.d.day = m.value; t.d.year = date_year(y) }
+                t.at += 5
+            } else {
+                t.d.month = a.value
+                t.d.day = m.value
+                t.at += 3
+            }
+            return true
+        }
+        if t.minus(t.at + 1) && t.minus(t.at + 2) {
+            t.dates += 1
+            t.year_seen = true
+            t.d.year = date_year(a)
+            t.d.month = -b.value
+            t.d.day = -t.tokens[t.at + 2].value
+            t.at += 3
+            // `T` between a date and a time. After any other date it is a zone.
+            if std.bytes.eq(t.word(t.at), b"t") { t.at += 1; return t.plain(t.at) && t.is(t.at + 1, ':') && t.clock() && t.half == 0 }
+            return true
+        }
+        let word = t.word(t.at + 1)
+        let month = if word.len() > 0 { date_named(word, true) } else { 99 }
+        if month != 99 {
+            t.dates += 1
+            t.d.day = a.value
+            t.d.month = month
+            t.at += 2
+            // Any number behind it is the year, whatever follows.
+            if t.tokens[t.at].kind == .Number && !t.tokens[t.at].point { t.year_seen = true; t.d.year = date_year(t.tokens[t.at]); t.at += 1 }
+            return true
+        }
+        let day = if word.len() > 0 { date_named(word, false) } else { 99 }
+        if day != 99 {
+            t.days += 1
+            t.ordinal = a.value
+            t.weekday = day
+            t.at += 2
+            return true
+        }
+        t.at += 1
+        if b.kind == .Number && b.sign != 0 && t.unit(t.at + 1).0 != 0 && t.ago(t.at + 2) { return false }
+        // An hour with a distance from UTC.
+        if b.kind == .Number && b.sign != 0 && !b.point && t.unit(t.at + 1).0 == 0 {
+            let .Some(o) = t.distance(t.at) else { return false }
+            t.times += 1
+            t.zones += 1
+            t.offset = o * 60
+            t.d.hour = a.value
+            t.d.minute = 0
+            t.d.second = 0
+            return true
+        }
+        return t.lone(a)
+    }
+    if a.kind != .Word { return false }
+    let word = t.word(t.at)
+    for u in DATE_ORDERS {
+        if !std.bytes.eq(u.0, word) { continue }
+        let unit = t.unit(t.at + 1)
+        if unit.0 != 0 { t.at += 2; return t.add(unit, u.1, 0) }
+        let day = date_named(t.word(t.at + 1), false)
+        if t.tokens[t.at + 1].kind != .Word || day == 99 { return false }
+        t.days += 1
+        t.ordinal = u.1
+        t.weekday = day
+        t.at += 2
+        return true
+    }
+    let unit = date_unit(word)
+    if unit.0 != 0 { t.at += 1; return t.add(unit, 1, 0) }
+    for u in [("tomorrow", 1i64), ("yesterday", -1i64), ("today", 0i64), ("now", 0i64)] { if std.bytes.eq(u.0, word) { t.at += 1; t.rels += 1; t.more_days += u.1; return true } }
+    let day = date_named(word, false)
+    if day != 99 {
+        t.at += 1
+        if t.is(t.at, ',') { t.at += 1 }
+        t.days += 1
+        t.ordinal = 0
+        t.weekday = day
+        return true
+    }
+    let month = date_named(word, true)
+    if month != 99 {
+        if t.minus(t.at + 1) && t.minus(t.at + 2) {
+            t.d.day = -b.value
+            t.d.year = date_year(t.tokens[t.at + 2])
+            t.year_seen = true
+            t.at += 3
+        } else if t.plain(t.at + 1) {
+            t.d.day = b.value
+            t.at += 2
+            if t.is(t.at, ',') && t.plain(t.at + 1) { t.d.year = date_year(t.tokens[t.at + 1]); t.year_seen = true; t.at += 2 }
+        } else { return false }
+        t.d.month = month
+        t.dates += 1
+        return true
+    }
+    t.place(word, zone, now)
+}
+
+/// A number by itself: a year after a date that has none, a date in digits, or an hour.
+priv fn DateTalk.lone(mut t: DateTalk, a: DateToken) -> bool {
+    if t.dates > 0 && !t.year_seen && t.rels == 0 && (t.times > 0 || a.digits > 2) { t.year_seen = true; t.d.year = date_year(a); return true }
+    if a.digits > 4 {
+        t.dates += 1
+        t.year_seen = true
+        t.d.day = a.value % 100
+        t.d.month = a.value / 100 % 100
+        let y = a
+        y.value = a.value / 10000
+        y.digits = a.digits - 4
+        t.d.year = date_year(y)
+        return true
+    }
+    t.times += 1
+    t.d.hour = if a.digits <= 2 { a.value } else { a.value / 100 }
+    t.d.minute = if a.digits <= 2 { 0 } else { a.value % 100 }
+    t.d.second = 0
+    t.nano = 0
+    true
+}
+
+priv fn date_summer(name: [u8]) -> bool {
+    for z in ["WEST", "BST", "BRST", "NDT", "ADT", "CLST", "EDT", "CDT", "MDT", "PDT", "AKDT", "HADT", "CEST", "MEST", "MESZ", "EEST", "MSD", "NZDT"] { if std.bytes.eq(z, name) { return true } }
+    false
+}
+
+/// A zone by its name: that of the clock here, one from the table, or a single letter.
+priv fn DateTalk.place(mut t: DateTalk, word: [u8], zone: Zone, now: i64) -> bool {
+    let found = false
+    let offset: i64 = 0
+    // The names in use around now are those of the clock here.
+    let y = date_civil(now.div_floor(86400)).0
+    let here: [i64; 4] = [now, date_days(y, 1, 15) * 86400, date_days(y, 7, 15) * 86400, date_days(y, 4, 15) * 86400]
+    let name = own(word)
+    for i in 0..name.len() { name.set(i, name.byte(i) - 32) }
+    if name.len() > 1 && !std.bytes.eq(name, b"UTC") && !std.bytes.eq(name, b"GMT") && !std.bytes.eq(name, b"UT") {
+        for at in here {
+            let k = zone_at(zone, at)
+            if found || !std.bytes.eq(zone.names.view_range(k.from, k.to), name) { continue }
+            found = true
+            t.local = true
+            t.summer = if k.summer { 1 } else { 0 }
+        }
+    }
+    if !found && name.len() > 1 { for z in DATE_ZONES { if !found && std.bytes.eq(z.0, name) { found = true; offset = z.1 } } }
+    if !found && name.len() == 1 {
+        found = true
+        let l = name.byte(0)
+        if l == 'J' { t.local = true } else if l >= 'A' && l <= 'M' { offset = (if l > 'J' { l - 'A' } else { l - 'A' + 1 }).to_i64() * 60 }
+        else if l >= 'N' && l <= 'Y' { offset = -((l - 'N').to_i64() + 1) * 60 }
+    }
+    if !found { return false }
+    t.at += 1
+    t.zones += 1
+    // One that is in summer time already, and `T`, take nothing more.
+    if (!t.local && !(name.len() > 1 && date_summer(name))) && t.tokens[t.at].sign != 0 && t.unit(t.at + 1).0 != 0 && t.ago(t.at + 2) { return false }
+    let full = t.local || name.len() == 1 && name.byte(0) == 'T' || name.len() > 1 && date_summer(name)
+    if !(full && !t.local) && std.bytes.eq(t.word(t.at), b"dst") { t.at += 1; if t.local { t.summer = 1 } else { offset += 60 } }
+    else if !full && t.tokens[t.at].kind == .Number && t.tokens[t.at].sign != 0 && !t.tokens[t.at].point && t.unit(t.at + 1).0 == 0 {
+        let .Some(o) = t.distance(t.at) else { return false }
+        offset += o
+    }
+    t.offset = offset * 60
+    true
+}
+
+/// Reads a date as `date -d` takes it. `now` fills in what isn't said.
+priv fn date_read(text: [u8], here: Zone, now: std.os.Timespec) -> Option<std.os.Timespec> needs { std.sys.Env, std.os.Libc } {
+    let d = text
+    while d.len() > 0 && std.bytes.is_space(d[0]) { d = d[1..] }
+    let other: Option<Zone> = .None
+    if std.bytes.starts_with(d, b"TZ=\"") {
+        // A zone for this text alone, in quotes, where a backslash stands before a quote or another one.
+        let name = std.bytes.Bytes.new()
+        let i: u64 = 4
+        while i < d.len() && d[i] != '"' {
+            if d[i] == '\\' { i += 1; if i >= d.len() || d[i] != '"' && d[i] != '\\' { return .None } }
+            name.push_byte(d[i])
+            i += 1
+        }
+        if i >= d.len() { return .None }
+        other = .Some(zone_load(.Some(name)))
+        d = d[i + 1..]
+    }
+    let zone = if other is .Some(z) { z } else { here }
+    while d.len() > 0 && std.bytes.is_space(d[0]) { d = d[1..] }
+    for b in d { if b == 0 { return .None } }
+    let tokens = date_cut(d)?
+    if tokens[0].kind == .Other && tokens[0].ch == '@' {
+        if tokens.len() != 3 || tokens[1].kind != .Number { return .None }
+        return .Some(std.os.Timespec { sec: tokens[1].value, nsec: tokens[1].nano })
+    }
+    let f = zone_parts(zone, now.sec)?
+    let t = DateTalk {
+        text: own(d), tokens: move tokens
+        d: DateSaid { year: f[5].to_i64() + 1900, month: f[4].to_i64() + 1, day: f[3].to_i64(), hour: f[2].to_i64(), minute: f[1].to_i64(), second: f[0].to_i64() }
+        nano: now.nsec
+    }
+    // Room to look ahead.
+    for _k in 0..6 { t.tokens.push(DateToken { kind: .End }) }
+    while t.tokens[t.at].kind != .End { if !t.item(zone, now.sec) { return .None } }
+    if t.times > 1 || t.dates > 1 || t.days > 1 || t.zones > 1 { return .None }
+    if t.times > 0 && t.half != 0 {
+        if t.d.hour < 1 || t.d.hour > 12 { return .None }
+        t.d.hour = t.d.hour % 12 + (if t.half == 'p' { 12 } else { 0 })
+    } else if t.times == 0 && !(t.rels > 0 && t.dates == 0 && t.days == 0) {
+        t.d.hour = 0
+        t.d.minute = 0
+        t.d.second = 0
+        t.nano = 0
+    }
+    if !date_real(t.d) || t.d.year > 2_147_483_647 { return .None }
+    let fixed = t.zones > 0 && !t.local
+    let flat = date_flat(t.d)
+    // Where the clock was put forward, what it skipped isn't a time.
+    let bare = t.times == 0 && t.dates == 0 && t.days == 0
+    if bare && !t.local { t.summer = f[8].to_i64() }
+    let at = if fixed { flat - t.offset } else if bare && !t.local && t.rels > 0 { now.sec } else if bare && !t.local { zone_near(zone, flat, t.summer, 0) } else { zone_find(zone, flat, t.summer)? }
+    let moved = t.d
+    if t.days > 0 && t.dates == 0 {
+        let today = (date_days(t.d.year, t.d.month, t.d.day) % 7 + 11) % 7
+        let weeks = if t.ordinal > 0 && today != t.weekday { t.ordinal - 1 } else { t.ordinal }
+        let (year, month, day) = date_civil(date_days(t.d.year, t.d.month, t.d.day) + (t.weekday - today + 7) % 7 + weeks * 7)
+        moved.year = year
+        moved.month = month
+        moved.day = day
+    }
+    let days = t.more_days
+    if t.years != 0 || t.months != 0 || days != 0 || t.days > 0 && t.dates == 0 {
+        if t.years > 1 << 33 || t.years < -(1 << 33) || t.months > 1 << 36 || t.months < -(1 << 36) || days > 1 << 40 || days < -(1 << 40) { return .None }
+        let months = moved.year * 12 + moved.month - 1 + t.years * 12 + t.months
+        let year = months.div_floor(12)
+        let whole = date_days(year, months - year * 12 + 1, 1) + moved.day - 1 + days
+        if year > 2_147_483_647 || year < -2_147_483_648 { return .None }
+        flat = whole * 86400 + moved.hour * 3600 + moved.minute * 60 + moved.second
+        at = zone_near(zone, flat, if bare { t.summer } else { -1 }, zone_at(zone, at).offset)
+        // A clock elsewhere is read as the one here and then set right.
+        if fixed { at += zone_at(zone, at).offset - t.offset }
+    }
+    if t.seconds > 1 << 60 || t.seconds < -(1 << 60) { return .None }
+    let nano = t.nano + t.more_nano
+    let extra = nano.div_floor(1_000_000_000)
+    .Some(std.os.Timespec { sec: at + t.seconds + extra, nsec: nano - extra * 1_000_000_000 })
+}
+
+/// The same as a number with a sign.
+priv fn date_signed(d: [u8], from: u64, n: u64) -> i64 {
+    let v: i64 = if d[from] >= 128 { -1 } else { 0 }
+    for k in 0..n { v = v * 256 + d[from + k].to_i64() }
+    v
+}
+
+/// The number in `n` bytes at `from`, the highest byte first.
+priv fn date_big(d: [u8], from: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n { v = v << 8 | d[from + k].to_u64() }
+    v
+}
+
+priv fn date_year_days(year: i64) -> i64 {
+    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 }
+}
+

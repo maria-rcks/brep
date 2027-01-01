@@ -24,7 +24,7 @@ def grow(r, base):
         if os.path.lexists(p) or len(p) > 900: continue
         k = r.random()
         if k < .4: os.mkdir(p); dirs.append(p)
-        elif k < .5: os.symlink(r.choice([b'nowhere', b'a', b'..', base + b'/out', base + b'/out/deep']), p)
+        elif k < .5: os.symlink(r.choice([b'nowhere', b'a', b'a', b'b.ts/x', b'b/a', b'c/a.ts', b'..', base + b'/out', base + b'/out/deep']), p)
         elif k < .53: os.mkfifo(p)
         else: open(p, 'wb').write(b'x' * r.choice([0, 0, 1, 600]))
     if r.random() < .12:
@@ -46,7 +46,26 @@ def state(base):
     here = os.getcwd(); out.append(('base', os.stat(base).st_mode)); os.chmod(base, 0o700); os.chdir(base); go(b'.'); os.chdir(here); return out
 
 
+def joined(r, depth):
+    """Actions with tests before, behind and around them: which are done, and in which order."""
+    def part():
+        k = r.random()
+        if k < .4: return [x for x in r.choice(TESTS) if x not in ('-depth',)] if (t := r.choice(TESTS))[0] in ('-maxdepth', '-mindepth', '-depth') else t
+        if k < .5: return r.choice([['-regex', '.*[ab]'], ['-regex', './a'], ['-false'], ['-empty'], ['-path', './a'], ['-name', '*'], ['-prune']])
+        if k < .62: return ['-exec', 'echo', r.choice('xyz'), '{}', ';']
+        if k < .72: return [r.choice(['-exec', '-execdir'])] + r.choice(CHANGE[:6]) + [';']
+        if k < .78: return ['-exec', 'false', ';']
+        if k < .84: return ['-exec', 'echo', r.choice('xyz'), '{}', '+']
+        if k < .9: return ['-printf', r.choice('123') + '%p\\n']
+        if k < .94: return ['-delete']
+        return ['!'] + part() if r.random() < .5 or depth == 0 else ['('] + joined(r, depth - 1) + [')']
+    out = part()
+    for _ in range(r.choice([1, 2, 3, 4])): out = out + r.choice([[], [], [], ['-a'], ['-o'], ['-o'], [',']]) + (['('] + joined(r, depth - 1) + [')'] if depth and r.random() < .3 else part())
+    return out
+
+
 def call(r):
+    if r.random() < .35: return r.choice([[], [], [], [], ['-L'], ['-H']]) + r.choice([['.'], ['.'], ['a', 'b']]) + joined(r, 2)
     a = r.choice([['.'], ['.'], [], ['a'], ['a', 'b'], ['./'], ['a/'], ['../t'], ['../t/'], ['b.ts', 'nofile', '.'], ['../t/a', 'b'], ['./.'], ['deep'], ['a//'], ['../t//']])
     if r.random() < .04: return [r.choice(['/', '//', '///', '/etc/', '/etc//', '//etc']), '-maxdepth', '0', r.choice(['-execdir', '-okdir', '-exec']), 'sh', '-c', 'echo "$1 in $(pwd)"', '_', '{}', r.choice([';', ';', '+'])]
     for _ in range(r.choice([0, 1, 1, 2])): a = a + r.choice(TESTS)

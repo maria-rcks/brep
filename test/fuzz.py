@@ -112,8 +112,25 @@ def ffix(r,d):
     for x in r.sample(ds,min(2,len(ds))):
         try: x and r.random()<.5 and os.chmod(d+'/'+x,r.choice([0,0o111]+([0o444] if os.environ.get('ODD') else [])))
         except OSError: pass
+DATES=['2020-09-15','2020-09-15 12:34:56.5','2020-09-15T12:34Z','@1600000000','@-5.5','Sep 15 2020','15 September 2020 10:00','Tue, 15 Sep 2020 10:00:00 +0200','9/15/20','20200915 1234','2020-09-15 10am','2020-09-15 EST','2 days ago','3 weeks ago 1 hour','last monday','yesterday 10:00','tomorrow','now','today','','nonsense','TZ="America/New_York" 2020-09-15 10:00','2020-02-30','12:00','a week ago','next year','1 day','noon']
+TYPES=['emacs','findutils-default','ed','sed','grep','posix-basic','posix-minimal-basic','awk','posix-awk','gnu-awk','egrep','posix-egrep','posix-extended']
+BITS=['.*','.*/','.','a','b','c','ts','\\.','/','*','+','?','\\+','\\?','(',')','\\(','\\)','|','\\|','\n','{','}','{1,2}','{,2}','{2}','\\{1,2\\}','\\{1','[a-c]','[^/]','[^/]*','[]a]','[a\\.]','[[:alpha:]]','[[:upper:]x]','[[:foo:]]','[[.a.]-c]','[[=a=]]','[c-a]','[---]','[a-','[','^','$','\\w','\\W*','\\s','\\S','\\b','\\B','\\<','\\>','\\`',"\\'",'\\1','\\2','\\','\u00e9','\\\u00e9','[\u00e9-\u00ea]','[\u00e9x]']
+def fpat(r): return ''.join(r.choice(BITS) for _ in range(r.choice([1,2,3,3,4,5,7]))) if r.random()<.5 else '.*'+''.join(r.choice(BITS) for _ in range(r.choice([1,2,3])))+r.choice(['','.*'])
+def fset(r):
+    one=lambda:r.choice(['a','b-','[:alpha:]','[:upper:]','[:punct:]','[:digit:]','[:foo:]','[.a.]','[=b=]','\\]','a-c','A-Z','\u00e9','\u65e5','.','_','s','!','^','-'])
+    return '['+r.choice(['','','!','^',']'])+''.join(one() for _ in range(r.choice([1,1,2,3])))+r.choice([']']*9+[''])
+def fnum(r): return r.choice(['','','+','-'])+r.choice(['0','1','2','0.5','1.25','.01','3','1e1','0x2','40','1000','1e30'])
+def fform(r):
+    one=lambda:'%'+r.choice(['']*6+['5','-12','.2','#','010','+4','-9.3',' '])+r.choice(list('pfhPHdylmMsnuUgGkbYFSD%')+['T'+r.choice('YmdHIklMSpPaAbBjUuwGVyCDFTXxcreRsZz@+%nq')]*4)
+    return ''.join(one()+r.choice([' ','|','\\t','\\101','é','\\\\']) for _ in range(r.choice([1,2,4])))+'\\n'
+def fnew(r):
+    k=r.choice
+    return k([lambda:['-regextype',k(TYPES),k(['-regex','-regex','-iregex']),fpat(r)],lambda:['-regextype',k(TYPES),k(['-regex','-regex','-iregex']),fpat(r)],lambda:[k(['-name','-iname','-path','-lname','-ilname']),k(['','*','?','a'])+fset(r)+k(['','*','*','.ts'])],lambda:['-iname',k(['\u00c9*','*\u00e9*','*\u65e5*'])],
+      lambda:[k(['-mtime','-mmin','-atime','-cmin','-used']),fnum(r)],lambda:['-daystart',k(['-mtime','-mmin']),fnum(r)],lambda:['-newermt',k(DATES)],lambda:[k(['-newer','-samefile','-newerma','-newercm','-anewer']),k(['a','b.txt','src','nope'])],lambda:['-printf',fform(r)],lambda:['-printf',fform(r)],
+      lambda:['-perm',k(['','-','/'])+k(['644','755','0','111','u+w','g=u','u=rwx,g=rx','a+X','+t','o-r','-w','u=s,g=s'])],lambda:['-links',k(['1','2','+1','-3'])],lambda:['-type',k(['f,d','d,l','f,l,p','f,f','l'])],lambda:['-xtype',k(['f','d','l','f,l'])],lambda:['-empty'],lambda:[k(['-readable','-writable','-executable'])],lambda:['-user','root'],lambda:['-lname',k(['*','n*','a'])]])()
 def fexp(r,d):
     k=r.random()
+    if (d<=0 or k<.62) and r.random()<.5: return fnew(r)
     if d<=0 or k<.62:
         return r.choice([lambda:['-name',r.choice(['*.ts','*','a*','.*','*.t[sx]t','[!a]*','?','??*','src','*é*','.git','node_modules','*.TXT','-n','[a-c]*','*\u65e5*'])],
           lambda:['-iname',r.choice(['*.txt','K*','i*','*S','[A-C]*','make*'])],lambda:['-path',r.choice(['*/src/*','./a*','*node_modules*','*/.git','d*','*/*/*'])],lambda:['-ipath','*SRC*'],
@@ -129,7 +146,7 @@ def fcase(r):
     if r.random()<.3: e+=['-maxdepth',str(r.choice([0,1,1,2,3]))]
     if r.random()<.1: e+=['-mindepth',str(r.choice([1,1,2]))]
     if r.random()<.95: e+=fexp(r,r.choice([0,1,2,3]))
-    return a+e,b''
+    return r.choice([[]]*12+[['-L'],['-L'],['-H'],['-P'],['--'],['-O1'],['-L','--']])+a+e,b''
 def fixture(r,d):
     shutil.rmtree(d,ignore_errors=True); os.makedirs(d); fs=[]
     for i in range(6): fs.append(f'f{i}.txt'); open(f'{d}/f{i}.txt','wb').write(text(r))
@@ -153,7 +170,7 @@ def worker(a):
             if os.path.exists(log): os.unlink(log)
             g=run(REAL,args,d,inp,env); o=run(OURS,args,d,inp,env,log); n+=1
             if os.path.exists(log): defer+=1
-            if o[2]==2 and b'unsupported' in o[1] and not o[0]: defer+=1; continue
+            if o[2]==(1 if TOOL=='find' else 2) and b'unsupported' in o[1] and not o[0]: defer+=1; continue
             if g!=o:
                 if any(run(REAL,args,d,inp,env)==run(OURS,args,d,inp,env) for _ in range(4)): continue
                 if b'-r' in args and TOOL=='grep':

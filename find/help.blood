@@ -1,0 +1,111 @@
+/// What `-help`, `-version` and `-D help` print.
+namespace gnufind
+
+pub const VERSION: str = "find (GNU findutils) 4.10.0\n(brep, written in Blood)\n"
+
+pub const HELP: str = "Usage: find [-H] [-L] [-P] [-OLEVEL] [-D NAMES] [FOLDER]... [EXPRESSION]\nLooks at everything in each FOLDER, the current one if none is given, and prints what EXPRESSION holds for.\n\nBefore the folders\n  -P                     look at links themselves (default)\n  -L                     look at what links lead to\n  -H                     only for the folders named here\n  -OLEVEL, -D NAMES      accepted, and without effect\n\nPutting tests together, from tight to loose\n  ( EXPR )  ! EXPR  -not EXPR\n  EXPR1 EXPR2  EXPR1 -a EXPR2  EXPR1 -and EXPR2\n  EXPR1 -o EXPR2  EXPR1 -or EXPR2\n  EXPR1 , EXPR2\n\nThe whole walk\n  -depth                 what is in a folder comes before the folder\n  -maxdepth N            no deeper than N levels\n  -mindepth N            nothing above level N\n  -mount, -xdev          stay on one file system\n  -follow                as -L\n  -files0-from FILE      take the folders from FILE, each with a zero byte behind it\n  -ignore_readdir_race, -noignore_readdir_race   whether files that vanish are worth a message\n  -noleaf                accepted, and without effect\n\nHow later tests are read\n  -daystart              days begin at midnight, not 24 hours ago\n  -regextype TYPE        what -regex takes; '-regextype help' lists them\n  -warn, -nowarn         warnings\n\nTests, where N can be N, +N for more or -N for less\n  -name, -iname GLOB     the name, and without regard to case\n  -path, -ipath, -wholename, -iwholename GLOB   the whole path\n  -lname, -ilname GLOB   what a link says\n  -regex, -iregex PATTERN   the whole path\n  -type, -xtype [bcdpfls]   the kind; -xtype looks through links. Several with commas\n  -size N[bcwkMG]        the size, rounded up, in blocks of 512 bytes if no unit is given\n  -empty                 a file or folder with nothing in it\n  -perm MODE, -MODE, /MODE   exactly this mode, all of its bits, any of them\n  -readable, -writable, -executable   whether you may\n  -user, -group NAME; -uid, -gid N; -nouser, -nogroup   whose it is\n  -links N, -inum N, -samefile FILE\n  -mtime, -atime, -ctime N   changed, read or altered in days\n  -mmin, -amin, -cmin N  in minutes\n  -newer, -anewer, -cnewer FILE, -newerXY FILE   later than FILE; -newermt takes a date\n  -used N                read N days after it was altered\n  -fstype TYPE, -context CONTEXT, -true, -false\n\nWhat to do\n  -print, -print0        print the path, and a line feed or a zero byte\n  -printf FORMAT         print in FORMAT, as in '%p %s\\n'\n  -ls                    print as ls -dils does\n  -fprint, -fprint0, -fls FILE; -fprintf FILE FORMAT   the same into FILE\n  -delete                delete it, and folders once they are empty\n  -exec, -execdir COMMAND ;      run COMMAND with {} as the path, in its folder with -execdir\n  -exec, -execdir COMMAND {} +   the same for many at once\n  -ok, -okdir COMMAND ;  ask first\n  -prune                 don't go into this folder\n  -quit                  stop here\n\n  -help, --help          show this\n  -version, --version    name the version\n\nThe exit code is 0 if all went well.\n"
+
+priv const SUBJECTS: [(str, str); 9] = [
+    ("exec", "Show diagnostic information relating to -exec, -execdir, -ok and -okdir"), ("opt", "Show diagnostic information relating to optimisation"),
+    ("rates", "Indicate how often each predicate succeeded"), ("search", "Navigate the directory tree verbosely"), ("stat", "Trace calls to stat(2) and lstat(2)"),
+    ("time", "Show diagnostic information relating to time-of-day and timestamp comparisons"), ("tree", "Display the expression tree"),
+    ("all", "Set all of the debug flags (but help)"), ("help", "Explain the various -D options"),
+]
+
+/// Prints `words` and ends well.
+pub fn tell(words: [u8]) needs { std.os.Libc, textlib.Sys } {
+    let o: textlib.Out = textlib.Out.direct(textlib.WriteFailure { before: "find: write error: ", at_end: "find: write error", status: 1, goes_on: false })
+    o.data.push_bytes(words)
+    finish(mut o)
+}
+
+/// What stands before the starting points: how links are taken, and where the rest begins.
+pub struct Leading { next: u64, follow: bool = false, roots_only: bool = false }
+
+/// Reads `-H`, `-L`, `-P`, `-O`, `-D` and `--`. What is wrong in them ends the process.
+pub fn read_leading(args: Vec<std.bytes.Bytes>, utf8: bool) -> Leading needs { std.os.Libc, textlib.Sys } {
+    let l: Leading = Leading { next: 0 }
+    while l.next < args.len() {
+        let a: [u8] = args[l.next].view_of()
+        if std.bytes.eq(a, b"-L") { l.follow = true; l.roots_only = false }
+        else if std.bytes.eq(a, b"-H") { l.follow = false; l.roots_only = true }
+        else if std.bytes.eq(a, b"-P") { l.follow = false; l.roots_only = false }
+        else if std.bytes.eq(a, b"--") { l.next += 1; break }
+        else if std.bytes.eq(a, b"-D") {
+            l.next += 1
+            if l.next == args.len() { end_with(b"find: Missing argument after the -D option.\nTry 'find --help' for more information.\n") }
+            read_subjects(args[l.next], utf8)
+        }
+        else if std.bytes.starts_with(a, b"-O") { read_level(a[2..], utf8) }
+        else { break }
+        l.next += 1
+    }
+    l
+}
+
+/// `-D`: this program has nothing to show for any of them, and says so.
+priv fn read_subjects(list: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys } {
+    let at: u64 = 0
+    let first: Option<u64> = .None
+    let helps: bool = false
+    let known: bool = false
+    while at < list.len {
+        let end: u64 = std.bytes.find_byte(list, at, list.len, ',')
+        if end == at { at += 1; continue }
+        // The original names the first one, whichever it is that it doesn't know.
+        if first is .None { first = .Some(end) }
+        let there: bool = false
+        for s in SUBJECTS { if std.bytes.eq(s.0, list[at..end]) { there = true } }
+        if !there {
+            let t: std.bytes.Bytes = std.bytes.Bytes.new()
+            t.push_str("find: Ignoring unrecognised debug flag ")
+            textlib.push_quoted(mut t, list[..first ?? end], utf8)
+            t.push_byte('\n')
+            std.os.write_stderr(t)
+        } else if std.bytes.eq(list[at..end], b"help") { helps = true } else { known = true }
+        at = end
+    }
+    if first is .None { end_with(b"find: Empty argument to the -D option.\nTry 'find --help' for more information.\n") }
+    if helps {
+        let t: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.push_str("Valid arguments for -D:\n")
+        for s in SUBJECTS {
+            t.push_str(s.0)
+            for _k in s.0.len()..11 { t.push_byte(' ') }
+            t.push_str(s.1)
+            t.push_byte('\n')
+        }
+        tell(t)
+    }
+    if known { std.os.write_stderr("find: -D has no effect here\n") }
+}
+
+/// `-O`: the order of tests is always that of the original's usual level.
+priv fn read_level(d: [u8], utf8: bool) needs { std.os.Libc, textlib.Sys } {
+    if d.len == 0 { end_with(b"find: The -O option must be immediately followed by a decimal integer\n") }
+    if d[0] < '0' || d[0] > '9' { end_with(b"find: Please specify a decimal number immediately after -O\n") }
+    let level: u64 = 0
+    let huge: bool = false
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in d {
+        if b < '0' || b > '9' {
+            t.push_str("find: Invalid optimisation level ")
+            t.push_bytes(d)
+            t.push_byte('\n')
+            end_with(t)
+        }
+        let n: u64 = (b - '0').to_u64()
+        if level > (std.u64.MAX - n) / 10 { huge = true } else { level = level * 10 + n }
+    }
+    if huge {
+        t.push_str("Invalid optimisation level ")
+        t.push_bytes(d)
+        end_with(said(t, 34))
+    }
+    if level > 65535 {
+        t.push_str("find: Optimisation level ")
+        t.push_u64(level)
+        t.push_str(" is too high.  If you want to find files very quickly, consider using GNU locate.\n")
+        end_with(t)
+    }
+}

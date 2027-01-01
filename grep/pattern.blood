@@ -656,7 +656,7 @@ pub fn ascii_in_set(set: CharSet, c: u32) -> bool {
     for i in 0..set.lo.len() {
         if c >= set.lo[i] && c <= set.hi[i] { return true }
     }
-    if set.classes >= 32u32 && named_member(set.classes, c) { return true }
+    if set.classes >= 32u32 && textlib.named_member(set.classes, c) { return true }
     let word: bool = is_ascii_letter(c) || (c >= 48u32 && c <= 57u32) || c == 95u32
     if (set.classes & CLASS_WORD) != 0u32 && word { return true }
     if (set.classes & CLASS_SPACE) != 0u32 && (c == 32u32 || (c >= 9u32 && c <= 13u32)) { return true }
@@ -826,7 +826,7 @@ priv fn write_set(set: CharSet, reading: Reading, fold: bool, mut out: std.bytes
 priv fn push_wide_letters(mut out: std.bytes.Bytes, _digits: bool) {
     out.push_str("\\p{Alphabetic}")
     // `\p{Nd}` without 0-9.
-    for r in WIDE_DIGITS {
+    for r in textlib.WIDE_DIGITS {
         push_code(mut out, r)
         out.push_byte('-')
         push_code(mut out, r + 9u32)

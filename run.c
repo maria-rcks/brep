@@ -108,3 +108,12 @@ int core_format(char *out, ul size, const char *format, const char *value, ul nu
     default: return snprintf(out, size, format, value);
   }
 }
+
+extern double strtod(const char *, char **);
+/* A number as C has it. Too large a one is no number, as for gnulib's xstrtod. */
+int core_real(const char *text, double *into) {
+  char *end;
+  errno = 0;
+  *into = strtod(text, &end);
+  return end == text || *end || (*into != 0 && errno == 34);
+}

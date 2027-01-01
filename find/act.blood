@@ -128,8 +128,8 @@ pub fn Expression.run(e: Expression, i: u64, mut v: Visit, utf8: bool, mut o: te
             folder = fd
             place = v.place
             // The original opens the folder at hand before a program runs there, and when it can't, all
-            // ends at once.
-            if !e.commands[i].many || i >= v.pending.batches.len() || v.pending.batches[i].files.len() == 0 {
+            // ends at once. With `-L` it has the folder by its name, and only the program doesn't run.
+            if !e.follow && (!e.commands[i].many || i >= v.pending.batches.len() || v.pending.batches[i].files.len() == 0) {
                 let here: std.os.DirFd = std.os.DirFd.from_raw(fd)
                 let code: i32 = try { let d: std.os.DirFd = here.open_dir_at_bytes(b".")?; std.os.DirFd.close_quiet(move d); 0 } catch { std.os.Errno { code } => code }
                 let _ = here.into_raw()
@@ -281,9 +281,13 @@ pub fn Visit.delete(v: Visit, utf8: bool, ignore_gone: bool, mut o: textlib.Out)
 
 /// File actions open once after the entire expression has been validated.
 /// O_CLOEXEC keeps output descriptors out of commands launched by find.
-pub struct Destination { path: std.bytes.Bytes, fd: i32 }
+/// `shared` when somebody else closes it.
+pub struct Destination { path: std.bytes.Bytes, fd: i32, shared: bool = false }
 
 pub fn Destination.open(mut d: Destination) needs { textlib.Sys } fails { std.os.Errno } {
+    // By these names they are the open ones, and not opened anew.
+    if std.bytes.eq(d.path, b"/dev/stdout") { d.fd = 1; d.shared = true; return }
+    if std.bytes.eq(d.path, b"/dev/stderr") { d.fd = 2; d.shared = true; return }
     let path: std.bytes.Bytes = d.path.clone()
     path.push_byte(0u8)
     d.fd = textlib.Sys.c_openat(-100, path, 0x80241, 438u32)?

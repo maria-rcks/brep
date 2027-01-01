@@ -36,11 +36,9 @@ priv fn is_digits(d: [u8]) -> bool {
     true
 }
 
-pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.os.Libc } {
+pub fn find_fault(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
     let unsure: Fault = Fault { text: std.bytes.Bytes.new(), unsure: true }
-    let i: u64 = 0
-    while i < args.len() && is_one_of(args[i], ["-P", "-L", "-H"]) { i += 1 }
-    if i < args.len() && (std.bytes.eq(args[i], b"-D") || std.bytes.starts_with(args[i], b"-O")) { return unsure }
+    let i: u64 = from
     while i < args.len() && !begins_expression(args[i]) { i += 1 }
     // Each word that stands for itself: an operator, or `-` for a test or action.
     let words: Vec<std.bytes.Bytes> = []
@@ -48,12 +46,12 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
     let asked: bool = false
     let prunes: bool = false
     let acts: bool = false
-    let doubt: bool = false
     let last: std.bytes.Bytes = std.bytes.Bytes.new()
     while i < args.len() {
         let w: std.bytes.Bytes = args[i].clone()
         i += 1
         let operator: bool = is_one_of(w, ["(", ")", "!", ",", "-not", "-a", "-and", "-o", "-or"])
+        if std.bytes.eq(w, b"-daystart") { continue }
         if operator { last = w.clone(); words.push(w); continue }
         if w.len() < 2 || w.byte(0) != '-' {
             let f: Fault = wrong("paths must precede expression: `", w, "'")
@@ -77,7 +75,7 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
             if std.bytes.eq(w, b"-delete") { deep = true }
             if std.bytes.eq(w, b"-depth") || std.bytes.eq(w, b"-d") { asked = true }
             if std.bytes.eq(w, b"-prune") { prunes = true }
-            if std.bytes.eq(w, b"-help") || std.bytes.eq(w, b"-version") || std.bytes.eq(w, b"-d") || std.bytes.eq(w, b"-xautofs") { return unsure }
+            if std.bytes.eq(w, b"-help") || std.bytes.eq(w, b"-version") || std.bytes.eq(w, b"-xautofs") { return unsure }
             continue
         }
         if std.bytes.eq(w, b"--help") || std.bytes.eq(w, b"--version") { return unsure }
@@ -86,17 +84,27 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
             let y: u8 = w.byte(7)
             if x == 'B' || y == 'B' { return wrong("This system does not provide a way to find the birth time of a file.\nfind: invalid predicate `", w, "'") }
             if !(x == 'a' || x == 'c' || x == 'm') || !(y == 'a' || y == 'c' || y == 'm' || y == 't') { return wrong("invalid predicate `", w, "'") }
-            if i >= args.len() { return wrong("missing argument to `", w, "'") }
-            return unsure
+            if i >= args.len() {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("find: The ")
+                textlib.push_quoted(mut t, w, utf8)
+                t.push_str(" test needs an argument\n")
+                return Fault { text: t }
+            }
+            i += 1
+            continue
         }
         if !is_one_of(w, ONE) {
-            // `--name` counts as `-name`.
-            if w.byte(1) == '-' { return unsure }
             return wrong("unknown predicate `", w, "'")
         }
         if i >= args.len() { return wrong("missing argument to `", w, "'") }
         let v: std.bytes.Bytes = args[i].clone()
         i += 1
+        if std.bytes.eq(w, b"-fprintf") {
+            if i >= args.len() { return wrong("invalid argument `", v, "' to `-fprintf'") }
+            v = args[i].clone()
+            i += 1
+        }
         if std.bytes.eq(w, b"-context") {
             let enabled: bool = try { let _ = textlib.stat_path(b"/sys/fs/selinux/enforce")?; true } catch { std.os.Errno { .. } => false }
             if !enabled { return wrong("invalid predicate -context: SELinux is not enabled.", b"", "") }
@@ -104,11 +112,8 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
         }
         match value_fault(w, v, utf8) {
             .Wrong(f) => return f,
-            .Unsure => doubt = true,
             .Fine => {}
         }
-        // What this one says comes while the words are read, so what is wrong later may never show.
-        if doubt { return unsure }
     }
     if deep && !asked && prunes { return wrong("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.", b"", "") }
     if words.len() > 0 {
@@ -123,11 +128,14 @@ pub fn find_fault(args: Vec<std.bytes.Bytes>, utf8: bool) -> Fault needs { std.o
     Fault { text: std.bytes.Bytes.new() }
 }
 
-priv enum Look { Fine, Unsure, Wrong(Fault) }
+priv enum Look { Fine, Wrong(Fault) }
 
-priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
+priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look needs { textlib.Sys } {
     if is_one_of(w, ["-maxdepth", "-mindepth"]) {
-        if is_digits(v) { return if v.len > 9 { .Unsure } else { .Fine } }
+        if is_digits(v) {
+            let n: u64 = size_number(v) catch { Defer { .. } => std.u64.MAX }
+            return if n > 2147483647 { .Wrong(Fault { text: said(v, 34) }) } else { .Fine }
+        }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         t.push_str("Expected a positive decimal integer argument to ")
         t.push_bytes(w)
@@ -136,12 +144,10 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
     }
     if is_one_of(w, ["-mtime", "-atime", "-ctime", "-mmin", "-amin", "-cmin"]) {
         let d: [u8] = if v.len > 0 && (v[0] == '+' || v[0] == '-') { v[1..] } else { v }
-        if is_digits(d) { return if d.len > 9 { .Unsure } else { .Fine } }
         if d.len == 3 && (d[0] == 'n' || d[0] == 'N') && (d[1] == 'a' || d[1] == 'A') && (d[2] == 'n' || d[2] == 'N') {
             return .Wrong(wrong("invalid not-a-number argument: `", d, "'"))
         }
-        if d.len > 0 && ((d[0] >= '0' && d[0] <= '9') || d[0] == '.') { return .Unsure }
-        if is_one_of(d, ["inf", "infinity", "INF", "INFINITY"]) { return .Unsure }
+        if real(d) is .Some(_) { return .Fine }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
         t.push_str("find: invalid argument `")
         t.push_bytes(v)
@@ -204,6 +210,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
     if is_one_of(w, ["-uid", "-gid", "-links", "-inum", "-used"]) {
         let digits: [u8] = if v.len > 0 && (v[0] == '+' || v[0] == '-') { v[1..] } else { v }
         if is_digits(digits) { return .Fine }
+        if std.bytes.eq(w, b"-used") && real(digits) is .Some(_) { return .Fine }
         if std.bytes.eq(w, b"-used") { return .Wrong(wrong("Invalid argument ", v, " to -used")) }
         let line: std.bytes.Bytes = std.bytes.Bytes.new()
         line.push_str("find: non-numeric argument to ")
@@ -214,8 +221,7 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
         return .Wrong(Fault { text: line })
     }
     if std.bytes.eq(w, b"-regextype") {
-        let valid: bool = try { let _ = dialect(v)?; true } catch { Defer { .. } => false }
-        if valid { return .Fine }
+        if dialect(v) is .Some(_) { return .Fine }
         let line: std.bytes.Bytes = std.bytes.Bytes.new()
         line.push_str("find: Unknown regular expression type ")
         textlib.push_quoted(mut line, v, utf8)
@@ -228,22 +234,26 @@ priv fn value_fault(w: [u8], v: [u8], utf8: bool) -> Look {
         return .Wrong(Fault { text: line })
     }
     if is_one_of(w, ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname"]) { return .Fine }
-    if std.bytes.eq(w, b"-printf") {
+    if std.bytes.eq(w, b"-printf") || std.bytes.eq(w, b"-fprintf") {
         let k: u64 = 0
         while k < v.len {
-            if v[k] == '\\' { return .Unsure }
-            if v[k] == '%' {
-                if k + 1 == v.len { return .Wrong(wrong("error: % at end of format string", b"", "")) }
-                let known: bool = false
-                for x in b"%pfhPsydHlmMnugUGikbDFSt" { known = known || v[k + 1] == x }
-                if !known { return .Unsure }
-                k += 1
-            }
+            if v[k] == '\\' { if k + 1 < v.len && v[k + 1] == 'c' { break }; k += 2; continue }
+            if v[k] != '%' { k += 1; continue }
+            k += 1
+            if k == v.len { return .Wrong(wrong("error: % at end of format string", b"", "")) }
+            while k < v.len && (v[k] == '-' || v[k] == '+' || v[k] == ' ' || v[k] == '#') { k += 1 }
+            while k < v.len && v[k] >= '0' && v[k] <= '9' { k += 1 }
+            if k < v.len && v[k] == '.' { k += 1; while k < v.len && v[k] >= '0' && v[k] <= '9' { k += 1 } }
+            // The end counts as one of them too.
+            let c: u8 = if k == v.len { 0 } else { v[k] }
+            if c == 0 || c == '{' || c == '[' || c == '(' { return .Wrong(wrong("error: the format directive `%", [c], "' is reserved for future use")) }
+            if (c == 'A' || c == 'B' || c == 'C' || c == 'T') && k + 1 < v.len { k += 1 }
             k += 1
         }
         return .Fine
     }
-    .Unsure
+    // What the others say was looked up when they were read.
+    .Fine
 }
 
 /// `-exec` and its like, `i` being past the word itself.
@@ -253,26 +263,22 @@ priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: boo
     while i < args.len() {
         let a: std.bytes.Bytes = args[i].clone()
         if std.bytes.eq(a, b";") { break }
-        if !asks && std.bytes.eq(a, b"+") && i > from && std.bytes.eq(args[i - 1], b"{}") {
+        if !asks && std.bytes.eq(a, b"+") && i > from && has_braces(args[i - 1]) {
             let count: u64 = 0
-            for k in from..i {
-                if std.bytes.find(args[k], 0, args[k].len(), b"{}") < args[k].len() {
-                    count += 1
-                    if !std.bytes.eq(args[k], b"{}") {
-                        let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                        let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
-                        t.push_str("find: In ${l}")
-                        t.push_bytes(w)
-                        t.push_str(" ... {} +${q} the ${l}{}${q} must appear by itself, but you specified ")
-                        textlib.push_quoted(mut t, args[k], utf8)
-                        t.push_byte('\n')
-                        return .Some(Fault { text: t })
-                    }
-                }
-            }
+            for k in from..i { if has_braces(args[k]) { count += 1 } }
             if count > 1 { return .Some(wrong("Only one instance of {} is supported with ", w, " ... +")) }
+            if args[i - 1].len() != 2 {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                let (l, q) = if utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
+                t.push_str("find: In ${l}")
+                t.push_bytes(w)
+                t.push_str(" ... {} +${q} the ${l}{}${q} must appear by itself, but you specified ")
+                textlib.push_quoted(mut t, args[i - 1], utf8)
+                t.push_byte('\n')
+                return .Some(Fault { text: t })
+            }
             i += 1
-            return if i - from <= 2 { .Some(Fault { text: std.bytes.Bytes.new(), unsure: true }) } else { .None }
+            return .None
         }
         i += 1
     }
@@ -281,6 +287,8 @@ priv fn command_fault(args: Vec<std.bytes.Bytes>, mut i: u64, w: [u8], utf8: boo
     if i - from == 1 { return .Some(wrong("invalid argument `;' to `", w, "'")) }
     .None
 }
+
+priv fn has_braces(a: [u8]) -> bool { std.bytes.find(a, 0, a.len, b"{}") < a.len }
 
 /// The `)` that nobody wrote.
 priv const HIDDEN: str = "hidden"

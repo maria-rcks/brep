@@ -212,7 +212,7 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
             v.stat = .None
             v.stat_failed = false
             v.pruned = false
-            if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR || (r.expression.follow && r.expression.changes()) {
+            if v.kind == textlib.DT_UNKNOWN || v.kind == textlib.DT_DIR || (r.expression.follow && v.kind == textlib.DT_LNK) {
                 let code: i32 = try { v.stat = .Some(v.lstat()?); 0 } catch { std.os.Errno { code } => code }
                 // The original looks at it first, then lets waiting programs run, and then speaks.
                 let _ = r.turn(mut v, mut o, false)
@@ -237,7 +237,9 @@ pub fn walk_serial(move r: Run, mut v: Visit, mut o: textlib.Out) -> Expression 
         if !fresh && r.expression.follow && v.kind == textlib.DT_LNK {
             v.follow_link() catch { std.os.Errno { code } => {
                 o.message(trouble(v.path, code, r.utf8), true)
-                continue
+                // A loop is left out. Anything else is still gone through, without knowing what it is.
+                if code == 40 { continue }
+                if code != 20 { v.stat_failed = true; v.why = code; v.stat = .None; v.kind = textlib.DT_UNKNOWN }
             } }
         }
         if !fresh && v.kind == textlib.DT_DIR {

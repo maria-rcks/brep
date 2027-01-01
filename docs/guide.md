@@ -29,7 +29,7 @@ Put grep and find in a folder that comes first on `PATH`. It runs on x86-64 and 
 ## What it answers itself
 
 - **grep:** basic, extended and fixed patterns with every option of GNU grep 3.11, also by the beginning of a long name, in the C, C.UTF-8 and en_US.UTF-8 locales. `-P` has [limits of its own](how-it-works.md#unsupported-calls).
-- **find:** `-name -iname -path -ipath -lname -ilname -regex -iregex -type -xtype -size -empty -perm -inum -links -uid -gid -user -group -mtime -mmin -newer -newermt -maxdepth -mindepth -xdev -prune -print -print0 -printf -ls -fprint -fprint0 -fprintf -fls -delete -exec -execdir -ok -okdir -quit` with `!`, `-o`, `-a` and parentheses.
+- **find:** every test, action and option of GNU find 4.10, in any order, with its 13 kinds of `-regex`, all directives of `-printf` and dates in words as `date -d` takes them. [What is left out](how-it-works.md#unsupported-calls) is little.
 
 Unsupported calls fail with a diagnostic. See [limitations and known differences](how-it-works.md#unsupported-calls).
 

@@ -4,10 +4,12 @@ namespace gnufind
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.os.Libc, textlib.Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
-        let plan: Option<Plan> = try { .Some(read_args(args)?) } catch { Defer { .. } => .None }
+        let utf8: bool = match textlib.read_locale() { .Some(l) => l.utf8, .None => true }
+        let leading: Leading = read_leading(args, utf8)
+        let plan: Option<Plan> = try { .Some(read_args(args, leading)?) } catch { Defer { .. } => .None }
         match move plan {
             .Some(p) => p.run(),
-            .None => diagnose(args),
+            .None => diagnose(args, leading.next, utf8),
         }
     }
 }
@@ -16,56 +18,77 @@ pub fn main() -> u8 {
 pub fn begins_expression(a: [u8]) -> bool { (a.len > 1 && a[0] == '-') || std.bytes.eq(a, b"(") || std.bytes.eq(a, b"!") }
 
 /// Report invalid arguments separately from unsupported features.
-priv fn diagnose(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
-    let utf8: bool = match textlib.read_locale() { .Some(l) => l.utf8, .None => true }
-    let f: Fault = find_fault(args, utf8)
+priv fn diagnose(args: Vec<std.bytes.Bytes>, from: u64, utf8: bool) -> u8 needs { std.sys.Env, std.os.Libc, textlib.Sys } {
+    let f: Fault = find_fault(args, from, utf8)
     if f.text.len() > 0 { std.os.write_stderr(f.text); return 1 }
     std.os.write_stderr("find: unsupported expression, option or locale\n")
     1
 }
 
-priv struct Plan { roots: Vec<std.bytes.Bytes>, expression: Expression, utf8: bool }
+/// `listed` is the quoted name of the file that the starting points came from.
+priv struct Plan { roots: Vec<std.bytes.Bytes>, expression: Expression, utf8: bool, listed: Option<std.bytes.Bytes> }
 
-priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
+priv fn read_args(args: Vec<std.bytes.Bytes>, leading: Leading) -> Plan needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let .Some(locale) = textlib.read_locale() else { fail Defer {} }
     let utf8: bool = locale.utf8
     if locale.sorts { for a in args { if textlib.has_order(a) { fail Defer {} } } }
-    let i: u64 = 0
-    let follow: bool = false
-    let roots_only: bool = false
-    while i < args.len() {
-        if std.bytes.eq(args[i], b"-L") { follow = true; roots_only = false }
-        else if std.bytes.eq(args[i], b"-H") { follow = false; roots_only = true }
-        else if std.bytes.eq(args[i], b"-P") { follow = false; roots_only = false }
-        else { break }
-        i += 1
-    }
+    let i: u64 = leading.next
     let roots: Vec<std.bytes.Bytes> = []
     while i < args.len() {
         let a: [u8] = args[i].view_of()
-        if a.len == 0 { fail Defer {} }
         if begins_expression(a) { break }
         roots.push(args[i].clone())
         i += 1
     }
-    let expression: Expression = read_expression(args, i, roots, utf8)?
-    expression.follow = expression.follow || follow
-    expression.follow_root = expression.follow || roots_only
+    let expression: Expression = read_expression(args, i, roots, leading.follow || leading.roots_only, utf8)?
+    expression.follow = expression.follow || leading.follow
+    expression.follow_root = expression.follow || leading.roots_only
     for c in expression.commands { if c.in_folder { check_path(utf8, c.asks) } }
+    let listed: Option<std.bytes.Bytes> = .None
     if expression.files_from is .Some(source) {
-        if roots.len() != 0 { fail Defer {} }
-        if std.bytes.eq(source, b"-") { for c in expression.commands { if c.asks { fail Defer {} } } }
+        if roots.len() != 0 {
+            let t: std.bytes.Bytes = std.bytes.Bytes.new()
+            t.push_str("find: extra operand ")
+            textlib.push_quoted(mut t, roots[0], utf8)
+            t.push_str("\nfind: file operands cannot be combined with -files0-from\n")
+            end_with(t)
+        }
+        let asks: bool = false
+        for c in expression.commands { asks = asks || c.asks }
+        if asks && std.bytes.eq(source, b"-") { end_with(b"find: option -files0-from reading from standard input cannot be combined with -ok, -okdir\n") }
+        let quoted: std.bytes.Bytes = std.bytes.Bytes.new()
+        if std.bytes.eq(source, b"-") { textlib.push_quoted(mut quoted, b"(standard input)", utf8) } else { textlib.push_quoted(mut quoted, source, utf8) }
+        if !std.bytes.eq(source, b"-") {
+            let fd: i32 = textlib.open_path(source, 0x80000) catch { std.os.Errno { code } => {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("cannot open ")
+                t.push_bytes(quoted)
+                t.push_str(" for reading")
+                end_with(said(t, code))
+                fail Defer {}
+            } }
+            // Answers and names can't come from one place.
+            if asks && is_same_file(fd, 0) {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("find: option -files0-from: standard input must not refer to the same file when combined with -ok, -okdir: ")
+                t.push_bytes(quoted)
+                t.push_byte('\n')
+                end_with(t)
+            }
+            std.os.close_quiet(std.os.from_raw(fd))
+        }
         let list: std.bytes.Bytes = textlib.read_list(source) catch {
             std.os.Errno { code } => {
-                let _ = textlib.ask_stderr(trouble(source, code, utf8))
-                textlib.Sys.exit_now(1)
+                let t: std.bytes.Bytes = quoted.clone()
+                t.push_str(": read error")
+                end_with(said(t, code))
                 fail Defer {}
             }
         }
+        listed = .Some(move quoted)
         let at: u64 = 0
         while at < list.len() {
             let end: u64 = std.bytes.find_byte(list, at, list.len(), 0)
-            if at == end { fail Defer {} }
             roots.push(std.bytes.Bytes.from_vec(list.view_range(at, end).to_vec()))
             at = end + 1
         }
@@ -75,7 +98,14 @@ priv fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.o
     expression.serial = expression.is_serial()
     expression.shown = textlib.Sys.is_terminal(1) != 0
     if roots.len() == 0 && expression.files_from is .None { roots.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
-    Plan { roots, expression, utf8 }
+    Plan { roots, expression, utf8, listed }
+}
+
+fn is_same_file(a: i32, b: i32) -> bool needs { std.os.Libc } {
+    let x: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    let y: std.sys.CStat = std.sys.stat_of(0u16, 0)
+    try { let _ = std.os.Libc.fstat(a, mut x)?; let _ = std.os.Libc.fstat(b, mut y)?; true } catch { std.os.Errno { .. } => false }
+        && std.sys.stat_ino(x) == std.sys.stat_ino(y) && std.sys.stat_dev(x) == std.sys.stat_dev(y)
 }
 
 priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks.Tasks } {
@@ -91,19 +121,38 @@ priv fn Plan.run(move p: Plan) -> u8 needs { std.os.Libc, textlib.Sys, std.tasks
             o.message(trouble(e.outputs[i].path, code, p.utf8), true)
             finish(mut o)
         } }
+        // One file under two names is written once, from both.
+        for k in 0..i {
+            if e.outputs[i].shared || !is_same_file(e.outputs[k].fd, e.outputs[i].fd) { continue }
+            let _ = textlib.Sys.c_close(e.outputs[i].fd)
+            e.outputs[i].fd = e.outputs[k].fd
+            e.outputs[i].shared = true
+        }
     }
     if e.changes() {
         e.home = textlib.open_path(b".", 0x90000) catch { std.os.Errno { .. } => -1 }
     }
     if e.shown { o.show_at_once() }
-    if e.warnings.len() > 0 { o.message(e.warnings, false) }
     for i in 0..p.roots.len() {
+        if p.roots[i].len() == 0 {
+            if p.listed is .Some(from) {
+                let t: std.bytes.Bytes = std.bytes.Bytes.new()
+                t.push_str("find: ")
+                t.push_bytes(from)
+                t.push_byte(':')
+                t.push_u64(i + 1)
+                t.push_str(": invalid zero-length file name\n")
+                o.message(t, true)
+            } else { o.message(trouble(b"", 2, p.utf8), true) }
+            continue
+        }
         e = walk(mut o, move e, p.roots[i], p.utf8, i + 1 == p.roots.len())
     }
     let waiting: Pending = std.mem.replace(mut e.pending, Pending.new())
     e.complete_all(mut waiting, false, p.utf8, mut o)
     waiting.give_back()
     for d in e.outputs {
+        if d.shared { continue }
         if textlib.Sys.c_close(d.fd) != 0 { o.message(trouble(d.path, 5, p.utf8), true) }
     }
     finish(mut o)

@@ -249,8 +249,8 @@ priv fn char_at(line: [u8], at: u64, utf8: bool, surrogates: bool) -> (Option<u3
 priv fn word_at(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     if at >= line.len { return false }
     let (c, _w) = char_at(line, at, utf8, false)
-    match c { .Some(v) => if utf8 { v != PAST_UNICODE && is_word_char(v) } else { v < 128u32 && is_word_char(v) }, 
-        .None => stray && is_word_char(line[at].to_u32()) }
+    match c { .Some(v) => if utf8 { v != PAST_UNICODE && textlib.is_word_char(v) } else { v < 128u32 && textlib.is_word_char(v) }, 
+        .None => stray && textlib.is_word_char(line[at].to_u32()) }
 }
 
 priv fn word_before(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
@@ -260,11 +260,11 @@ priv fn word_before(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     while back <= 6 && back <= at {
         if (line[at - back] & 0xC0u8) != 0x80u8 {
             let (_c, w) = char_at(line, at - back, utf8, false)
-            return if w == back { word_at(line, at - back, utf8, stray) } else { stray && is_word_char(line[at - 1].to_u32()) }
+            return if w == back { word_at(line, at - back, utf8, stray) } else { stray && textlib.is_word_char(line[at - 1].to_u32()) }
         }
         back += 1
     }
-    stray && is_word_char(line[at - 1].to_u32())
+    stray && textlib.is_word_char(line[at - 1].to_u32())
 }
 
 priv fn check(kind: Kind, line: [u8], at: u64, utf8: bool) -> bool {
@@ -355,9 +355,9 @@ fn lists(set: CharSet, c: u32, utf8: bool) -> bool {
         if c >= set.lo[i] && c <= set.hi[i] { return true }
     }
     if !utf8 { return false }
-    if set.classes >= 32u32 && named_member(set.classes, c) { return true }
-    if (set.classes & (CLASS_WORD | CLASS_ALPHA)) != 0u32 && is_word_char(c) { return true }
-    (set.classes & CLASS_SPACE) != 0u32 && is_space_char(c)
+    if set.classes >= 32u32 && textlib.named_member(set.classes, c) { return true }
+    if (set.classes & (CLASS_WORD | CLASS_ALPHA)) != 0u32 && textlib.is_word_char(c) { return true }
+    (set.classes & CLASS_SPACE) != 0u32 && textlib.is_space_char(c)
 }
 
 /// The end of the longest match that starts exactly at `from`. The search began at `asked`.
@@ -509,7 +509,7 @@ pub fn Exact.find(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, sp
         let (c, width) = char_at(line, at, x.utf8, (spans || x.by_regex) && x.packed)
         // GNU grep goes on byte by byte, and finds nothing at all in the middle of a character too.
         if x.word && x.always && !spans && width > 1 {
-            if !(match c { .Some(v) => v != PAST_UNICODE && is_word_char(v), .None => false }) { return .Some(Hit { from: at + 1, to: at + 1 }) }
+            if !(match c { .Some(v) => v != PAST_UNICODE && textlib.is_word_char(v), .None => false }) { return .Some(Hit { from: at + 1, to: at + 1 }) }
         }
         at += width
     }

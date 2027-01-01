@@ -20,7 +20,7 @@ The same version, by the third author, for the patterns that GNU grep reads in t
 | `src/dfasearch.c` | `kwsmusts`, `GEAcompile`, `EGexecute` | `grep/odd.blood`, and `shorten` in `grep/exact.blood` |
 | `lib/dfa.c`, from gnulib | `lex`, `atom`, `closure`, `branch`, `regexp`, `dfaparse`, `dfamust`, `dfassbuild`, `dfa_supported`, `dfacomp`, `maybe_disable_superset_dfa`, `addtok_mb` | `grep/odd.blood` |
 | `lib/regcomp.c`, glibc's in gnulib's copy (LGPL-2.1-or-later) | `peek_token`, `parse_reg_exp`, `parse_branch`, `parse_expression`, `parse_sub_exp`, `parse_dup_op` | `grep/odd.blood` |
-| `lib/fnmatch_loop.c`, likewise | the rules for sets | `set_after` in `grep/names.blood` |
+| `lib/fnmatch_loop.c`, likewise | the rules for sets | `set_after` in `lib/glob.blood` |
 | `lib/exclude.c` | `fnmatch_pattern_has_wildcards`, `unescape_pattern` | `grep/names.blood` |
 
 **GNU findutils 4.10.0** (GPL-3.0-or-later), by the first author:
@@ -31,6 +31,20 @@ The same version, by the third author, for the patterns that GNU grep reads in t
 | `find/pred.c` | `pred_timewindow`, `pred_size`, `pred_newer`, `compare_ts`, `pred_name_common`, `pred_path` | `find/visit.blood` |
 | `find/ftsfind.c` | `find`, `consider_visiting` | `find/walk.blood` |
 | `find/util.c`, `parser.c`, `ftsfind.c` | lines that mention `warnings` | nothing |
+
+The same version, by the third author, for what was still missing:
+
+| File | What was opened | Used in |
+|---|---|---|
+| `find/tree.c` | `opt_expr`, `set_new_parent`, `merge_pred`, `merge_lists`, `predlist_insert`, `predlist_merge_sort`, `pred_cost_compare`, `predicate_is_cost_free`, `consider_arm_swap`, `do_arm_swaps`, `calculate_derived_rates` | `Expression.sorted` in `find/expression.blood` |
+| `find/parser.c` | the table of options, `parse_time`, `do_parse_xmin`, `parse_used`, `get_relative_timestamp`, `parse_newerXY`, `insert_regex`, `parse_regextype`, `parse_daystart`, `insert_depthspec`, `insert_exec_ok`, `estimate_pattern_match_rate`, `parse_prune`, `parse_quit` | `find/expression.blood`, `find/wrong.blood` |
+| `find/print.c` | `insert_fprintf` and what it calls, `format_date`, `do_time_format`, `ctime_format`, `do_fprintf` | the same, and `find/visit.blood` |
+| `find/pred.c` | `pred_timewindow`, `pred_used`, `pred_regex`, `pred_ipath`, `pred_name_common`, `pred_empty` | `find/visit.blood` |
+| `find/util.c` | `process_leading_options` and what it calls, `get_info`, `get_statinfo`, `optionl_stat`, `fallback_stat`, `safe_atoi` | `find/help.blood`, `find/expression.blood`, `find/serial.blood` |
+| `find/ftsfind.c`, `find/exec.c` | `consider_visiting`, `process_all_startpoints`; `record_exec_dir`, `impl_pred_exec`, `prep_child_for_exec` | `find/serial.blood`, `find/main.blood`, `find/act.blood` |
+| `lib/regextype.c` | the kinds of patterns | `find/pattern.blood` |
+| `gl/lib/regcomp.c` | `peek_token`, `peek_token_bracket` and all that begins with `parse_` | `find/pattern.blood` |
+| `gl/lib/fnmatch_loop.c`, `gl/lib/fts.c` | the rules for sets and case; `fts_stat` | `lib/glob.blood`; `find/serial.blood` |
 
 For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU grep 3.11. `perl_regex` in `grep/args.blood` follows its `Pcompile`, and `Regex.search_on` in `perl/match.blood` the loop over broken UTF-8 in its `Pexecute`.
 
@@ -63,13 +77,15 @@ For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU g
 
 **Blood 0.0.19 and 0.0.20** (MIT, by Anomaly), by both: the packages `bgrep` and `regex`, which grep uses as they are, and parts of the standard library. The second author also read bgrep's `search/literal.blood`, to find out why it was faster, and for the same reason parts of its `prefilter.blood` and of bfd's `par_walk.blood`. That bfd opens folders relative to their parent gave the idea to do so here. No code was taken over.
 
+**[bcore](https://github.com/maria-rcks/bcore)** (MIT, by the same owner): `find/date.blood` is its `src/date.blood` without the output. That was written from RFC 8536 and the answers of GNU date 9.7, without its source.
+
 **[bproc](https://github.com/maria-rcks/bproc)** (MIT, by the same authors), by the second author: `build/start.c`. How `start.c` finds the original, and never one of our own tools, follows its `find` and `script_for_us`.
 
 ## Unclear
 
 - `lib/folders.blood` sorts large folders by inode with the limits of gnulib's `fts.c`, and `lib/out.blood` quotes names like gnulib's `quote`. No command that opened those files was found. Take them as read.
 - `grep/exact.blood`, `grep/pattern.blood`, `grep/lazy.blood` and `lib/glob.blood` follow how GNU grep and glibc behave, by running them. Up to version `293dd22` no sign was found that `dfasearch.c`, `dfa.c`, glibc's `regcomp.c` and `regexec.c` or its `fnmatch` were opened. But both authors are language models that know the design of these programs from training, and some of their ideas came from there: for one, that grep first tries its own automaton and asks glibc only about what passes. They were then checked against the programs.
-- `grep/tables.blood` lists characters that glibc and Blood class differently. It was made by asking GNU grep about every character.
+- `lib/tables.blood` lists characters that glibc and Blood class differently. It was made by asking GNU grep about every character.
 
 ## Read for the tests
 

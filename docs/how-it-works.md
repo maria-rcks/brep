@@ -18,7 +18,7 @@ All three tools run independently. The only commands find starts are those reque
 1. `args.blood` reads the command line, `pattern.blood` the pattern, into a tree, by GNU's rules. Where a repeat, a brace, an anchor or a bracket stands at an odd place, GNU grep's automaton and glibc's regex read it differently, and one chooses the lines while the other finds the matches in them. `odd.blood` follows both.
 2. `needles.blood` finds text that every match must hold, one for each alternative. Lines without any are skipped at the speed of a plain search.
    They also give the shapes for `scan.c`: neighbouring places with the bytes that may stand there, such as five capitals and four digits. In one pass it looks for them and for zero bytes, and most files are done with that.
-3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` handles cases where the other matchers differ: broken UTF-8, and characters whose case or class glibc sees its own way (`tables.blood`).
+3. `match.blood` picks a matcher for each block of text. Single words are searched for directly. `lazy.blood`, an automaton built while reading, takes small inputs, because it needs no preparation. bgrep's engine takes large ones. `exact.blood` handles cases where the other matchers differ: broken UTF-8, and characters whose case or class glibc sees its own way (`lib/tables.blood`).
    `lines.blood` looks whole lines up in a table, for `-F -x` with two patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
    Only a read of nothing ends a file, or an error, which is reported. A short read isn't the end: files in `/proc` come in pieces, and a disk may fail in the middle.
@@ -50,6 +50,14 @@ Both print in GNU's order, whichever thread finishes first (`lib/tree.blood`, `l
 - **grep:** `--color` and `GREP_COLORS` as GNU grep reads them (`paint.blood`). On a terminal, and with `--line-buffered`, each line is written at once.
 - **find:** on a terminal a question mark stands for each character that it can't show (`lib/printable.blood`), but not with `-print0`. When input is a terminal, it warns about options in the wrong place.
 
+## How find reads its tests
+
+`expression.blood` reads the command line from left to right and looks up every file, user and date on the way, so messages come in GNU find's order. Then it puts tests that need only the name before the others, but never past an action, by the rules of GNU find's `opt_expr`. That decides which commands run and what is deleted, so it is followed even where it is odd: in `( -exec a ; -type f -name b ) -name c` the last test is done first.
+
+`pattern.blood` reads `-regex` the way glibc does, for all 13 kinds, and writes it down again for the engine of grep. Patterns with a back-reference or the edge of a word go to that of `grep -P`. `date.blood` reads dates.
+
+With `-L` and `-H`, commands and deletion can reach what is outside of the starting tree, as in GNU find. For a linked folder the walk makes sure that the one it opened is the one it looked at. Programs that `-exec` starts go by the path they are given.
+
 ## What changes files
 
 Command and deletion actions use `find/serial.blood`, as `-depth` does: one thread, one file after the other. It holds the folders on its way open and opens, looks at and deletes files only relative to them, never by a path. So it can't be led out of its tree by a link that takes a folder's place. It keeps up to 100 folders open, always with the last two among them. A program that waits for more files has a number of its own for its folder, and before it runs, and before each deletion, find makes sure that the folder is the one it read. `run.c` starts the programs.
@@ -64,8 +72,8 @@ Unsupported options, locales and expressions fail with a diagnostic. grep return
 - grep -P and rg -P reject `\C`, and of the options at the start `(*CR)`, `(*CRLF)`, `(*ANY)`, `(*ANYCRLF)`, `(*NUL)`, `(*NOTEMPTY)`, `(*NOTEMPTY_ATSTART)`, `(*LIMIT_...)` and `(*TURKISH_CASING)`. The message names what it was.
 - grep rejects a pattern that isn't UTF-8, in the C locale too.
 - grep rejects a group that repeats, as in `(^a){2}` or `(\bx)+`, when it has an anchor in it and glibc has to find the match: with `-w`, `-o` or colour, and in UTF-8 also with the edge of a word or a class in the pattern. glibc misses matches there. It also rejects patterns that GNU grep reads in two ways when they have a backreference or come with `-z`, some ranges, and `\d` with `-i` in the C locale. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
-- find accepts -H, -L and -follow with commands and deletion. These options can act on entries outside the starting tree. For linked directories the walk checks the opened directory against the target it inspected and keeps the parent open for the return trip. Commands passed to -exec resolve paths themselves. Some expressions with tests after commands fail validation.
-- find reads local users and groups from /etc/passwd and /etc/group, and file system names from /proc/self/mountinfo. Network directory services and the -context predicate are unsupported. Permissions take octal and symbolic modes. Date arguments accept ISO timestamps, epoch seconds and common relative dates. Free-form dates and named time zones are limited. All 13 regex types are recognized, with restrictions on backreferences, escapes and bracket expressions. Print widths and precisions are capped at 1 MiB. Birth times are unavailable on this build.
+- find rejects `-context`, because there is no SELinux here to ask, and counts birth times as missing, as GNU find does on Debian. In a language's locale it rejects ranges such as `[a-c]` and equivalents such as `[=a=]` in names and patterns, whose order only glibc knows. It takes ranges in `C` and `C.UTF-8`. Widths in `-printf` go up to 1 MiB.
+- find reads users and groups from `/etc/passwd` and `/etc/group`, not from a directory service, and the names of file systems from `/proc/self/mountinfo`.
 
 ## Known differences
 
@@ -78,9 +86,13 @@ Unsupported options, locales and expressions fail with a diagnostic. grep return
 
 - grep, `-m` with a number below 0: that means no limit, and here it does with `-v` as well. GNU grep 3.11 then prints a part of the lines, as context.
 - grep, `-x` and `-w` together on an empty line: GNU grep takes the line feed for the match with `-o` and in colour.
-- `--help` and `--version` have texts of their own. The first line of `--version` is GNU grep's, for scripts.
+- `--help` and `--version` have texts of their own, in find too. The first line of `--version` is the original's, for scripts.
 - grep uses simple uppercase mappings in UTF-8. Matching characters of different byte widths can yield different spans from GNU grep. So can `-i` with `ı` or `ſ` and broken UTF-8 in the same line, where a set in brackets may also select another line.
 - grep, a file whose first NUL byte or broken text comes after 96 KiB: which lines are printed before `binary file matches` can differ, and with context also which lines around them, and where `--` stands. In GNU grep it depends on where `malloc` put a buffer, and 3.11 and 3.12 differ from each other.
+- find, `-samefile` with a named pipe: GNU find opens it and waits until somebody writes. Here it is only looked at.
+- find, `-O` and `-D` are accepted. The order of tests is always that of GNU find's usual level, `-O1`. Higher levels can only change which files it complains about. `-D` shows nothing, and says so.
+- find, `-fprintf` and its like with a mistake further on: GNU find has made or emptied the file by then. Here it stays as it was.
+- find, `-L` with `-execdir ... {} +` in a folder that can't be entered: GNU find can end with a message about its working directory. Here it goes on.
 - find, a folder that may be read but not searched (mode `r--`), met after something was printed: other `Permission denied` messages.
 - After the reader of a pipe is gone, as in `grep -r x . | head -1`, how many error messages still appear varies from run to run. GNU grep differs from itself there too.
 - `find -printf` with more than 4 KB of output on a full disk: GNU find repeats `No space left on device` for every block it loses, brep says it once.

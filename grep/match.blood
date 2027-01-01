@@ -219,7 +219,7 @@ priv fn has_disputed(data: [u8], from: u64) -> bool {
     let at: u64 = from
     while at < data.len {
         let d: std.text.Decoded = std.bytes.decode_utf8_at(data, at) catch { std.Malformed { .. } => return true }
-        if word_disputed(d.c) { return true }
+        if textlib.word_disputed(d.c) { return true }
         at = std.bytes.find_non_ascii(data, at + d.len, data.len)
     }
     false

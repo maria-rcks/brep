@@ -1,0 +1,501 @@
+/// `-regex`, with all kinds of patterns that GNU find knows. They are read the way glibc's `regcomp` does, and written down
+/// again for the engines here: the one of grep, and the one of `grep -P` for what needs to look back.
+namespace gnufind
+
+// What tells one kind of pattern from another, as in glibc's `regex.h`.
+priv const ESCAPE_IN_LISTS: u32 = 1
+priv const BK_PLUS_QM: u32 = 2
+priv const CHAR_CLASSES: u32 = 4
+priv const INDEP_ANCHORS: u32 = 8
+priv const INDEP_OPS: u32 = 16
+priv const INVALID_OPS: u32 = 32
+priv const DOT_NEWLINE: u32 = 64
+priv const INTERVALS: u32 = 512
+priv const LIMITED_OPS: u32 = 1024
+priv const NEWLINE_ALT: u32 = 2048
+priv const NO_BK_BRACES: u32 = 4096
+priv const NO_BK_PARENS: u32 = 8192
+priv const NO_BK_REFS: u32 = 16384
+priv const NO_BK_VBAR: u32 = 32768
+priv const NO_EMPTY_RANGES: u32 = 65536
+priv const RIGHT_PAREN_ORD: u32 = 131072
+priv const NO_GNU_OPS: u32 = 524288
+priv const INTERVAL_ORD: u32 = 2097152
+priv const CARET_HERE: u32 = 8388608
+priv const INVALID_DUP: u32 = 16777216
+
+priv const COMMON: u32 = CHAR_CLASSES | DOT_NEWLINE | INTERVALS | NO_EMPTY_RANGES
+priv const BASIC: u32 = COMMON | BK_PLUS_QM | INVALID_DUP
+priv const EXTENDED: u32 = COMMON | INDEP_ANCHORS | INDEP_OPS | NO_BK_BRACES | NO_BK_PARENS | NO_BK_VBAR | INVALID_OPS | RIGHT_PAREN_ORD
+priv const AWK: u32 = ESCAPE_IN_LISTS | NO_BK_PARENS | NO_BK_REFS | NO_BK_VBAR | NO_EMPTY_RANGES | DOT_NEWLINE | INDEP_ANCHORS | CHAR_CLASSES | RIGHT_PAREN_ORD | NO_GNU_OPS
+
+/// The kinds by name, in the order of GNU find's message.
+pub const DIALECTS: [(str, u32); 13] = [
+    ("findutils-default", DOT_NEWLINE), ("ed", BASIC), ("emacs", 0), ("gnu-awk", (EXTENDED & ~(INDEP_OPS | INVALID_OPS)) | ESCAPE_IN_LISTS | INTERVAL_ORD),
+    ("grep", (BASIC & ~INVALID_DUP) | NEWLINE_ALT), ("posix-awk", EXTENDED | ESCAPE_IN_LISTS | NO_GNU_OPS | INTERVAL_ORD), ("awk", AWK), ("posix-basic", BASIC),
+    ("posix-egrep", (EXTENDED & ~INVALID_OPS) | INTERVAL_ORD | NEWLINE_ALT), ("egrep", (EXTENDED & ~INVALID_OPS) | INTERVAL_ORD | NEWLINE_ALT), ("posix-extended", EXTENDED),
+    ("posix-minimal-basic", COMMON | LIMITED_OPS), ("sed", BASIC),
+]
+
+/// Matches whole paths. One of the two is there.
+pub struct PathRegex { quick: Option<regex.Matcher>, back: Option<perl.Regex>, utf8: bool }
+
+/// Why a pattern is wrong, in glibc's words, or nothing if it is right but too much for the engines here.
+pub struct BadPattern { why: str }
+
+pub fn PathRegex.matches(r: PathRegex, path: [u8], mut w: perl.Work) -> bool {
+    if r.quick is .Some(m) { return m.find_bytes_at(path, 0) is .Some(_) }
+    // No pattern takes a broken character, so none takes the whole path.
+    if r.utf8 && !std.bytes.is_valid_utf8(path) { return false }
+    if r.back is .Some(m) { return m.search(mut w, path, 0) is .At { .. } }
+    false
+}
+
+pub fn path_regex(pattern: [u8], syntax: u32, fold: bool, utf8: bool) -> PathRegex fails { BadPattern } {
+    let r: Reading = Reading { d: pattern.to_vec(), syntax, utf8, fold, token: Token { kind: .End } }
+    r.fetch(syntax | CARET_HERE)?
+    let body: std.bytes.Bytes = r.alternatives(0)?
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    if fold { all.push_str("(?i)") }
+    if (syntax & DOT_NEWLINE) != 0 { all.push_str("(?s)") }
+    all.push_str("\\A(?:")
+    all.push_bytes(body)
+    all.push_str(")\\z")
+    if !r.looks_back {
+        let text: str = std.bytes.to_str(all) catch { std.Malformed { .. } => fail BadPattern { why: "" } }
+        let quick: Option<regex.Matcher> = try { .Some(regex.Matcher.compile(text, unicode: utf8, longest: true, budget: .Runtime)?) } catch { regex.Refused { .. } => .None }
+        if quick is .Some(_) { return PathRegex { quick: move quick, back: .None, utf8 } }
+    }
+    PathRegex { quick: .None, back: .Some(perl.compile(all, false, utf8, false, 46) catch { perl.Bad { .. } => fail BadPattern { why: "" } }), utf8 }
+}
+
+@derive(Copy, Eq)
+priv enum What { End, Char, Alt, Reference, Star, Plus, Maybe, OpenCount, CloseCount, Open, Close, List, Dot, Anchor, Word, NotWord, Space, NotSpace, Backslash }
+
+/// `c` is the character, or what stands behind the backslash. `size` is its length in the pattern.
+@derive(Copy)
+priv struct Token { kind: What, c: u32 = 0, size: u64 = 0 }
+
+priv fn Token.is_comma(t: Token) -> bool { t.kind is .Char && t.c == ',' }
+
+priv struct Reading {
+    d: Vec<u8>
+    at: u64 = 0
+    syntax: u32, utf8: bool, fold: bool
+    token: Token
+    groups: u32 = 0
+    /// The groups that are complete, one bit each. Only those can be referred to.
+    complete: u32 = 0
+    /// Has a reference or the edge of a word.
+    looks_back: bool = false
+}
+
+priv fn bad(move why: str) -> BadPattern { BadPattern { why } }
+
+priv fn any(syntax: u32, what: u32) -> bool { (syntax & what) != 0 }
+
+priv fn Reading.has(r: Reading, what: u32) -> bool { (r.syntax & what) != 0 }
+
+/// The character at `at` and its length.
+priv fn Reading.letter(r: Reading, at: u64) -> (u32, u64) fails { BadPattern } {
+    if !r.utf8 || r.d[at] < 128 { return (r.d[at].to_u32(), 1) }
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(r.d, at) catch { std.Malformed { .. } => fail bad("") }
+    let c: u32 = d.c
+    (c, d.len)
+}
+
+priv fn Reading.fetch(mut r: Reading, syntax: u32) fails { BadPattern } {
+    r.token = r.peek(r.at, syntax)?
+    r.at += r.token.size
+}
+
+priv fn Reading.peek(r: Reading, at: u64, syntax: u32) -> Token fails { BadPattern } {
+    let n: u64 = r.d.len()
+    if at >= n { return Token { kind: .End } }
+    let (c, size) = r.letter(at)?
+    let t: Token = Token { kind: .Char, c, size }
+    if c == '\\' {
+        if at + 1 >= n { return Token { kind: .Backslash, size: 1 } }
+        let (e, more) = r.letter(at + 1)?
+        t.c = e
+        t.size = 1 + more
+        let gnu: bool = !any(syntax, NO_GNU_OPS)
+        if e == '|' { if !any(syntax, LIMITED_OPS) && !any(syntax, NO_BK_VBAR) { t.kind = .Alt } }
+        else if e >= '1' && e <= '9' { if !any(syntax, NO_BK_REFS) { t.kind = .Reference } }
+        else if e == '<' || e == '>' || e == 'b' || e == 'B' || e == '`' || e == '\'' { if gnu { t.kind = .Anchor } }
+        else if e == 'w' { if gnu { t.kind = .Word } }
+        else if e == 'W' { if gnu { t.kind = .NotWord } }
+        else if e == 's' { if gnu { t.kind = .Space } }
+        else if e == 'S' { if gnu { t.kind = .NotSpace } }
+        else if e == '(' { if !any(syntax, NO_BK_PARENS) { t.kind = .Open } }
+        else if e == ')' { if !any(syntax, NO_BK_PARENS) { t.kind = .Close } }
+        else if e == '+' { if !any(syntax, LIMITED_OPS) && any(syntax, BK_PLUS_QM) { t.kind = .Plus } }
+        else if e == '?' { if !any(syntax, LIMITED_OPS) && any(syntax, BK_PLUS_QM) { t.kind = .Maybe } }
+        else if e == '{' { if any(syntax, INTERVALS) && !any(syntax, NO_BK_BRACES) { t.kind = .OpenCount } }
+        else if e == '}' { if any(syntax, INTERVALS) && !any(syntax, NO_BK_BRACES) { t.kind = .CloseCount } }
+        return t
+    }
+    if c == '\n' { if any(syntax, NEWLINE_ALT) { t.kind = .Alt } }
+    else if c == '|' { if !any(syntax, LIMITED_OPS) && any(syntax, NO_BK_VBAR) { t.kind = .Alt } }
+    else if c == '*' { t.kind = .Star }
+    else if c == '+' { if !any(syntax, LIMITED_OPS) && !any(syntax, BK_PLUS_QM) { t.kind = .Plus } }
+    else if c == '?' { if !any(syntax, LIMITED_OPS) && !any(syntax, BK_PLUS_QM) { t.kind = .Maybe } }
+    else if c == '{' { if any(syntax, INTERVALS) && any(syntax, NO_BK_BRACES) { t.kind = .OpenCount } }
+    else if c == '}' { if any(syntax, INTERVALS) && any(syntax, NO_BK_BRACES) { t.kind = .CloseCount } }
+    else if c == '(' { if any(syntax, NO_BK_PARENS) { t.kind = .Open } }
+    else if c == ')' { if any(syntax, NO_BK_PARENS) { t.kind = .Close } }
+    else if c == '[' { t.kind = .List }
+    else if c == '.' { t.kind = .Dot }
+    else if c == '^' {
+        if any(syntax, INDEP_ANCHORS | CARET_HERE) || at == 0 || any(syntax, NEWLINE_ALT) && r.d[at - 1] == '\n' { t.kind = .Anchor }
+    } else if c == '$' {
+        if any(syntax, INDEP_ANCHORS) || at + 1 == n { t.kind = .Anchor } else {
+            let next: What = r.peek(at + 1, syntax)?.kind
+            if next is .Alt | .Close { t.kind = .Anchor }
+        }
+    }
+    t
+}
+
+/// `regcomp`'s `parse_reg_exp`, `depth` groups deep.
+priv fn Reading.alternatives(mut r: Reading, depth: u64) -> std.bytes.Bytes fails { BadPattern } {
+    if depth > 200 { fail bad("") }
+    let before: u32 = r.complete
+    let out: std.bytes.Bytes = r.branch(depth)?
+    while r.token.kind is .Alt {
+        r.fetch(r.syntax | CARET_HERE)?
+        out.push_byte('|')
+        if !(r.token.kind is .Alt | .End) && !(depth > 0 && r.token.kind is .Close) {
+            let so_far: u32 = r.complete
+            r.complete = before
+            out.push_bytes(r.branch(depth)?)
+            r.complete = r.complete | so_far
+        }
+    }
+    out
+}
+
+priv fn Reading.branch(mut r: Reading, depth: u64) -> std.bytes.Bytes fails { BadPattern } {
+    let out: std.bytes.Bytes = r.part(depth)?
+    while !(r.token.kind is .Alt | .End) && !(depth > 0 && r.token.kind is .Close) { out.push_bytes(r.part(depth)?) }
+    out
+}
+
+/// `parse_expression`: one thing and how often it comes.
+priv fn Reading.part(mut r: Reading, depth: u64) -> std.bytes.Bytes fails { BadPattern } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let t: Token = r.token
+    match t.kind {
+        .Char | .CloseCount => r.push(mut out, t.c),
+        .Open => {
+            r.groups += 1
+            let number: u32 = r.groups
+            r.fetch(r.syntax | CARET_HERE)?
+            out.push_byte('(')
+            if !(r.token.kind is .Close) {
+                out.push_bytes(r.alternatives(depth + 1)?)
+                if !(r.token.kind is .Close) { fail bad("Unmatched ( or \\(") }
+            }
+            out.push_byte(')')
+            if number <= 9 { r.complete = r.complete | (1u32 << number) }
+        }
+        .List => out.push_bytes(r.list()?),
+        .Reference => {
+            let number: u32 = t.c - '0'
+            if (r.complete & (1u32 << number)) == 0 { fail bad("Invalid back reference") }
+            r.looks_back = true
+            out.push_str("\\g{")
+            out.push_u64(number.to_u64())
+            out.push_byte('}')
+        }
+        .OpenCount | .Star | .Plus | .Maybe => {
+            if t.kind is .OpenCount && r.has(INVALID_DUP) || r.has(INVALID_OPS) { fail bad("Invalid preceding regular expression") }
+            if r.has(INDEP_OPS) { r.fetch(r.syntax)?; return r.part(depth)? }
+            r.push(mut out, t.c)
+        }
+        .Close => {
+            if !r.has(RIGHT_PAREN_ORD) { fail bad("Unmatched ) or \\)") }
+            r.push(mut out, t.c)
+        }
+        .Anchor => {
+            // No count can follow one.
+            if t.c == '^' { out.push_str("(?m:^)") } else if t.c == '$' { out.push_str("(?m:$)") }
+            else if t.c == '`' { out.push_str("\\A") } else if t.c == '\'' { out.push_str("\\z") }
+            else {
+                r.looks_back = true
+                let word: std.bytes.Bytes = r.word(false)
+                let first: std.bytes.Bytes = std.bytes.Bytes.new()
+                first.push_str("(?<!")
+                first.push_bytes(word)
+                first.push_str(")(?=")
+                first.push_bytes(word)
+                first.push_byte(')')
+                let last: std.bytes.Bytes = std.bytes.Bytes.new()
+                last.push_str("(?<=")
+                last.push_bytes(word)
+                last.push_str(")(?!")
+                last.push_bytes(word)
+                last.push_byte(')')
+                if t.c != '>' && t.c != '<' {
+                    out.push_str(if t.c == 'B' { "(?!" } else { "(?:" })
+                    out.push_bytes(first)
+                    out.push_byte('|')
+                    out.push_bytes(last)
+                    out.push_byte(')')
+                } else { out.push_bytes(if t.c == '<' { first } else { last }) }
+            }
+            r.fetch(r.syntax)?
+            return out
+        }
+        .Dot => out.push_byte('.'),
+        .Word | .NotWord => out.push_bytes(r.word(t.kind is .NotWord)),
+        .Space | .NotSpace => {
+            let s: Members = Members {}
+            s.class(b"space", r.utf8)
+            out.push_bytes(s.write(t.kind is .NotSpace, r.utf8))
+        }
+        .Alt | .End => return out,
+        .Backslash => fail bad("Trailing backslash"),
+    }
+    r.fetch(r.syntax)?
+    while r.token.kind is .Star | .Plus | .Maybe | .OpenCount {
+        let count: Option<(u32, Option<u32>)> = r.count()?
+        if count is .Some((from, to)) {
+            let one: std.bytes.Bytes = std.bytes.Bytes.new()
+            if !(from == 0 && to == .Some(0u32)) {
+                one.push_str("(?:")
+                one.push_bytes(out)
+                one.push_byte(')')
+                if from == 0 && to is .None { one.push_byte('*') } else if from == 1 && to is .None { one.push_byte('+') }
+                else if from == 0 && to == .Some(1u32) { one.push_byte('?') } else {
+                    one.push_byte('{')
+                    one.push_u64(from.to_u64())
+                    if to != .Some(from) {
+                        one.push_byte(',')
+                        if to is .Some(n) { one.push_u64(n.to_u64()) }
+                    }
+                    one.push_byte('}')
+                }
+            }
+            out = one
+        }
+        if r.has(INVALID_DUP) && r.token.kind is .Star | .OpenCount { fail bad("Invalid preceding regular expression") }
+    }
+    out
+}
+
+/// How often something comes, or nothing if a brace turns out to be a plain character.
+priv fn Reading.count(mut r: Reading) -> Option<(u32, Option<u32>)> fails { BadPattern } {
+    let t: Token = r.token
+    let found: (u32, Option<u32>) = (if t.kind is .Plus { 1u32 } else { 0u32 }, if t.kind is .Maybe { .Some(1u32) } else { .None })
+    if t.kind is .OpenCount {
+        let back: u64 = r.at
+        let from: i64 = r.number()?
+        if from == -1 { if r.token.is_comma() { from = 0 } else { fail bad("Invalid content of \\{\\}") } }
+        let to: i64 = -2
+        if from != -2 { to = if r.token.kind is .CloseCount { from } else if r.token.is_comma() { r.number()? } else { -2 } }
+        if from == -2 || to == -2 {
+            if !r.has(INTERVAL_ORD) { fail bad(if r.token.kind is .End { "Unmatched \\{" } else { "Invalid content of \\{\\}" }) }
+            r.at = back
+            r.token = t
+            r.token.kind = .Char
+            return .None
+        }
+        if to != -1 && from > to || !(r.token.kind is .CloseCount) { fail bad("Invalid content of \\{\\}") }
+        if (if to == -1 { from } else { to }) > 32767 { fail bad("Regular expression too big") }
+        found = (from.to_u32(), if to == -1 { .None } else { .Some(to.to_u32()) })
+    }
+    r.fetch(r.syntax)?
+    .Some(found)
+}
+
+/// -1 for none, -2 for anything else.
+priv fn Reading.number(mut r: Reading) -> i64 fails { BadPattern } {
+    let n: i64 = -1
+    loop {
+        r.fetch(r.syntax)?
+        let c: u32 = r.token.c
+        if r.token.kind is .End { return -2 }
+        if r.token.kind is .CloseCount || c == ',' { return n }
+        n = if !(r.token.kind is .Char) || c < '0' || c > '9' || n == -2 { -2 } else if n == -1 { (c - '0').to_i64() } else { std.num.min(32768i64, n * 10 + (c - '0').to_i64()) }
+    }
+}
+
+/// Writes one character so that it stands for itself.
+priv fn Reading.push(r: Reading, mut out: std.bytes.Bytes, c: u32) { push_code(mut out, c, r.utf8) }
+
+priv fn push_code(mut out: std.bytes.Bytes, c: u32, utf8: bool) {
+    if (c >= '0' && c <= '9') || (c | 32) >= 'a' && (c | 32) <= 'z' && c < 128 || c == '_' || c == '/' { out.push_byte(c.to_u8()); return }
+    out.push_str("\\x")
+    if c >= 128 && utf8 { out.push_byte('{') }
+    out.push_hex(c.to_u64(), 2, .Lower)
+    if c >= 128 && utf8 { out.push_byte('}') }
+}
+
+priv fn Reading.word(r: Reading, not: bool) -> std.bytes.Bytes {
+    let s: Members = Members {}
+    s.class(b"alnum", r.utf8)
+    s.add('_', '_')
+    s.write(not, r.utf8)
+}
+
+/// What a list holds. `letters` stands for all letters past ASCII, and the digits there, which count as such.
+priv struct Members { ranges: Vec<(u32, u32)> = [], letters: bool = false }
+
+priv fn Members.add(mut m: Members, from: u32, to: u32) { m.ranges.push((from, to)) }
+
+/// False if there is no such class.
+priv fn Members.class(mut m: Members, name: [u8], utf8: bool) -> bool {
+    if textlib.class_ranges(name) is .Some(all) {
+        for (a, b) in all { if a < 128 || utf8 { m.add(a, if utf8 { b } else { std.num.min(b, 127u32) }) } }
+        return true
+    }
+    if std.bytes.eq(name, b"space") {
+        m.add(9, 13)
+        m.add(' ', ' ')
+        if utf8 { for (a, b) in [(0x1680u32, 0x1680u32), (0x2000u32, 0x2006u32), (0x2008u32, 0x200au32), (0x2028u32, 0x2029u32), (0x205fu32, 0x205fu32), (0x3000u32, 0x3000u32)] { m.add(a, b) } }
+        return true
+    }
+    let letters: bool = std.bytes.eq(name, b"alpha") || std.bytes.eq(name, b"alnum")
+    let hex: bool = std.bytes.eq(name, b"xdigit")
+    if letters || hex {
+        let last: u32 = if hex { 5 } else { 25 }
+        m.add('a', 'a' + last)
+        m.add('A', 'A' + last)
+        m.letters = m.letters || letters && utf8
+    } else if !std.bytes.eq(name, b"digit") { return false }
+    if !std.bytes.eq(name, b"alpha") { m.add('0', '9') }
+    true
+}
+
+priv fn Members.write(m: Members, not: bool, utf8: bool) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let top: u32 = if utf8 { 0x10ffff } else { 255 }
+    let none: bool = m.ranges.len() == 0 && !m.letters
+    out.push_str(if none != not { "[^" } else { "[" })
+    // Nothing is all but everything.
+    if none { push_code(mut out, 0, utf8); out.push_byte('-'); push_code(mut out, top, utf8) }
+    for (a, b) in m.ranges {
+        push_code(mut out, a, utf8)
+        if b > a { out.push_byte('-'); push_code(mut out, b, utf8) }
+    }
+    if m.letters {
+        out.push_str("\\p{Alphabetic}")
+        for r in textlib.WIDE_DIGITS { push_code(mut out, r, utf8); out.push_byte('-'); push_code(mut out, r + 9, utf8) }
+    }
+    out.push_byte(']')
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Inside { End, Char, Range, Close, Not, Collating, Same, Class }
+
+/// A piece of a list: what it is, its character, where it begins (behind a backslash that only marks it), and its length.
+@derive(Copy)
+priv struct Inner { kind: Inside, c: u32 = 0, from: u64 = 0, size: u64 = 0 }
+
+/// `peek_token_bracket`.
+priv fn Reading.look(r: Reading) -> Inner fails { BadPattern } {
+    let n: u64 = r.d.len()
+    let at: u64 = r.at
+    if at >= n { return Inner { kind: .End } }
+    if r.d[at] == '\\' && r.has(ESCAPE_IN_LISTS) && at + 1 < n {
+        let (c, size) = r.letter(at + 1)?
+        return Inner { kind: .Char, c, from: at + 1, size }
+    }
+    let (c, size) = r.letter(at)?
+    let p: Inner = Inner { kind: .Char, c, from: at, size }
+    if c == '[' && at + 1 < n {
+        let kind: Inside = match r.d[at + 1] { '.' => .Collating, '=' => .Same, ':' => if r.has(CHAR_CLASSES) { .Class } else { .Char }, _ => .Char }
+        if !(kind is .Char) { return Inner { kind, c: r.d[at + 1].to_u32(), from: at, size: 2 } }
+    }
+    if c == ']' { p.kind = .Close } else if c == '^' { p.kind = .Not } else if c == '-' { p.kind = .Range }
+    p
+}
+
+/// As `toupper`: when case doesn't matter glibc reads the whole pattern in capitals, which decides on ranges.
+priv fn Reading.cased(r: Reading, c: u32) -> u32 { if r.fold && c >= 'a' && c <= 'z' { c - 32 } else { c } }
+
+priv enum Member { One(u32), Named(Vec<u8>), Class(Vec<u8>), Same(Vec<u8>) }
+
+/// `parse_bracket_element`.
+priv fn Reading.member(mut r: Reading, p: Inner, takes_minus: bool) -> Member fails { BadPattern } {
+    r.at = p.from + p.size
+    if p.kind is .Collating | .Same | .Class {
+        let name: Vec<u8> = []
+        let n: u64 = r.d.len()
+        loop {
+            if name.len() >= 32 || r.at + 1 >= n { fail bad("Unmatched [, [^, [:, [., or [=") }
+            let b: u8 = r.d[r.at]
+            r.at += 1
+            if b.to_u32() == p.c && r.d[r.at] == ']' { break }
+            name.push(b)
+        }
+        r.at += 1
+        if !(p.kind is .Class) { for i in 0..name.len() { name[i] = r.cased(name[i].to_u32()).to_u8() } }
+        return match p.kind { .Collating => .Named(name), .Same => .Same(name), _ => .Class(name) }
+    }
+    if p.kind is .Range && !takes_minus && !(r.look()?.kind is .Close) { fail bad("Invalid range end") }
+    .One(r.cased(p.c))
+}
+
+/// The one character a name or an equivalence stands for, outside of any language.
+priv fn single(name: Vec<u8>) -> u32 fails { BadPattern } {
+    if name.len() != 1 { fail bad("Invalid collation character") }
+    name[0].to_u32()
+}
+
+/// `parse_bracket_exp`: a list, whose `[` is behind.
+priv fn Reading.list(mut r: Reading) -> std.bytes.Bytes fails { BadPattern } {
+    let m: Members = Members {}
+    let p: Inner = r.look()?
+    if p.kind is .End { fail bad("Invalid regular expression") }
+    let not: bool = p.kind is .Not
+    if not { r.at += 1; p = r.look()?; if p.kind is .End { fail bad("Invalid regular expression") } }
+    if p.kind is .Close { p.kind = .Char }
+    let first: bool = true
+    loop {
+        let a: Member = r.member(p, first)?
+        first = false
+        p = r.look()?
+        let high: Option<Member> = .None
+        if !(a is .Class(_) | .Same(_)) {
+            if p.kind is .End { fail bad("Unmatched [, [^, [:, [., or [=") }
+            if p.kind is .Range {
+                let back: u64 = r.at
+                r.at += 1
+                let q: Inner = r.look()?
+                if q.kind is .End { fail bad("Unmatched [, [^, [:, [., or [=") }
+                if q.kind is .Close { r.at = back; p.kind = .Char } else {
+                    high = .Some(r.member(q, true)?)
+                    p = r.look()?
+                }
+            }
+        }
+        if high is .Some(h) {
+            if h is .Class(_) | .Same(_) { fail bad("Invalid range end") }
+            let from: u32 = match a { .One(c) => c, .Named(n) => single(n)?, _ => 0 }
+            let to: u32 = match h { .One(c) => c, .Named(n) => single(n)?, _ => 0 }
+            // glibc has no order for characters past ASCII here.
+            if r.utf8 && (from >= 128 || to >= 128) { fail bad("Invalid collation character") }
+            // Small letters are in there only as their capitals.
+            if from <= to && r.fold && from <= 'z' && to >= 'a' {
+                if from < 'a' { m.add(from, 'a' - 1) }
+                if to > 'z' { m.add('z' + 1, to) }
+            } else if from <= to { m.add(from, to) } else if r.has(NO_EMPTY_RANGES) { fail bad("Invalid range end") }
+        } else {
+            match a {
+                .One(c) => m.add(c, c),
+                .Named(n) | .Same(n) => { let c: u32 = single(n)?; m.add(c, c) }
+                .Class(n) => {
+                    let cased: bool = r.fold && (std.bytes.eq(n, b"upper") || std.bytes.eq(n, b"lower"))
+                    if !(if cased { m.class(b"alpha", r.utf8) } else { m.class(n, r.utf8) }) { fail bad("Invalid character class name") }
+                }
+            }
+        }
+        if p.kind is .End { fail bad("Unmatched [, [^, [:, [., or [=") }
+        if p.kind is .Close { break }
+    }
+    r.at += 1
+    m.write(not, r.utf8)
+}

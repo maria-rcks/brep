@@ -35,8 +35,9 @@ pub struct Expression {
     mounts: Vec<NamedId>
     users: Vec<NamedId>
     groups: Vec<NamedId>
-    patterns: Vec<regex.Matcher>
-    syntax: Dialect = .Emacs
+    patterns: Vec<PathRegex>
+    /// What `-regextype` said last, as in [[DIALECTS]].
+    syntax: u32 = 0
     terms: Vec<Term>
     texts: Vec<textlib.Glob>
     outputs: Vec<Destination>
@@ -47,6 +48,8 @@ pub struct Expression {
     home: i32 = -1
     files_from: Option<std.bytes.Bytes> = .None
     day_start: bool = false
+    /// What ages in days count back from: a day ago, or the beginning of today after `-daystart`.
+    origin: textlib.TimeSpec
     follow: bool = false
     follow_root: bool = false
     one_device: bool = false
@@ -74,16 +77,17 @@ pub struct Expression {
     now: textlib.TimeSpec
 }
 
-/// `first` is the first argument that isn't a global option.
-priv struct Reader { args: Vec<std.bytes.Bytes>, at: u64, depth: u64, roots: Vec<std.bytes.Bytes>, utf8: bool, first: Option<str> }
+/// `first` is the first argument that isn't a global option. `follows` says that files named in tests are looked at through links.
+priv struct Reader { args: Vec<std.bytes.Bytes>, at: u64, depth: u64, roots: Vec<std.bytes.Bytes>, utf8: bool, follows: bool, first: Option<str> }
 
-pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.bytes.Bytes>, utf8: bool) -> Expression needs { std.os.Libc, textlib.Sys } fails { Defer } {
+pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.bytes.Bytes>, follows: bool, utf8: bool) -> Expression needs { std.sys.Env, std.os.Libc, textlib.Sys } fails { Defer } {
     let typed: bool = textlib.Sys.is_terminal(0) != 0
     let now: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(0, mut now)
-    let e: Expression = Expression { mounts: [], users: [], groups: [], patterns: [], outputs: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now }
-    let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, first: .None }
-    if from == args.len() {
+    let e: Expression = Expression { mounts: [], users: [], groups: [], patterns: [], outputs: [], terms: [], texts: [], formats: [], commands: [], pending: Pending.new(), root: 0, warnings: std.bytes.Bytes.new(), typed, now, origin: textlib.TimeSpec { sec: now.sec - 86400, nsec: now.nsec } }
+    let r: Reader = Reader { args: args.clone(), at: from, depth: 0, roots: roots.clone(), utf8, follows, first: .None }
+    e.pass(mut r)
+    if r.at == args.len() {
         e.root = e.add(Term { what: .True })
     } else {
         e.root = e.sequence(mut r)?
@@ -94,8 +98,8 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     let groups: bool = false
     for term in e.terms {
         if term.what is .FileSystem { mounts = true }
-        if term.what is .NoUser || (term.what is .Uid && term.b > 0) { users = true }
-        if term.what is .NoGroup || (term.what is .Gid && term.b > 0) { groups = true }
+        if term.what is .NoUser { users = true }
+        if term.what is .NoGroup { groups = true }
     }
     for pieces in e.formats { for piece in pieces {
         if piece.field is .FileSystem { mounts = true }
@@ -103,62 +107,9 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
         if piece.field is .Group | .Listing { groups = true }
     } }
     if mounts { e.mounts = mount_types()? }
-    if users { e.users = accounts(b"/etc/passwd")? }
-    if groups { e.groups = accounts(b"/etc/group")? }
-    for i in 0..e.terms.len() {
-        let t: Term = e.terms[i]
-        if t.b > 0 && (t.what is .Uid | .Gid) {
-            let id: Option<u64> = try { .Some(if t.what is .Uid { account_id(e.users, args[t.b])? } else { account_id(e.groups, args[t.b])? }) } catch { Defer { .. } => .None }
-            if id is .None || (id ?? 0) > 4294967295 {
-                let error: std.bytes.Bytes = std.bytes.Bytes.new()
-                error.push_str(if t.what is .Uid { "find: invalid user name or UID argument to -user: " } else { "find: invalid group name or GID argument to -group: " })
-                textlib.push_quoted(mut error, args[t.b], utf8)
-                error.push_byte(10u8)
-                std.os.write_stderr(error)
-                textlib.Sys.exit_now(1)
-            }
-            e.terms[i].number = id ?? 0
-        }
-        if t.what is .Age && t.b == 1 {
-            let seconds: [i64; 1] = [now.sec]
-            let tm: [i32; 16] = [0; 16]
-            if textlib.Sys.localtime(seconds, mut tm) == 0 { fail Defer {} }
-            tm[0] = 0; tm[1] = 0; tm[2] = 0; tm[8] = -1
-            let midnight: i64 = textlib.Sys.mktime(mut tm)
-            let base: i64 = if t.unit == 86400 && !(t.compare is .More) { midnight } else { midnight + 86400 }
-            e.terms[i].at = textlib.TimeSpec { sec: base - (t.number * t.unit).to_i64(), nsec: 0 }
-        }
-        if t.what is .Newer && t.unit == 2 {
-            e.terms[i].at = date_argument(args[t.b], now) catch { Defer { .. } => {
-                let error: std.bytes.Bytes = std.bytes.Bytes.new()
-                error.push_str("find: I cannot figure out how to interpret ")
-                textlib.push_quoted(mut error, args[t.b], utf8)
-                error.push_str(" as a date or time\n")
-                std.os.write_stderr(error)
-                textlib.Sys.exit_now(1)
-                fail Defer {}
-            } }
-            continue
-        }
-        if t.what is .Same | .Newer {
-            let st: std.sys.CStat = textlib.stat_path(args[t.b]) catch {
-                std.os.Errno { code } => {
-                    let _ = textlib.ask_stderr(trouble(args[t.b], code, utf8))
-                    textlib.Sys.exit_now(1)
-                    fail Defer {}
-                }
-            }
-            if t.what is .Same {
-                e.terms[i].number = std.sys.stat_ino(st)
-                e.terms[i].unit = std.sys.stat_dev(st)
-            } else {
-                let mt: std.os.Timespec = if t.unit == 3 { std.sys.stat_atime(st) } else if t.unit == 4 { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
-                e.terms[i].at = textlib.TimeSpec { sec: mt.sec, nsec: mt.nsec }
-            }
-        }
-    }
-    if e.changes() && !e.keeps_order(e.root) { fail Defer {} }
-    e.root = e.sorted(e.root, false)?
+    if users && e.users.len() == 0 { e.users = accounts(b"/etc/passwd")? }
+    if groups && e.groups.len() == 0 { e.groups = accounts(b"/etc/group")? }
+    e.root = e.sorted(e.root).root
     // With `-delete` alone the original refuses `-prune`, which does nothing when folders come last.
     if e.depth_first && !e.asked_depth { for t in e.terms { if t.what is .Prune { fail Defer {} } } }
     if !e.prints {
@@ -168,50 +119,37 @@ pub fn read_expression(args: Vec<std.bytes.Bytes>, from: u64, roots: Vec<std.byt
     e
 }
 
-/// Whether no test follows an action it would have to wait for. The original may run such a test
-/// first, and then skips the action.
-priv fn Expression.keeps_order(e: Expression, at: u64) -> bool {
-    let t: Term = e.terms[at]
+/// What [[Expression.sorted]] made of a part: where it is now, whether it has an action in it, and whether its last test moved.
+@derive(Copy)
+priv struct Sorted { root: u64, acts: bool, moved: bool }
+
+/// How early a test comes: names and what is always the same, then `-regex`, and the others stay. Actions stay too.
+@derive(Copy, Eq)
+priv enum Rank { Name, Pattern, Stays, Acts }
+
+priv fn Term.rank(t: Term) -> Rank {
     match t.what {
-        .And => e.keeps_order(t.a) && e.keeps_order(t.b) && !(e.acts(t.a, false) && !e.acts(t.b, true) && !(e.terms[t.b].what is .True)),
-        .Or | .Comma => e.keeps_order(t.a) && e.keeps_order(t.b),
-        .Not => e.keeps_order(t.a),
-        _ => true,
+        .Name | .FoldName | .Path | .FoldPath | .True | .False => .Name,
+        .Regex => .Pattern,
+        .Print | .Print0 | .Printf | .Prune | .Quit | .Exec | .Delete => .Acts,
+        _ => .Stays,
     }
 }
 
-/// Whether some part, or with `wholly` every part, of the expression at `at` is an action.
-priv fn Expression.acts(e: Expression, at: u64, wholly: bool) -> bool {
-    let t: Term = e.terms[at]
-    match t.what {
-        .And | .Or | .Comma => if wholly { e.acts(t.a, true) && e.acts(t.b, true) } else { e.acts(t.a, false) || e.acts(t.b, false) },
-        .Not => e.acts(t.a, wholly),
-        .Print | .Print0 | .Printf | .Prune | .Quit | .Exec | .Delete => true,
-        _ => false,
-    }
-}
-
-/// Puts tests that need no look at the file before the others, among tests joined by the same operator and
-/// with no action between them. The original does that too, so it never says that a file is gone when its
-/// name settles the matter.
+/// Puts tests that need no look at the file before the others, among tests joined by the same operator and with no action
+/// between them. The original does that too, so it never says that a file is gone when its name settles the matter.
 ///
-/// Gives the expression at `at` in the order in which it is tested. In parentheses, `inside`, the original loses
-/// sight of an action when a test behind it moves, and then puts even more before it. That is left to it.
-priv fn Expression.sorted(mut e: Expression, at: u64, inside: bool) -> u64 fails { Defer } {
+/// This goes the way of its `opt_expr`, and comes out the same where that is odd: when the last test in parentheses moves, it
+/// forgets that there is an action in them, and lets tests from behind them go before them.
+priv fn Expression.sorted(mut e: Expression, at: u64) -> Sorted {
     let t: Term = e.terms[at]
-    if t.what is .Comma {
-        let left: u64 = e.sorted(t.a, false)?
-        let right: u64 = e.sorted(t.b, false)?
-        e.terms[at] = Term { what: .Comma, a: left, b: right }
-        return at
-    }
     if t.what is .Not {
-        let a: u64 = e.sorted(t.a, true)?
-        e.terms[at] = Term { what: .Not, a }
-        return at
+        let a: Sorted = e.sorted(t.a)
+        e.terms[at].a = a.root
+        return Sorted { root: at, acts: a.acts, moved: false }
     }
-    if !(t.what is .And | .Or) { return at }
-    // The chain hangs together on the left.
+    if !(t.what is .And | .Or | .Comma) { return Sorted { root: at, acts: t.rank() is .Acts, moved: false } }
+    // The chain hangs together on the left. Here its last part is the first.
     let parts: Vec<u64> = []
     let joints: Vec<u64> = []
     let next: u64 = at
@@ -221,38 +159,72 @@ priv fn Expression.sorted(mut e: Expression, at: u64, inside: bool) -> u64 fails
         next = e.terms[next].a
     }
     parts.push(next)
-    parts.reverse()
     let order: Vec<u64> = []
-    let later: Vec<u64> = []
-    let acted: bool = false
-    for p in parts {
-        let q: u64 = e.sorted(p, true)?
-        if e.acts(q, false) {
-            for x in later { order.push(x) }
-            later.clear()
-            order.push(q)
-            acted = true
-        } else if e.is_free(q) {
-            if inside && acted && later.len() > 0 && e.changes() { fail Defer {} }
-            order.push(q)
-        } else { later.push(q) }
+    let names: Vec<u64> = []
+    let patterns: Vec<u64> = []
+    let acts: bool = false
+    let last: u64 = 0
+    for i in 0..parts.len() {
+        let p: u64 = parts[i]
+        let rank: Rank = e.terms[p].rank()
+        if e.terms[p].what is .Not | .And | .Or | .Comma {
+            let x: Sorted = e.sorted(p)
+            p = x.root
+            rank = if x.acts && !x.moved { .Acts } else { .Stays }
+        } else if t.what is .Comma && !(rank is .Acts) { rank = .Stays }
+        if i == 0 { last = p }
+        match rank {
+            .Name => names.push(p),
+            .Pattern => patterns.push(p),
+            .Stays => order.push(p),
+            .Acts => {
+                e.put_in(mut order, names, t.what is .Or)
+                e.put_in(mut order, patterns, t.what is .Or)
+                names.clear()
+                patterns.clear()
+                order.push(p)
+                acts = true
+            }
+        }
     }
-    for x in later { order.push(x) }
+    e.put_in(mut order, names, t.what is .Or)
+    e.put_in(mut order, patterns, t.what is .Or)
+    let moved: bool = order[0] != last
+    order.reverse()
     let left: u64 = order[0]
     for i in 1..order.len() {
         let joint: u64 = joints[joints.len() - i]
         e.terms[joint] = Term { what: t.what, a: left, b: order[i] }
         left = joint
     }
-    left
+    Sorted { root: left, acts, moved }
 }
 
-/// Whether the test at `at` needs no look at the file. With `!` in front the original leaves it in place.
-priv fn Expression.is_free(e: Expression, at: u64) -> bool {
+/// Adds `tests` to `order`, both from the last to the first: those that should settle the matter soonest are done first.
+priv fn Expression.put_in(e: Expression, mut order: Vec<u64>, tests: Vec<u64>, either: bool) {
+    let all: Vec<u64> = []
+    for i in 0..tests.len() {
+        let q: u64 = tests[tests.len() - 1 - i]
+        let to: u64 = 0
+        for k in 0..all.len() {
+            let (a, b) = (e.odds(all[k]), e.odds(q))
+            if if either { a <= b } else { a >= b } { to = k + 1; break }
+        }
+        all.push(q)
+        let k: u64 = all.len() - 1
+        while k > to { all.swap(k, k - 1); k -= 1 }
+    }
+    for x in all { order.push(x) }
+}
+
+/// How many files of ten the original expects a test to hold for.
+priv fn Expression.odds(e: Expression, at: u64) -> u64 {
     let t: Term = e.terms[at]
     match t.what {
-        .Name | .FoldName | .Path | .FoldPath | .True | .False => true,
-        _ => false,
+        .True => 10,
+        .False => 0,
+        .Regex => t.number,
+        _ => { for b in e.texts[t.a].text { if b == '*' || b == '?' || b == '[' { return 8 } }; 1 }
     }
 }
 
@@ -269,7 +241,26 @@ priv fn is_either(w: [u8]) -> bool { std.bytes.eq(w, b"-o") || std.bytes.eq(w, b
 
 priv fn is_both(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-and") }
 
-priv fn Expression.sequence(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+/// Goes past `-daystart`, which isn't a test: what is before and behind it is joined as if it weren't there.
+priv fn Expression.pass(mut e: Expression, mut r: Reader) needs { textlib.Sys } {
+    while std.bytes.eq(r.word(), b"-daystart") {
+        if r.first is .None { r.first = .Some("-daystart") }
+        r.at += 1
+        if e.day_start { continue }
+        let seconds: [i64; 1] = [e.now.sec]
+        let tm: [i32; 16] = [0; 16]
+        let gone: i64 = if textlib.Sys.localtime(seconds, mut tm) == 0 { e.now.sec % 86400 } else { (tm[0] + tm[1] * 60 + tm[2] * 3600).to_i64() }
+        e.origin = textlib.TimeSpec { sec: e.now.sec - gone, nsec: 0 }
+        e.day_start = true
+    }
+}
+
+priv fn Expression.say(mut e: Expression) needs { std.os.Libc } {
+    if e.warnings.len() > 0 { std.os.write_stderr(e.warnings) }
+    e.warnings.clear()
+}
+
+priv fn Expression.sequence(mut e: Expression, mut r: Reader) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
     let left: u64 = e.either(mut r)?
     while std.bytes.eq(r.word(), b",") {
         r.at += 1
@@ -279,7 +270,7 @@ priv fn Expression.sequence(mut e: Expression, mut r: Reader) -> u64 fails { Def
     left
 }
 
-priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
     let left: u64 = e.both(mut r)?
     while is_either(r.word()) {
         r.begin()?
@@ -290,7 +281,7 @@ priv fn Expression.either(mut e: Expression, mut r: Reader) -> u64 fails { Defer
     left
 }
 
-priv fn Expression.both(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+priv fn Expression.both(mut e: Expression, mut r: Reader) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
     let left: u64 = e.one(mut r)?
     while r.at < r.args.len() && !is_either(r.word()) && !std.bytes.eq(r.word(), b")") && !std.bytes.eq(r.word(), b",") {
         if is_both(r.word()) { r.begin()?; r.at += 1 }
@@ -313,11 +304,41 @@ priv fn Reader.begin(mut r: Reader) fails { Defer } {
     if r.first is .None { r.first = .Some(std.bytes.to_str(r.word()) catch { std.Malformed { .. } => fail Defer {} }) }
 }
 
-priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } {
+/// The next test, action or group, and the warnings about it.
+priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
+    e.pass(mut r)
+    let at: u64 = e.single(mut r) catch { Defer { .. } => { e.say(); fail Defer {} } }
+    e.say()
+    e.pass(mut r)
+    at
+}
+
+/// What a file named in a test is. Without it there is no going on.
+priv fn Expression.look_at(mut e: Expression, r: Reader, path: [u8]) -> std.sys.CStat needs { textlib.Sys, std.os.Libc } fails { Defer } {
+    if r.follows || e.follow {
+        let here: std.os.DirFd = std.os.DirFd.from_raw(-100)
+        let why: i32 = 0
+        let st: Option<std.sys.CStat> = try { .Some(here.fstatat_bytes(path, 0)?) } catch { std.os.Errno { code } => { why = code; .None } }
+        let _ = here.into_raw()
+        if st is .Some(s) { return s }
+        // A link that leads to nothing is looked at itself.
+        if why != 2 && why != 20 {
+            e.say()
+            end_with(trouble(path, why, r.utf8))
+        }
+    }
+    textlib.stat_path(path) catch { std.os.Errno { code } => {
+        e.say()
+        end_with(trouble(path, code, r.utf8))
+        fail Defer {}
+    } }
+}
+
+priv fn Expression.single(mut e: Expression, mut r: Reader) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
     r.depth += 1
     if r.depth > 5000 { fail Defer {} }
     let w: Vec<u8> = r.next()?
-    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth") || std.bytes.eq(w, b"-depth")
+    let global: bool = std.bytes.eq(w, b"-maxdepth") || std.bytes.eq(w, b"-mindepth") || std.bytes.eq(w, b"-depth") || std.bytes.eq(w, b"-d")
     if global { if r.first is .Some(first) { e.warn_late(std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }, first) } } else {
         r.at -= 1
         r.begin()?
@@ -335,9 +356,23 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
     if w.len() == 8 && std.bytes.starts_with(w, b"-newer") {
         let field: u64 = match w[6] { 'm' => 0, 'a' => 2, 'c' => 1, _ => fail Defer {} }
         let reference: u64 = match w[7] { 'm' => 1, 't' => 2, 'a' => 3, 'c' => 4, _ => fail Defer {} }
-        let index: u64 = r.at
-        let _ = r.next()?
-        return e.add(Term { what: .Newer, a: field, b: index, unit: reference, compare: .More })
+        let text: Vec<u8> = r.next()?
+        let at: textlib.TimeSpec = if reference == 2 {
+            read_date(text, e.now) ?? {
+                e.say()
+                let error: std.bytes.Bytes = std.bytes.Bytes.new()
+                error.push_str("find: I cannot figure out how to interpret ")
+                textlib.push_quoted(mut error, text, r.utf8)
+                error.push_str(" as a date or time\n")
+                end_with(error)
+                fail Defer {}
+            }
+        } else {
+            let st: std.sys.CStat = e.look_at(r, text)?
+            let m: std.os.Timespec = if reference == 3 { std.sys.stat_atime(st) } else if reference == 4 { std.sys.stat_ctime(st) } else { std.sys.stat_mtime(st) }
+            textlib.TimeSpec { sec: m.sec, nsec: m.nsec }
+        }
+        return e.add(Term { what: .Newer, a: field, compare: .More, at })
     }
     let name: str = std.bytes.to_str(w) catch { std.Malformed { .. } => fail Defer {} }
     match name {
@@ -355,32 +390,54 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
         "-nouser" => e.add(Term { what: .NoUser }),
         "-nogroup" => e.add(Term { what: .NoGroup }),
         "-user" | "-group" => {
-            let index: u64 = r.at
-            let _ = r.next()?
-            e.add(Term { what: if name == "-user" { .Uid } else { .Gid }, b: index })
+            let text: Vec<u8> = r.next()?
+            let user: bool = name == "-user"
+            if user { if e.users.len() == 0 { e.users = accounts(b"/etc/passwd")? } } else if e.groups.len() == 0 { e.groups = accounts(b"/etc/group")? }
+            let id: u64 = account_id(if user { e.users } else { e.groups }, text) catch { Defer { .. } => std.u64.MAX }
+            if id > 4294967295 {
+                let error: std.bytes.Bytes = std.bytes.Bytes.new()
+                error.push_str(if user { "find: invalid user name or UID argument to -user: " } else { "find: invalid group name or GID argument to -group: " })
+                textlib.push_quoted(mut error, text, r.utf8)
+                error.push_byte('\n')
+                end_with(error)
+            }
+            e.add(Term { what: if user { .Uid } else { .Gid }, number: id })
         }
         "-regextype" => {
             let syntax: Vec<u8> = r.next()?
-            e.syntax = dialect(syntax)?
+            e.syntax = dialect(syntax) ?? { fail Defer {} }
             e.add(Term { what: .True })
         }
         "-regex" | "-iregex" => {
             let pattern: Vec<u8> = r.next()?
-            e.patterns.push(path_regex(pattern, e.syntax, name == "-iregex", r.utf8)?)
-            e.add(Term { what: .Regex, a: e.patterns.len() - 1 })
+            e.patterns.push(path_regex(pattern, e.syntax, name == "-iregex", r.utf8) catch { BadPattern { why } => {
+                if why.len() > 0 {
+                    let error: std.bytes.Bytes = std.bytes.Bytes.new()
+                    error.push_str("find: failed to compile regular expression '")
+                    error.push_bytes(pattern)
+                    error.push_str("': ")
+                    error.push_str(why)
+                    error.push_byte('\n')
+                    end_with(error)
+                }
+                fail Defer {}
+            } })
+            let wild: bool = false
+            for b in pattern { wild = wild || b == '*' || b == '?' || b == '[' || b == '.' }
+            e.add(Term { what: .Regex, a: e.patterns.len() - 1, number: if wild { 8 } else { 1 } })
         }
         "-empty" => e.add(Term { what: .Empty }),
         "-readable" | "-writable" | "-executable" => e.add(Term { what: .Access, number: if name == "-readable" { 4 } else if name == "-writable" { 2 } else { 1 } }),
         "-follow" => { e.follow = true; e.add(Term { what: .True }) }
-        "-daystart" => { e.day_start = true; e.add(Term { what: .True }) }
         "-used" => {
-            let (compare, digits) = compared(r.next()?)
-            e.add(Term { what: .Used, compare, number: whole(digits)? * 86400 })
+            let (compare, at) = ago(r.next()?, 86400.0, textlib.TimeSpec { sec: 0, nsec: 0 }, "days")?
+            e.add(Term { what: .Used, compare, unit: 86400, at })
         }
         "-newer" | "-cnewer" | "-anewer" | "-samefile" => {
-            let index: u64 = r.at
-            let _ = r.next()?
-            e.add(Term { what: if name == "-samefile" { .Same } else { .Newer }, a: time_kind(name), b: index, compare: .More })
+            let st: std.sys.CStat = e.look_at(r, r.next()?)?
+            if name == "-samefile" { return e.add(Term { what: .Same, number: std.sys.stat_ino(st), unit: std.sys.stat_dev(st) }) }
+            let m: std.os.Timespec = std.sys.stat_mtime(st)
+            e.add(Term { what: .Newer, a: time_kind(name), compare: .More, at: textlib.TimeSpec { sec: m.sec, nsec: m.nsec } })
         }
         "-type" | "-xtype" => {
             let t: Vec<u8> = r.next()?
@@ -397,8 +454,18 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
             }
             e.add(Term { what: if name == "-type" { .Type } else { .XType }, number: mask })
         }
-        "-maxdepth" => { e.max_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
-        "-mindepth" => { e.min_depth = whole(r.next()?)?; e.add(Term { what: .True }) }
+        "-maxdepth" => { e.max_depth = depth(r.next()?)?; e.add(Term { what: .True }) }
+        "-mindepth" => { e.min_depth = depth(r.next()?)?; e.add(Term { what: .True }) }
+        "-d" => {
+            if e.typed { e.warnings.push_str("find: warning: the -d option is deprecated; please use -depth instead, because the latter is a POSIX-compliant feature.\n") }
+            e.depth_first = true
+            e.asked_depth = true
+            e.add(Term { what: .True })
+        }
+        "-help" | "--help" | "-version" | "--version" => {
+            tell(if name == "-help" || name == "--help" { HELP } else { VERSION })
+            fail Defer {}
+        }
         "-depth" => { e.depth_first = true; e.asked_depth = true; e.add(Term { what: .True }) }
         "-delete" => { e.prints = true; e.depth_first = true; e.add(Term { what: .Delete }) }
         "-exec" => e.command(mut r, false, false)?,
@@ -446,7 +513,6 @@ priv fn Expression.one(mut e: Expression, mut r: Reader) -> u64 fails { Defer } 
             e.add(Term { what: .Perm, compare, number: mode, a: directory })
         }
         "-files0-from" => {
-            if e.files_from is .Some(_) { fail Defer {} }
             e.files_from = .Some(std.bytes.Bytes.from_vec(r.next()?))
             e.add(Term { what: .True })
         }
@@ -474,7 +540,8 @@ priv fn Expression.command(mut e: Expression, mut r: Reader, in_folder: bool, as
         }
         c.words.push(w)
     }
-    if c.words.len() == 0 { fail Defer {} }
+    // Without one, the first file that waits is the program.
+    if c.words.len() == 0 && !c.many { fail Defer {} }
     if c.many { for w in c.words { if std.bytes.find(w, 0, w.len(), b"{}") < w.len() { fail Defer {} } } }
     e.prints = true
     e.commands.push(c)
@@ -528,13 +595,6 @@ priv fn Expression.pattern(mut e: Expression, kind: Test, option: str, text: Vec
         e.warnings.push_bytes(text)
         e.warnings.push_str(" will not match anything because it ends with /.\n")
     }
-    let set: bool = std.bytes.find_byte(text, 0, text.len(), '[') < text.len()
-    if (set || fold) && !std.bytes.is_ascii(text) { fail Defer {} }
-    if set {
-        for part in ["[:", "[.", "[=", "[]", "[!]", "[^]"] {
-            if std.bytes.find(text, 0, text.len(), part) < text.len() { fail Defer {} }
-        }
-    }
     e.texts.push(textlib.Glob.new(text))
     e.add(Term { what: kind, a: e.texts.len() - 1 })
 }
@@ -545,13 +605,11 @@ priv fn is_root(text: Vec<u8>, roots: Vec<std.bytes.Bytes>, fold: bool, utf8: bo
     false
 }
 
-priv fn whole(v: Vec<u8>) -> u64 fails { Defer } {
-    if v.len() == 0 || v.len() > 9 { fail Defer {} }
-    let n: u64 = 0
-    for b in v {
-        if b < '0' || b > '9' { fail Defer {} }
-        n = n * 10 + (b - '0').to_u64()
-    }
+/// For `-maxdepth` and `-mindepth`, digits alone.
+priv fn depth(v: Vec<u8>) -> u64 fails { Defer } {
+    for b in v { if b < '0' || b > '9' { fail Defer {} } }
+    let n: u64 = size_number(v)?
+    if n > 2147483647 { fail Defer {} }
     n
 }
 
@@ -595,15 +653,50 @@ priv fn time_kind(name: str) -> u64 {
 }
 
 /// `-mtime` and `-mmin`: compares with a moment counted back from now, as `parse_time` does.
-priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64, a: u64) -> u64 fails { Defer } {
-    let (compare, digits) = compared(v)
-    let n: u64 = whole(digits)?
+priv fn Expression.age(mut e: Expression, v: Vec<u8>, unit: u64, a: u64) -> u64 needs { std.sys.Env, textlib.Sys, std.os.Libc } fails { Defer } {
     // Minutes count back from now. Days count back from a day ago, or for `-N` from a second ago.
-    let from: i64 = if unit != 86400 { e.now.sec } else if compare is .Less { e.now.sec - 1 } else { e.now.sec - 86400 }
-    let at: textlib.TimeSpec = textlib.TimeSpec { sec: from - (n * unit).to_i64(), nsec: e.now.nsec }
-    // Older is a smaller time, so the comparison turns round.
-    let turned: Compare = match compare { .Less => .More, .More => .Less, .Equal => .Equal }
-    e.add(Term { what: .Age, a, b: if e.day_start { 1 } else { 0 }, number: n, compare: turned, unit, at })
+    let from: textlib.TimeSpec = e.origin
+    if unit != 86400 { from.sec += 86400 } else if v.len() > 0 && v[0] == '-' { from.sec += 86399 }
+    let (compare, at) = ago(v, unit.to_f64(), from, if unit == 86400 { "days" } else { "minutes" })?
+    e.add(Term { what: .Age, a, compare, unit, at })
+}
+
+/// A number the way C reads it, with a fraction, an exponent or in hexadecimal, and nothing behind it.
+pub fn real(v: [u8]) -> Option<f64> needs { textlib.Sys } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.from_vec(v.to_vec())
+    text.push_byte(0)
+    let n: [f64; 1] = [0.0]
+    let way: i32 = textlib.Sys.read_real(text, mut n)
+    if way == 0 { .Some(n[0]) } else { .None }
+}
+
+/// `get_relative_timestamp`: `v` of `unit` seconds before `from`. Older is a smaller time, so the comparison turns round.
+priv fn ago(v: Vec<u8>, unit: f64, from: textlib.TimeSpec, what: str) -> (Compare, textlib.TimeSpec) needs { textlib.Sys, std.os.Libc } fails { Defer } {
+    let (compare, digits) = compared(v)
+    let n: f64 = real(digits) ?? { fail Defer {} }
+    if n != n { fail Defer {} }
+    let all: f64 = n * unit
+    let whole: f64 = if all > 9.0e15 || all < -9.0e15 { all } else { all.to_i64().to_f64() }
+    let rest: f64 = if whole == all { 0.0 } else { (all - whole) * 1.0e9 }
+    let moved: f64 = from.sec.to_f64() - whole
+    // What is too far away counts as the earliest time there is.
+    let sec: i64 = if moved >= 9.2e18 || moved <= -9.2e18 { std.i64.MIN } else { moved.to_i64() }
+    if (from.sec < sec) != (whole < 0.0) {
+        let error: std.bytes.Bytes = std.bytes.Bytes.new()
+        error.push_str("find: arithmetic overflow while converting ")
+        error.push_bytes(digits)
+        error.push_str(" ${what} to a number of seconds\n")
+        end_with(error)
+    }
+    let at: textlib.TimeSpec = textlib.TimeSpec { sec, nsec: (from.nsec.to_f64() - rest).to_i64() }
+    if from.nsec.to_f64() < rest { at.nsec += 1000000000; at.sec -= 1 }
+    (match compare { .Less => .More, .More => .Less, .Equal => .Equal }, at)
+}
+
+/// Says what is wrong and ends the process.
+pub fn end_with(error: [u8]) needs { textlib.Sys, std.os.Libc } {
+    std.os.write_stderr(error)
+    textlib.Sys.exit_now(1)
 }
 
 priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fails { Defer } {
@@ -673,6 +766,9 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
         }
         if i >= v.len() { fail Defer {} }
         let c: u8 = v[i]
+        // With a width it isn't a directive, and stays as it is.
+        if c == '%' { text.push_byte('%'); text.push_bytes(v[start..i]); i += 1; continue }
+        if c == '{' || c == '[' || c == '(' { fail Defer {} }
         let format: std.bytes.Bytes = std.bytes.Bytes.new()
         if i != start || c == 'S' {
             format.push_byte('%')
@@ -688,10 +784,15 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
             'u' => .User, 'g' => .Group, 'n' => .Links,
             'S' => .Sparse, 'Z' => .Context,
             'A' | 'T' | 'C' | 'B' => {
-                if i == v.len() { fail Defer {} }
+                if i == v.len() {
+                    warnings.push_str("find: warning: format directive `%")
+                    warnings.push_byte(c)
+                    warnings.push_str("' should be followed by another character\n")
+                    text.push_byte('%')
+                    text.push_bytes(v[start..i])
+                    continue
+                }
                 date = v[i]
-                let allowed: Vec<u8> = std.bytes.of_str("@+aAbBcCdDeFgGhHIjklmMpPrRsSTuUVwWxXyYzZ")
-                if std.bytes.find_byte(allowed, 0, allowed.len(), date) == allowed.len() { fail Defer {} }
                 i += 1
                 if c == 'B' { .Birth } else if c == 'A' { .Accessed } else if c == 'T' { .Modified } else { .Changed }
             }
@@ -711,7 +812,7 @@ priv fn read_format(mut warnings: std.bytes.Bytes, v: Vec<u8>) -> Vec<Piece> fai
                 warnings.push_byte(c)
                 warnings.push_str("'\n")
                 text.push_byte('%')
-                text.push_byte(c)
+                text.push_bytes(v[start..i])
                 continue
             }
         }
@@ -752,171 +853,10 @@ priv fn account_id(entries: [NamedId], value: [u8]) -> u64 fails { Defer } {
     size_number(value)?
 }
 
-@derive(Copy, Eq)
-pub enum Dialect { Emacs, Default, Basic, Minimal, Extended, Awk, PosixAwk }
-
-pub fn dialect(value: [u8]) -> Dialect fails { Defer } {
-    let name: str = std.bytes.to_str(value) catch { std.Malformed { .. } => fail Defer {} }
-    match name {
-        "emacs" => .Emacs,
-        "findutils-default" => .Default,
-        "ed" | "sed" | "grep" | "posix-basic" => .Basic,
-        "posix-minimal-basic" => .Minimal,
-        "awk" => .Awk,
-        "posix-awk" => .PosixAwk,
-        "gnu-awk" | "egrep" | "posix-egrep" | "posix-extended" => .Extended,
-        _ => fail Defer {},
-    }
-}
-
-/// Translate the dialect's quoting rules before compiling the whole path.
-priv fn path_regex(pattern: [u8], syntax: Dialect, fold: bool, utf8: bool) -> regex.Matcher fails { Defer } {
-    let text: std.bytes.Bytes = std.bytes.Bytes.new()
-    if fold { text.push_str("(?i)") }
-    if !(syntax is .Emacs) { text.push_str("(?s)") }
-    let basic: bool = syntax is .Basic | .Minimal
-    let emacs: bool = syntax is .Emacs | .Default
-    text.push_str("^(?:")
-    let i: u64 = 0
-    let bracket: bool = false
-    while i < pattern.len {
-        let c: u8 = pattern[i]
-        i += 1
-        if bracket {
-            if c == '[' && i < pattern.len && pattern[i] == ':' {
-                if emacs { fail Defer {} }
-                let end: u64 = std.bytes.find(pattern, i, pattern.len, b":]")
-                if end == pattern.len { fail Defer {} }
-                text.push_bytes(pattern[i-1..end+2])
-                i = end + 2
-                continue
-            }
-            if c == ']' { bracket = false }
-            if c == '\\' { fail Defer {} }
-            text.push_byte(c)
-            continue
-        }
-        let escaped: bool = c == '\\'
-        if escaped {
-            if i == pattern.len { fail Defer {} }
-            c = pattern[i]
-            i += 1
-        }
-        if c == '(' || c == ')' || c == '|' || c == '+' || c == '?' || c == '{' || c == '}' {
-            let quoted: bool = if c == '+' || c == '?' { basic } else if c == '{' || c == '}' { basic } else { basic || emacs }
-            let literal: bool = ((c == '{' || c == '}') && (emacs || syntax is .Awk)) || (syntax is .Minimal && (c == '+' || c == '?' || c == '|'))
-            if literal || quoted != escaped { text.push_byte('\\') }
-            else if c == '(' && i < pattern.len && pattern[i] == '?' { fail Defer {} }
-        } else if escaped {
-            if c >= '0' && c <= '9' { fail Defer {} }
-            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
-                if syntax is .Awk | .PosixAwk { fail Defer {} }
-                if !(c == 'w' || c == 'W' || c == 'b' || c == 'B' || c == 's' || c == 'S') { fail Defer {} }
-            }
-            text.push_byte('\\')
-        } else if c == '[' { bracket = true }
-        text.push_byte(c)
-    }
-    text.push_str(")$")
-    let source: str = std.bytes.to_str(text) catch { std.Malformed { .. } => fail Defer {} }
-    regex.Matcher.compile(source, unicode: utf8, longest: true, budget: .Runtime) catch { regex.Refused { .. } => fail Defer {} }
-}
-
-/// Relative dates use a single clock sample for every test in the expression.
-priv fn date_argument(value: [u8], now: textlib.TimeSpec) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
-    let raw: [u8] = value
-    if std.bytes.eq(raw, b"now") || std.bytes.eq(raw, b"today") { return now }
-    if std.bytes.eq(raw, b"yesterday") || std.bytes.eq(raw, b"tomorrow") {
-        return relative_day(now, if raw[0] == 'y' { -1 } else { 1 }, 3)?
-    }
-    if raw.len > 0 && raw[0] != '@' && !(raw.len >= 10 && raw[4] == '-' && raw[7] == '-') {
-        let split: u64 = std.bytes.find_byte(raw, 0, raw.len, ' ')
-        if split == raw.len { fail Defer {} }
-        let amount: [u8] = raw[..split]
-        let unit: [u8] = raw[split+1..]
-        let sign: i64 = 1
-        if unit.len > 4 && std.bytes.eq(unit[unit.len-4..], b" ago") { sign = -1; unit = unit[..unit.len-4] }
-        if unit.len > 1 && unit[unit.len - 1] == 's' { unit = unit[..unit.len-1] }
-        let n: i64 = if std.bytes.eq(amount, b"last") { -1 } else if std.bytes.eq(amount, b"next") { 1 }
-            else if amount.len > 0 && amount[0] == '-' { 0 - whole(amount[1..].to_vec())?.to_i64() }
-            else { whole(amount.to_vec())?.to_i64() }
-        n *= sign
-        if n < -10000000 || n > 10000000 { fail Defer {} }
-        if std.bytes.eq(unit, b"day") { return relative_day(now, n.to_i32(), 3)? }
-        if std.bytes.eq(unit, b"week") { return relative_day(now, (n * 7).to_i32(), 3)? }
-        if std.bytes.eq(unit, b"month") { return relative_day(now, n.to_i32(), 4)? }
-        if std.bytes.eq(unit, b"year") { return relative_day(now, n.to_i32(), 5)? }
-        let seconds: i64 = if std.bytes.eq(unit, b"hour") { 3600 } else if std.bytes.eq(unit, b"min") || std.bytes.eq(unit, b"minute") { 60 } else if std.bytes.eq(unit, b"sec") || std.bytes.eq(unit, b"second") { 1 } else { fail Defer {} }
-        return textlib.TimeSpec { sec: now.sec + n * seconds, nsec: now.nsec }
-    }
-    if raw.len > 1 && raw[0] == '@' {
-        let dot: u64 = std.bytes.find_byte(raw, 1, raw.len, '.')
-        let negative: bool = raw[1] == '-'
-        let start: u64 = if negative { 2 } else { 1 }
-        if dot <= start { fail Defer {} }
-        let seconds: u64 = size_number(raw[start..dot])?
-        if seconds > 0x7fffffffffffffff { fail Defer {} }
-        let nanos: i64 = 0
-        if dot < raw.len {
-            let digits: u64 = raw.len - dot - 1
-            if digits == 0 || digits > 9 { fail Defer {} }
-            nanos = size_number(raw[dot+1..])?.to_i64()
-            for _i in digits..9 { nanos *= 10 }
-        }
-        if negative {
-            if nanos == 0 { return textlib.TimeSpec { sec: 0 - seconds.to_i64(), nsec: 0 } }
-            return textlib.TimeSpec { sec: -1 - seconds.to_i64(), nsec: 1000000000 - nanos }
-        }
-        return textlib.TimeSpec { sec: seconds.to_i64(), nsec: nanos }
-    }
-    let utc: bool = false
-    let offset: i64 = 0
-    if raw.len > 0 && raw[raw.len - 1] == 'Z' { utc = true; raw = raw[..raw.len-1] }
-    else if raw.len > 4 && std.bytes.eq(raw[raw.len-4..], b" UTC") { utc = true; raw = raw[..raw.len-4] }
-    else if raw.len >= 22 && raw[raw.len-3] == ':' && (raw[raw.len-6] == '+' || raw[raw.len-6] == '-') {
-        let hour: u64 = whole(raw[raw.len-5..raw.len-3].to_vec())?
-        let minute: u64 = whole(raw[raw.len-2..].to_vec())?
-        if hour > 23 || minute > 59 { fail Defer {} }
-        offset = (hour * 3600 + minute * 60).to_i64()
-        if raw[raw.len-6] == '-' { offset = 0 - offset }
-        utc = true
-        raw = raw[..raw.len-6]
-    }
-    let fraction: i64 = 0
-    if raw.len > 20 && raw.len <= 29 && raw[19] == '.' {
-        fraction = whole(raw[20..].to_vec())?.to_i64()
-        for _i in raw.len..29 { fraction *= 10 }
-        raw = raw[..19]
-    }
-    if raw.len != 10 && raw.len != 16 && raw.len != 19 { fail Defer {} }
-    if raw[4] != '-' || raw[7] != '-' { fail Defer {} }
-    let tm: [i32; 16] = [0; 16]
-    tm[5] = whole(raw[..4].to_vec())?.to_i32() - 1900
-    tm[4] = whole(raw[5..7].to_vec())?.to_i32() - 1
-    tm[3] = whole(raw[8..10].to_vec())?.to_i32()
-    if raw.len > 10 {
-        if (raw[10] != ' ' && raw[10] != 'T') || raw[13] != ':' { fail Defer {} }
-        tm[2] = whole(raw[11..13].to_vec())?.to_i32()
-        tm[1] = whole(raw[14..16].to_vec())?.to_i32()
-        if raw.len == 19 {
-            if raw[16] != ':' { fail Defer {} }
-            tm[0] = whole(raw[17..19].to_vec())?.to_i32()
-        }
-    }
-    tm[8] = -1
-    let want: [i32; 16] = tm
-    let sec: i64 = if utc { textlib.Sys.timegm(mut tm) } else { textlib.Sys.mktime(mut tm) }
-    for i in 0..6 { if tm[i] != want[i] { fail Defer {} } }
-    textlib.TimeSpec { sec: sec - offset, nsec: fraction }
-}
-
-priv fn relative_day(now: textlib.TimeSpec, amount: i32, part: u64) -> textlib.TimeSpec needs { textlib.Sys } fails { Defer } {
-    let seconds: [i64; 1] = [now.sec]
-    let tm: [i32; 16] = [0; 16]
-    if textlib.Sys.localtime(seconds, mut tm) == 0 { fail Defer {} }
-    tm[part] += amount
-    tm[8] = -1
-    textlib.TimeSpec { sec: textlib.Sys.mktime(mut tm), nsec: now.nsec }
+/// What `-regextype` calls a kind of pattern, as in [[DIALECTS]].
+pub fn dialect(value: [u8]) -> Option<u32> {
+    for d in DIALECTS { if std.bytes.eq(d.0, value) { return .Some(d.1) } }
+    .None
 }
 
 /// Mountinfo gives Linux device numbers directly. No mount path or

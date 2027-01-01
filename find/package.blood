@@ -2,6 +2,6 @@
 Package {
     name: "gnufind"
     entry: "gnufind.main"
-    deps: [Dep { name: "textlib", source: .Path { path: "../lib" }, allow_ffi: true }, Dep { name: "regex", source: .Blood }]
+    deps: [Dep { name: "textlib", source: .Path { path: "../lib" }, allow_ffi: true }, Dep { name: "perl", source: .Path { path: "../perl" } }, Dep { name: "regex", source: .Blood }]
     ffi: Ffi {}
 }

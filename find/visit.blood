@@ -27,6 +27,8 @@ pub struct Visit {
     pending: Pending
     pruned: bool
     quit: bool
+    /// What the patterns that look back work with.
+    perl: perl.Work = perl.Work {}
 }
 
 /// Of a folder that was looked at.
@@ -74,6 +76,7 @@ pub fn Visit.status(mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs 
         }
     }
     v.stat = .Some(st)
+    if v.kind == textlib.DT_UNKNOWN { v.kind = kind_of_mode(std.sys.stat_mode(st)) }
     true
 }
 
@@ -88,6 +91,19 @@ pub fn trouble(path: [u8], code: i32, utf8: bool) -> std.bytes.Bytes needs { tex
     t
 }
 
+/// `pred_timewindow`: whether `m` is later than the time of the test, earlier, or at most its unit later.
+priv fn Term.is_at(t: Term, m: textlib.TimeSpec) -> bool {
+    let later: bool = m.sec > t.at.sec || (m.sec == t.at.sec && m.nsec > t.at.nsec)
+    match t.compare {
+        .More => later,
+        .Less => !later && !(m.sec == t.at.sec && m.nsec == t.at.nsec),
+        .Equal => {
+            let end: i64 = t.at.sec + t.unit.to_i64()
+            later && (m.sec < end || (m.sec == end && m.nsec <= t.at.nsec))
+        }
+    }
+}
+
 /// Whether `e` holds for the file in `v`, doing what its actions say on the way.
 pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o: textlib.Out) -> bool needs { std.os.Libc, textlib.Sys } {
     if v.quit { return false }
@@ -99,12 +115,14 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Comma => { let _ = e.holds(t.a, mut v, utf8, mut o); e.holds(t.b, mut v, utf8, mut o) }
         .Or => e.holds(t.a, mut v, utf8, mut o) || e.holds(t.b, mut v, utf8, mut o),
         .Not => !e.holds(t.a, mut v, utf8, mut o),
-        .Regex => e.patterns[t.a].find_bytes_at(v.path, 0) is .Some(_),
+        .Regex => e.patterns[t.a].matches(v.path, mut v.perl),
         .Name => e.texts[t.a].matches(v.name(), false, utf8),
         .FoldName => e.texts[t.a].matches(v.name(), true, utf8),
         .Path => e.texts[t.a].matches(v.path, false, utf8),
         .FoldPath => e.texts[t.a].matches(v.path, true, utf8),
         .Type | .XType => {
+            // The one wants to know all about the file, the other only what it is.
+            if (t.what is .XType || v.kind == textlib.DT_UNKNOWN) && !v.status(utf8, mut o) { return false }
             let kind: u8 = v.kind
             if t.what is .XType {
                 if v.followed { kind = textlib.DT_LNK }
@@ -128,7 +146,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             }
         }
         .Link | .FoldLink => {
-            if v.kind != textlib.DT_LNK { return false }
+            if !v.status(utf8, mut o) || v.kind != textlib.DT_LNK { return false }
             let link: std.bytes.Bytes = v.link(utf8, mut o)
             link.len() > 0 && e.texts[t.a].matches(link, t.what is .FoldLink, utf8)
         }
@@ -138,7 +156,9 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             std.sys.stat_ino(st) == t.number && std.sys.stat_dev(st) == t.unit
         }
         .Empty => {
-            if v.kind == textlib.DT_REG { return v.status(utf8, mut o) && v.size() == 0 }
+            // Whatever it is, the original looks at it first.
+            if !v.status(utf8, mut o) { return false }
+            if v.kind == textlib.DT_REG { return v.size() == 0 }
             if v.kind != textlib.DT_DIR { return false }
             let fd: i32 = open_here(v) catch { std.os.Errno { code } => { o.message(trouble(v.path, code, utf8), true); return false } }
             let dir: std.os.DirFd = std.os.DirFd.from_raw(fd)
@@ -194,27 +214,15 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             let a: std.os.Timespec = std.sys.stat_atime(st)
             let c: std.os.Timespec = std.sys.stat_ctime(st)
             if a.sec < c.sec || (a.sec == c.sec && a.nsec < c.nsec) { return false }
-            let elapsed: u64 = (a.sec - c.sec).to_u64() - (if a.nsec < c.nsec { 1 } else { 0 })
-            match t.compare {
-                .More => elapsed > t.number || (elapsed == t.number && a.nsec != c.nsec),
-                .Less => elapsed < t.number,
-                .Equal => elapsed < t.number && elapsed + 86400 >= t.number,
-            }
+            let gap: textlib.TimeSpec = textlib.TimeSpec { sec: c.sec - a.sec, nsec: c.nsec - a.nsec }
+            if gap.nsec < 0 { gap.nsec += 1000000000; gap.sec -= 1 }
+            t.is_at(gap)
         }
         .Newer | .Age => {
             if !v.status(utf8, mut o) { return false }
             let .Some(st) = v.stat else { return false }
             let m: std.os.Timespec = if t.a == 1 { std.sys.stat_ctime(st) } else if t.a == 2 { std.sys.stat_atime(st) } else { std.sys.stat_mtime(st) }
-            let later: bool = m.sec > t.at.sec || (m.sec == t.at.sec && m.nsec > t.at.nsec)
-            let same: bool = m.sec == t.at.sec && m.nsec == t.at.nsec
-            match t.compare {
-                .More => later,
-                .Less => !later && !same,
-                .Equal => {
-                    let end: i64 = t.at.sec + t.unit.to_i64()
-                    later && (m.sec < end || (m.sec == end && m.nsec <= t.at.nsec))
-                }
-            }
+            t.is_at(textlib.TimeSpec { sec: m.sec, nsec: m.nsec })
         }
         .Print | .Print0 => {
             if e.shown && t.what is .Print { textlib.push_shown(mut o.data, v.path, utf8) } else { o.data.push_bytes(v.path) }
@@ -229,14 +237,17 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
             }
             let target: std.bytes.Bytes = std.bytes.Bytes.new()
             let data: std.bytes.Bytes = std.bytes.Bytes.new()
+            // What goes to standard output keeps its place among the rest there.
+            let out: bool = t.b == 0 || e.outputs[t.b - 1].fd == 1
             let shown: bool = if t.b == 0 { e.shown } else { textlib.Sys.is_terminal(e.outputs[t.b - 1].fd) != 0 }
             for piece in e.formats[t.a] {
                 if piece.field is .Link | .Listing { target = v.link(utf8, mut o) }
+                if piece.field is .TargetKind { target = v.target_kind(utf8, mut o) }
                 if piece.field is .Context { target = v.context(utf8, mut o) }
-                if t.b == 0 { v.formatted(e, piece, mut o.data, target, shown, utf8) }
+                if out { v.formatted(e, piece, mut o.data, target, shown, utf8) }
                 else { v.formatted(e, piece, mut data, target, shown, utf8) }
             }
-            if t.b > 0 {
+            if !out {
                 let d: Destination = e.outputs[t.b - 1]
                 d.write(data) catch { std.os.Errno { code } => o.message(trouble(d.path, code, utf8), true) }
                 return true
@@ -247,7 +258,7 @@ pub fn Expression.holds(e: Expression, at: u64, mut v: Visit, utf8: bool, mut o:
         .Prune => {
             // It wants to know what this is, unless `-depth` came before it. A program may have deleted the
             // file, or it is in a folder that can't be entered.
-            if t.a == 0 && (v.kind == textlib.DT_UNKNOWN || !v.status(utf8, mut o)) { return false }
+            if t.a == 0 && (!v.status(utf8, mut o) || v.kind == textlib.DT_UNKNOWN) { return false }
             v.pruned = true
             true
         }
@@ -268,7 +279,7 @@ priv fn Visit.target(v: Visit) -> std.sys.CStat needs { std.os.Libc } fails { st
 
 pub fn Visit.follow_link(mut v: Visit) needs { std.os.Libc } fails { std.os.Errno } {
     let st: std.sys.CStat = v.target() catch { std.os.Errno { code } => {
-        if code == 2 || code == 20 { return }
+        if code == 2 { return }
         fail std.os.Errno { code }
     } }
     v.kind = kind_of_mode(std.sys.stat_mode(st))
@@ -416,6 +427,8 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
                 let fmt: std.bytes.Bytes = std.bytes.Bytes.new()
                 if p.date == 0u8 { fmt.push_str("%a %b %e %H:%M:%S") }
                 else if p.date == '+' { fmt.push_str("%Y-%m-%d+%H:%M:%S") }
+                else if p.date == 'k' || p.date == 'l' || p.date == 'P' { small_hour(mut data, tm.sec, p.date); return }
+                else if std.bytes.find_byte(KNOWN_DATES, 0, KNOWN_DATES.len(), p.date) == KNOWN_DATES.len() { data.push_byte('%'); data.push_byte(p.date); return }
                 else { fmt.push_byte('%'); fmt.push_byte(p.date) }
                 calendar(mut data, tm.sec, fmt)
                 if p.date == 0u8 || p.date == '+' || p.date == 'S' || p.date == 'T' || p.date == 'X' { fraction(mut data, tm.nsec) }
@@ -450,19 +463,26 @@ priv fn Visit.print(v: Visit, e: Expression, p: Piece, mut data: std.bytes.Bytes
             data.push_u64(n)
         }
         .Size => data.push_u64(v.size()),
-        .Kind | .TargetKind => {
-            let kind: u8 = v.kind
-            if p.field is .TargetKind && kind == textlib.DT_LNK {
-                let st: std.sys.CStat = v.target() catch { std.os.Errno { code } => {
-                    data.push_byte(if code == 40 { 'L' } else if code == 2 || code == 20 { 'N' } else { '?' })
-                    return
-                } }
-                kind = kind_of_mode(std.sys.stat_mode(st))
-            }
-            data.push_byte(match kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' })
-        }
+        .TargetKind => data.push_bytes(target),
+        .Kind => data.push_byte(letter_of(v.kind)),
         .Depth => data.push_u64(v.depth),
     }
+}
+
+priv fn letter_of(kind: u8) -> u8 { match kind { 8u8 => 'f', 4u8 => 'd', 10u8 => 'l', 1u8 => 'p', 12u8 => 's', 6u8 => 'b', 2u8 => 'c', _ => 'U' } }
+
+/// For `%Y`: what a link leads to, `N` for nothing, `L` for a loop and `?` for what can't be looked at.
+priv fn Visit.target_kind(v: Visit, utf8: bool, mut o: textlib.Out) -> std.bytes.Bytes needs { std.os.Libc, textlib.Sys } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if v.kind != textlib.DT_LNK { out.push_byte(letter_of(v.kind)); return out }
+    let st: std.sys.CStat = v.target() catch { std.os.Errno { code } => {
+        let known: bool = code == 40 || code == 2 || code == 20
+        if !known { o.message(trouble(v.path, code, utf8), false) }
+        out.push_byte(if code == 40 { 'L' } else if known { 'N' } else { '?' })
+        return out
+    } }
+    out.push_byte(letter_of(kind_of_mode(std.sys.stat_mode(st))))
+    out
 }
 
 priv fn fraction(mut data: std.bytes.Bytes, nanos: i64) {
@@ -482,6 +502,20 @@ priv fn calendar(mut data: std.bytes.Bytes, sec: i64, fmt: [u8]) needs { textlib
         let n: u64 = textlib.Sys.strftime(mut buf, 256, format, tm)
         data.push_bytes(buf[..n])
     }
+}
+
+/// What `strftime` here does as glibc's.
+priv const KNOWN_DATES: str = "aAbBcCdDeFgGhHIjmMnpPrRsStTuUVwWxXyYzZ%"
+
+/// The hour with a blank before it, of 24 for `k` and 12 for `l`, and `P` for am or pm in small letters. musl knows none.
+priv fn small_hour(mut data: std.bytes.Bytes, sec: i64, what: u8) needs { textlib.Sys } {
+    let time: [i64; 1] = [sec]
+    let tm: [i32; 16] = [0; 16]
+    if textlib.Sys.localtime(time, mut tm) == 0 { return }
+    let h: u64 = tm[2].to_u64()
+    if what == 'P' { data.push_str(if h < 12 { "am" } else { "pm" }); return }
+    if what == 'l' { h = if h % 12 == 0 { 12 } else { h % 12 } }
+    column(mut data, h, 2)
 }
 
 priv fn permissions(mut data: std.bytes.Bytes, st: std.sys.CStat) {
