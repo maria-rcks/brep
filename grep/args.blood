@@ -23,6 +23,7 @@ priv struct Given {
     operands: Vec<std.bytes.Bytes>
     /// Files to read patterns from, once all options are known.
     sources: Vec<std.bytes.Bytes>
+    from_files: bool = false
     /// How often `-u` was given, which warns and does nothing.
     old: u64 = 0
     /// `--group-separator`
@@ -55,6 +56,7 @@ pub fn read_args(args: Vec<std.bytes.Bytes>) -> Plan needs { std.sys.Env, std.os
         }
         if a[1] == '-' { read_long(mut g, mut c, mut rules, args, a, mut i)? } else { read_short(mut g, mut c, args, a, mut i)? }
     }
+    g.from_files = g.sources.len() > 0
     for name in move std.mem.take(mut g.sources) { g.read_file(name)? }
     settle(move g, move c, move rules)?
 }
@@ -412,8 +414,17 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     let regex: Option<perl.Regex> = if g.syntax is .Some(.Perl) { .Some(perl_regex(g, c.utf8)?) } else { .None }
     let table: bool = c.delimiter != 0u8 && lines >= TABLE_FROM && g.whole_line && g.syntax is .Some(.Fixed) && !g.fold
     if table { g.warn(); for p in g.patterns { if std.bytes.find_byte(std.bytes.of_str(p), 0, p.len(), 0) < p.len() { fail Defer {} } } }
-    let other: bool = table || regex is .Some(_)
+    // More than the readers of patterns take, but only plain text.
+    let listed: Option<WordList> = .None
+    if !table && regex is .None && c.delimiter != 0u8 {
+        let size: u64 = 0
+        for p in g.patterns { size += p.len() }
+        if size > MAX_PATTERN || lines >= MANY_PATTERNS { listed = WordList.read(g.patterns, g.syntax ?? .Basic, g.fold, g.word, g.whole_line, c.utf8) }
+        if listed is .Some(_) { g.warn() }
+    }
+    let other: bool = table || regex is .Some(_) || listed is .Some(_)
     let odd: Option<Odd> = .None
+    let sieve: Option<Sieve> = .None
     let whole_line: bool = g.whole_line || other
     let tree: Tree = Tree.blank(c.utf8)
     if other { tree = read_patterns([""], .Fixed, c.utf8, false, false)? } else {
@@ -428,10 +439,11 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         if twofold { read = .None }
         if read is .Some(t) {
             tree = t.clone()
+            if lines >= MANY_PATTERNS && c.delimiter != 0u8 && t.warnings.len() == 0 { sieve = Sieve.read(g.patterns, tree, g.syntax ?? .Basic, c.sorts, g.fold, g.word, g.whole_line, c.utf8) }
             if g.word && !g.whole_line { tree.whole_word() }
         } else {
             if c.delimiter == 0u8 { fail Defer {} }
-            let (o, t) = read_odd(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold, g.word, g.whole_line, g.word || c.only_matching || c.paint.on, g.old)?
+            let (o, t) = read_odd(g.patterns, g.syntax ?? .Basic, c.utf8, c.sorts, g.fold, g.word, g.whole_line, g.word || c.only_matching || c.paint.on, if g.from_files { .None } else { .Some(g.old) })?
             tree = t
             tree.warnings = o.tree.warnings.clone()
             // glibc finds any match in a line, and only `-w` checks that it is all of it.
@@ -445,6 +457,8 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, whole_line)?
     if odd is .Some(o) { matching.use_odd(o.clone()) }
     if table { matching.look_up(g.patterns) }
+    if sieve is .Some(_) { matching.sieve = move sieve }
+    if listed is .Some(_) { matching.use_words(listed ?? { fail Defer {} }) }
     if regex is .Some(_) { matching.use_perl(move regex, c.delimiter != 0u8) }
     Plan { settings: c, matching, rules, files }
 }

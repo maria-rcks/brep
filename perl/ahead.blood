@@ -1,0 +1,154 @@
+/// What the next character says about the ways a program can go on. Ways that fail at once are not kept for later, a
+/// character that only one place can take is taken as a run, and a search begins only where the run at its beginning can
+/// be followed by something. All of this leaves out only what is bound to fail.
+namespace perl
+
+/// The bytes that can come next, and at 256 whether the text can end. More than can really be, never less.
+priv struct Ahead { has: [bool; 257] = [false; 257] }
+
+/// So large a program is not looked through.
+priv const MOST_AHEAD: u64 = 2000
+
+priv fn Ahead.all(mut a: Ahead) { for i in 0..257u64 { a.has[i] = true } }
+
+priv fn Regex.add_set(r: Regex, set: u32, mut a: Ahead) {
+    let s: CharSet = r.sets[set.to_u64()]
+    for c in 0..(if r.utf { 128u64 } else { 256u64 }) { if s.has(c.to_u32()) { a.has[c] = true } }
+    if r.utf { for (_, b) in s.ranges { if b >= 128 { for c in 128..256u64 { a.has[c] = true }; break } } }
+}
+
+priv fn Regex.add_one(r: Regex, o: One, mut a: Ahead) {
+    if o.k is .Set { r.add_set(o.set, mut a); return }
+    for c in 0..256u64 { if o.k is .All || c != 10 { a.has[c] = true } }
+}
+
+/// Adds what can come next where the program is at `at`. `seen` has the places that were looked at.
+priv fn Regex.look_ahead(r: Regex, at: u64, mut a: Ahead, mut seen: Vec<bool>) {
+    let pc: u64 = at
+    loop {
+        if seen[pc] { return }
+        seen[pc] = true
+        let op: Op = r.ops[pc]
+        match op.k {
+            .Lit => { a.has[r.lits[op.a.to_u64()].to_u64()] = true; return }
+            .Set => { r.add_set(op.a, mut a); return }
+            .Dot => { for c in 0..256u64 { if c != 10 { a.has[c] = true } }; return }
+            .Greedy | .Lazy | .Possessive => {
+                r.add_one(r.ones[op.a.to_u64()], mut a)
+                if op.b > 0 { return }
+                pc += 1
+            }
+            .Split => { r.look_ahead(op.a.to_u64(), mut a, mut seen); pc = op.b.to_u64() }
+            .Same => { r.look_ahead(pc + 1, mut a, mut seen); pc = op.b.to_u64() }
+            .Loop => { r.look_ahead(r.loops[op.b.to_u64()].body.to_u64(), mut a, mut seen); pc += 1 }
+            .Jump => pc = op.a.to_u64(),
+            // None of these moves on, so what comes behind has to fit here.
+            .Save | .Close | .Mark | .Zero | .Height | .Keep => pc += 1,
+            // The end of a group that gives nothing back: getting there settles what it took, whatever comes behind.
+            .Cut => { a.all(); return }
+            .Edge => {
+                // At the end of a line nothing else can come.
+                if op.a == 1 { a.has[256] = true; return }
+                if op.a == 2 || op.a == 4 || op.a == 6 { a.has[256] = true; a.has[10] = true; return }
+                pc += 1
+            }
+            .Fail => return,
+            _ => { a.all(); return }
+        }
+    }
+}
+
+fn Regex.ahead_of(r: Regex, at: u64) -> [bool; 257] {
+    let a: Ahead = Ahead {}
+    let seen: Vec<bool> = Vec.filled(r.ops.len(), false)
+    r.look_ahead(at, mut a, mut seen)
+    a.has
+}
+
+/// Whether, behind what `set` takes at `at`, another character of it can only be taken there again. Then all of them are
+/// one run, and it never has to give any back: from any place in it the way leads round to the same end. Nothing on the
+/// way round may remember where it was.
+priv fn Regex.is_run(r: Regex, at: u64, set: u32) -> bool {
+    let mine: Ahead = Ahead {}
+    r.add_set(set, mut mine)
+    let seen: Vec<bool> = Vec.filled(r.ops.len(), false)
+    let left: Vec<u64> = [at + 1]
+    let round: bool = false
+    while left.len() > 0 {
+        let pc: u64 = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        if pc == at { round = true; continue }
+        if seen[pc] { continue }
+        seen[pc] = true
+        let op: Op = r.ops[pc]
+        match op.k {
+            .Jump => left.push(op.a.to_u64()),
+            .Split => { left.push(op.a.to_u64()); left.push(op.b.to_u64()) }
+            .Mark => left.push(pc + 1),
+            .Same => { left.push(pc + 1); left.push(op.b.to_u64()) }
+            .Greedy | .Lazy | .Possessive if op.b == 0 => {
+                // It may take nothing, and where the run goes on it has to.
+                let other: Ahead = Ahead {}
+                r.add_one(r.ones[op.a.to_u64()], mut other)
+                for c in 0..256u64 { if other.has[c] && mine.has[c] { return false } }
+                left.push(pc + 1)
+            }
+            _ => {
+                let other: [bool; 257] = r.ahead_of(pc)
+                for c in 0..256u64 { if other[c] && mine.has[c] { return false } }
+            }
+        }
+    }
+    round
+}
+
+/// Makes use of all that. The program is complete by now.
+fn Regex.use_ahead(mut r: Regex) {
+    let n: u64 = r.ops.len()
+    if r.verbs || n > MOST_AHEAD { return }
+    for op in r.ops { if op.k is .Accept { return } }
+    for at in 0..n {
+        let op: Op = r.ops[at]
+        if op.k is .Greedy && op.b == 1 && op.c == FOREVER {
+            let o: One = r.ones[op.a.to_u64()]
+            if o.k is .Set && r.is_run(at, o.set) { r.ops[at].k = .Possessive }
+            continue
+        }
+        if !(op.k is .Set) || !r.is_run(at, op.a) { continue }
+        r.ones.push(One { k: .Set, set: op.a })
+        r.ops[at] = Op { k: .Possessive, a: (r.ones.len() - 1).to_u32(), b: 1, c: FOREVER }
+    }
+    for at in 0..n {
+        let op: Op = r.ops[at]
+        if !(op.k is .Split) { continue }
+        let (x, y) = (r.ahead_of(op.a.to_u64()), r.ahead_of(op.b.to_u64()))
+        let both: u64 = 0
+        for c in 0..257u64 { if x[c] && y[c] { both += 1 } }
+        // Where nearly everything leads both ways, looking is in vain.
+        if both > 200 { continue }
+        r.ops[at].c = (r.turns.len() / 257 + 1).to_u32()
+        for c in 0..257u64 { r.turns.push((if x[c] { 1u8 } else { 0u8 }) | (if y[c] { 2u8 } else { 0u8 })) }
+    }
+}
+
+/// For a run with a back-reference behind it: the group, when its text is known by the time the run gives something back.
+fn Regex.group_behind(r: Regex, at: u64) -> u32 {
+    let k: u64 = at + 1
+    let closed: Vec<u32> = []
+    loop {
+        let op: Op = r.ops[k]
+        match op.k {
+            .Save => {}
+            .Close => closed.push(op.b),
+            .Edge => { if op.a < 8 { return NO_SET } }
+            .Ref => {
+                let l: Vec<u32> = r.lists[op.a.to_u64()].clone()
+                if op.b != 0 || l.len() != 1 || closed.contains(S_GROUPS + l[0] * 2) { return NO_SET }
+                return S_GROUPS + l[0] * 2
+            }
+            _ => return NO_SET,
+        }
+        k += 1
+    }
+    NO_SET
+}

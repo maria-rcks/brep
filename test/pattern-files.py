@@ -13,6 +13,10 @@ RARE = [b'\xff', b'x\0y', b'a\\(b', b'[', b'\\1', b'[[:nope:]]']
 
 
 def patterns(r):
+    # Many at once have ways of their own: plain text, and expressions with a piece of it in each.
+    k = r.random()
+    if k < .04: return b'\n'.join(b'w%d' % r.randrange(500 if r.random() < .1 else 10**7) for _ in range(2800)) + b'\n'
+    if k < .12: return b'\n'.join(r.choice([b'w%d[0-9]*', b'^w%d', b'\\bw%d', b'[^w]w%d$', b'w%d \\(foo\\|bar\\)']) % r.randrange(500) for _ in range(r.choice([15, 16, 17, 60]))) + b'\n'
     n = r.choice([0, 1, 1, 2, 3, 7, 8, 9, 30, 400])
     out = b'\n'.join(r.choice(WORDS) if r.random() < .6 else b'w%d' % r.randrange(500) for _ in range(n)) if r.random() < .93 else r.choice(RARE)
     return out + (b'\n' if out and r.random() < .8 or n == 1 and r.random() < .3 else b'')

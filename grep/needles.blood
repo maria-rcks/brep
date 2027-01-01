@@ -41,7 +41,7 @@ pub fn Tree.second(t: Tree, needles: [Needle], fold: bool) -> Vec<u8> {
     if run.len() > 1 && run != needles[0].text { run } else { [] }
 }
 
-priv fn Tree.wanted(t: Tree, root: u32, fold: bool) -> Vec<Vec<u8>> {
+fn Tree.wanted(t: Tree, root: u32, fold: bool) -> Vec<Vec<u8>> {
     let best: Vec<u8> = []
     let run: Vec<u8> = []
     // Pieces every match goes through, which may have texts of their own.

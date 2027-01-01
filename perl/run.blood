@@ -39,6 +39,8 @@ priv struct One {
     after: u32 = NO_SET
     /// The byte that comes behind, whether the run can take it or not.
     next_byte: u16 = ANY
+    /// The slot of the group whose text has to come behind, or [[NO_SET]].
+    group: u32 = NO_SET
 }
 priv const NO_SET: u32 = 0xffff_ffff
 priv const ANY: u16 = 256
@@ -55,6 +57,8 @@ pub struct Regex {
     ones: Vec<One> = []
     lists: Vec<Vec<u32>> = []
     loops: Vec<Counted> = []
+    /// For each [[K.Split]] that has a number in `c`, and each byte and the end: 1 if the first way can go on there, 2 if the other.
+    turns: Vec<u8> = []
     pub utf: bool
     /// Whether letters past ASCII have another case: also with `(*UCP)` alone.
     cased: bool = false
@@ -77,6 +81,8 @@ pub struct Regex {
     again: u64 = 0
     /// What lies between, where it is a run of characters that the first one can't take.
     gap: Option<u32> = .None
+    /// What can come behind that run, where it gives nothing back.
+    follow: Option<[bool; 257]> = .None
     /// Whether nothing asks later where that run began. Where a start further on in it can end, an earlier one can end
     /// too, with the same left to do. So when one start fails, those behind it in the run do too.
     one_try: bool = false
@@ -160,6 +166,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         done += 1
     }
     for (at, g) in r.calls { for (x, to) in r.entries { if x == g { r.ops[at.to_u64()].b = to } } }
+    r.use_ahead()
     r.look_behind_runs()
     r.read_slots()
     if r.verbs && p.first_unit(root, cased) is .Known(b, fold) {
@@ -182,11 +189,12 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
     // The edge of a word before a run changes nothing for it: where that is missing, the search doesn't even begin.
     let first: u64 = if r.edge != 0 { 1 } else { 0 }
     let k: u64 = first
-    while r.ops[k].k is .Save { k += 1 }
+    while r.ops[k].k is .Save | .Mark { k += 1 }
     let run: Op = r.ops[k]
-    if run.k is .Greedy && run.b == 1 && run.c == FOREVER {
+    if run.k is .Greedy | .Possessive && run.b == 1 && run.c == FOREVER {
         let o: One = r.ones[run.a.to_u64()]
         if o.k is .Set { r.lead = .Some((k, if o.then == NONE && o.next_byte < ANY { o.next_byte } else { ANY })) }
+        if o.k is .Set && (o.then == NONE || run.k is .Possessive) { r.follow = .Some(r.ahead_of(k + 1)) }
         r.one_try = o.k is .Set
         for x in r.ops { if x.k is .Ref | .Scan { r.one_try = false } }
         // As in `(\w+) \1`: the group is the run, and the run gives nothing back.
@@ -211,6 +219,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         r.one_try = false
         r.again = 0
         r.gap = .None
+        r.follow = .None
         r.spreads = false
         r.edge = 0
         r.behind = .None
@@ -247,6 +256,7 @@ priv fn Regex.look_behind_runs(mut r: Regex) {
         }
         r.ones[run.a.to_u64()].then = then
         r.ones[run.a.to_u64()].after = after
+        r.ones[run.a.to_u64()].group = r.group_behind(at)
     }
 }
 

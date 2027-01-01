@@ -1,0 +1,173 @@
+/// Long lists of plain text, as in `grep -Ff words file`. The engine for blocks chooses the lines. Where a match is within a
+/// line, and whether it is a whole word or line, is looked up here.
+namespace gnugrep
+
+/// The texts in order, each once. `first` says for each byte which of them begin with it: from `first[b]` up to `first[b + 1]`.
+pub struct WordList {
+    text: std.bytes.Bytes, ends: Vec<(u32, u32)>, first: Vec<u32>
+    /// One of them is empty.
+    empty: bool, fold: bool, word: bool, whole: bool, utf8: bool
+}
+
+/// Whether `d` has nothing in it that the syntax reads in its own way.
+pub fn is_plain_text(d: [u8], syntax: Syntax) -> bool {
+    if syntax is .Fixed { return true }
+    for b in d {
+        if b == '\\' || b == '[' || b == '.' || b == '*' || b == '^' || b == '$' { return false }
+        if syntax is .Extended && (b == '+' || b == '?' || b == '{' || b == '}' || b == '(' || b == ')' || b == '|') { return false }
+    }
+    syntax is .Basic | .Extended
+}
+
+priv fn low(b: u8, fold: bool) -> u8 { if fold && b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// All lines of `texts`, or none if one of them isn't for this: with a zero byte, or with `fold` a letter past ASCII.
+pub fn WordList.read(texts: [str], syntax: Syntax, fold: bool, word: bool, whole: bool, utf8: bool) -> Option<WordList> {
+    let l: WordList = WordList { text: std.bytes.Bytes.new(), ends: [], first: [], empty: false, fold, word, whole, utf8 }
+    for t in texts {
+        let d: [u8] = std.bytes.of_str(t)
+        if !is_plain_text(d, syntax) || std.bytes.find_byte(d, 0, d.len, 0) < d.len || fold && !std.bytes.is_ascii(d) { return .None }
+        let at: u64 = 0
+        loop {
+            let end: u64 = std.bytes.find_byte(d, at, d.len, '\n')
+            let from: u64 = l.text.len()
+            if end == at { l.empty = true } else {
+                for b in d[at..end] { l.text.push_byte(low(b, fold)) }
+                l.ends.push((from.to_u32(), l.text.len().to_u32()))
+            }
+            if end >= d.len { break }
+            at = end + 1
+        }
+    }
+    let text: [u8] = l.text.view_of()
+    l.ends.sort_by(|a: (u32, u32), b: (u32, u32)| -> std.Ordering { std.bytes.cmp(text[a.0.to_u64()..a.1.to_u64()], text[b.0.to_u64()..b.1.to_u64()]) })
+    let once: Vec<(u32, u32)> = []
+    for e in l.ends {
+        if once.len() > 0 {
+            let o: (u32, u32) = once[once.len() - 1]
+            if std.bytes.eq(text[o.0.to_u64()..o.1.to_u64()], text[e.0.to_u64()..e.1.to_u64()]) { continue }
+        }
+        once.push(e)
+    }
+    l.ends = move once
+    let k: u64 = 0
+    for b in 0..257u64 {
+        while k < l.ends.len() && text[l.ends[k].0.to_u64()].to_u64() < b { k += 1 }
+        l.first.push(k.to_u32())
+    }
+    .Some(l)
+}
+
+/// What the engine looks for.
+pub fn WordList.patterns(l: WordList) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, to) in l.ends { out.push(std.bytes.to_str(l.text.view_range(from.to_u64(), to.to_u64())) catch { std.Malformed { .. } => continue }) }
+    out
+}
+
+/// Of the texts from `lo` up to `hi`, which are the same before `depth`, the first one with a byte there that is `b` or more.
+/// None of them ends before that.
+priv fn WordList.bound(l: WordList, lo: u64, hi: u64, depth: u64, b: u32) -> u64 {
+    let (x, y) = (lo, hi)
+    while x < y {
+        let m: u64 = (x + y) / 2
+        if l.text.byte(l.ends[m].0.to_u64() + depth).to_u32() < b { x = m + 1 } else { y = m }
+    }
+    x
+}
+
+/// Whether a match from `from` to `to` is allowed.
+priv fn WordList.suits(l: WordList, line: [u8], from: u64, to: u64) -> bool {
+    if l.whole { return from == 0 && to == line.len }
+    !l.word || !word_before(line, from, l.utf8, false) && !word_at(line, to, l.utf8, false)
+}
+
+/// The longest match at `at`.
+priv fn WordList.at(l: WordList, line: [u8], at: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    if at == line.len { return best }
+    let b: u64 = low(line[at], l.fold).to_u64()
+    let lo: u64 = l.first[b].to_u64()
+    let hi: u64 = l.first[b + 1].to_u64()
+    let depth: u64 = 1
+    while lo < hi {
+        let (from, to) = l.ends[lo]
+        if (to - from).to_u64() == depth {
+            if l.suits(line, at, at + depth) { best = .Some(at + depth) }
+            lo += 1
+        }
+        if at + depth >= line.len || lo == hi { break }
+        let c: u32 = low(line[at + depth], l.fold).to_u32()
+        lo = l.bound(lo, hi, depth, c)
+        hi = l.bound(lo, hi, depth, c + 1)
+        depth += 1
+    }
+    best
+}
+
+/// How many texts there are.
+pub fn WordList.size(l: WordList) -> u64 { l.ends.len() }
+
+/// Which one `text` is, in small letters with `fold`.
+pub fn WordList.index(l: WordList, text: [u8]) -> u64 {
+    let (x, y) = (0u64, l.ends.len())
+    let own: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in text { own.push_byte(low(b, l.fold)) }
+    while x < y {
+        let m: u64 = (x + y) / 2
+        if std.bytes.cmp(l.text.view_range(l.ends[m].0.to_u64(), l.ends[m].1.to_u64()), own.view_of()) is .Less { x = m + 1 } else { y = m }
+    }
+    x
+}
+
+/// All texts that stand at `at`, the shortest first.
+pub fn WordList.all_at(l: WordList, line: [u8], at: u64, mut out: Vec<u64>) {
+    let b: u64 = low(line[at], l.fold).to_u64()
+    let lo: u64 = l.first[b].to_u64()
+    let hi: u64 = l.first[b + 1].to_u64()
+    let depth: u64 = 1
+    while lo < hi {
+        let (from, to) = l.ends[lo]
+        if (to - from).to_u64() == depth { out.push(lo); lo += 1 }
+        if at + depth >= line.len || lo == hi { return }
+        let c: u32 = low(line[at + depth], l.fold).to_u32()
+        lo = l.bound(lo, hi, depth, c)
+        hi = l.bound(lo, hi, depth, c + 1)
+        depth += 1
+    }
+}
+
+/// `ı` and `ſ` stand for `i` and `s` when case doesn't matter.
+pub fn has_odd_case(d: [u8]) -> bool { std.bytes.find(d, 0, d.len, b"\xc4\xb1") < d.len || std.bytes.find(d, 0, d.len, b"\xc5\xbf") < d.len }
+
+/// The first match in `line` at or behind `from`, as long as it can be there.
+pub fn WordList.find(l: WordList, line: [u8], from: u64) -> Option<Hit> {
+    if l.fold && l.utf8 && has_odd_case(line) {
+        // In a copy with plain letters. `places` says where each byte of that was.
+        let copy: std.bytes.Bytes = std.bytes.Bytes.new()
+        let places: Vec<u64> = []
+        let i: u64 = 0
+        // The first place that isn't before `from`, which can be within one of the two.
+        let start: Option<u64> = .None
+        while i < line.len {
+            if i >= from && start is .None { start = .Some(copy.len()) }
+            places.push(i)
+            let two: bool = i + 1 < line.len && (line[i] == 0xc4 && line[i + 1] == 0xb1 || line[i] == 0xc5 && line[i + 1] == 0xbf)
+            copy.push_byte(if !two { line[i] } else if line[i] == 0xc4 { 'i' } else { 's' })
+            i += if two { 2 } else { 1 }
+        }
+        places.push(line.len)
+        return match l.find(copy, start ?? copy.len()) { .Some(h) => .Some(Hit { from: places[h.from], to: places[h.to] }), .None => .None }
+    }
+    for at in from..line.len + 1 {
+        // Within a character nothing begins, not even an empty match.
+        if l.utf8 && at < line.len && line[at] & 0xc0 == 0x80 { continue }
+        if l.at(line, at) is .Some(to) { return .Some(Hit { from: at, to }) }
+        if l.empty && l.suits(line, at, at) { return .Some(Hit { from: at, to: at }) }
+        if l.whole { break }
+    }
+    .None
+}
+
+/// Whether the lines that the engine chooses have to be looked at again.
+pub fn WordList.checks(l: WordList) -> bool { l.word || l.whole }

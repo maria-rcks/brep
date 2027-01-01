@@ -99,6 +99,10 @@ priv const SELDOM: f64 = 0.15
 /// So much of a block is read in each way to see which is faster.
 priv const SAMPLE: u64 = 24576
 
+/// And so much of that first. Beginning can take long too, but hardly more nanoseconds than this.
+priv const FEW: u64 = 4096
+priv const SLOW: u64 = 400_000
+
 priv fn nanoseconds() -> u64 needs { textlib.Sys } {
     let t: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
     let _ = textlib.Sys.clock(1, mut t)
@@ -168,14 +172,20 @@ priv fn Made.block(m: Made, mut w: MatchWork, mut s: Pace, r: perl.Regex, data: 
         // What is faster depends on the text, so that is tried now and then.
         s.next *= 2
         for way in 0..2 + w.sketch.shapes.len() {
-            let to: u64 = line_end(data, at + SAMPLE)
-            let from: u64 = nanoseconds()
-            n += m.piece(mut w, r, data, at, to, way, most, counting, mut out)
-            s.time[way] += nanoseconds() - from
-            s.size[way] += to - at
-            at = to
-            if w.trouble != 0 || at == data.len { return n }
-            if most is .Some(k) { if out.len() >= k { return n } }
+            // A way that is very slow shows it in a few lines.
+            for size in [FEW, SAMPLE - FEW] {
+                let to: u64 = line_end(data, at + size)
+                let from: u64 = nanoseconds()
+                n += m.piece(mut w, r, data, at, to, way, most, counting, mut out)
+                let took: u64 = nanoseconds() - from
+                s.time[way] += took
+                s.size[way] += to - at
+                let mine: u64 = took * 1024 / (to - at)
+                at = to
+                if w.trouble != 0 || at == data.len { return n }
+                if most is .Some(k) { if out.len() >= k { return n } }
+                if way > 0 && took > SLOW && mine > 4 * (s.time[0] * 1024 / s.size[0]) { break }
+            }
         }
         s.way = 0
         for way in 1..4u64 { if s.size[way] > 0 && s.time[way] * 1024 / s.size[way] <= s.time[s.way] * 1024 / s.size[s.way] { s.way = way } }

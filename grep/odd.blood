@@ -41,8 +41,9 @@ priv struct Lexer {
     unclosed: bool = false
 }
 
-/// The patterns in both readings. `word` and `whole_line` are for `-w` and `-x`.
-pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: bool, word: bool, whole_line: bool, spans: bool, old: u64) -> (Odd, Tree) needs { std.os.Libc, textlib.Sys } fails { Defer } {
+/// The patterns in both readings. `word` and `whole_line` are for `-w` and `-x`. `old` is how many options to warn about
+/// before an error, and none when a pattern came from a file, whose name and line the error has to say.
+pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: bool, word: bool, whole_line: bool, spans: bool, old: Option<u64>) -> (Odd, Tree) needs { std.os.Libc, textlib.Sys } fails { Defer } {
     if !(syntax is .Basic | .Extended) { fail Defer {} }
     let all: Vec<u8> = []
     for k in 0..texts.len {
@@ -69,8 +70,8 @@ pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: boo
     g.fetch(mut theirs, false)?
     let root: Option<u32> = try { .Some(g.either(mut theirs, 0)?) } catch { Defer { .. } => .None }
     if root is .Some(n) { theirs.root = n } else {
-        if g.unclosed && std.bytes.find_byte(all, 0, all.len(), '\n') == all.len() {
-            for _i in 0..old { textlib.complain(OLD_OPTION) }
+        if old is .Some(many) && g.unclosed && std.bytes.find_byte(all, 0, all.len(), '\n') == all.len() {
+            for _i in 0..many { textlib.complain(OLD_OPTION) }
             textlib.complain("Unmatched ( or \\(\n")
             textlib.Sys.exit_now(2)
         }

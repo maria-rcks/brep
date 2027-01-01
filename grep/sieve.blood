@@ -1,0 +1,156 @@
+/// Many regular expressions at once, as from `-f`. The engine would take all of them as one pattern, and its table grows
+/// with each. But most have a piece of plain text that every match holds. Those pieces choose the lines, and there only
+/// the patterns with a piece in the line are tried.
+namespace gnugrep
+
+/// From so many patterns on a list is faster than the engine.
+pub const MANY_PATTERNS: u64 = 16
+
+/// One of the patterns, with what the exact matcher needs for it.
+priv struct Single { tree: Tree, exact: Exact }
+
+pub struct Sieve {
+    list: WordList, singles: Vec<Single>
+    /// For each text in the list the patterns that it is from.
+    of: Vec<Vec<u32>>
+    options: bgrep.Options
+}
+
+/// What one thread has for it.
+pub struct SieveWork { engine: Option<bgrep.Engine> = .None, refused: bool = false, work: Vec<Option<ExactWork>> = [], tried: Vec<u64> = [], round: u64 = 0, found: Vec<u64> = [],
+    /// For places within a line: whether this is how to find them, and the patterns with a piece in it, each with its next match.
+    spans: bool = false, near: Vec<Near> = [] }
+
+/// `from` is [[NOT_YET]] before it was looked for, and [[NO_MORE]] behind the last one.
+@derive(Copy)
+priv struct Near { which: u32, from: u64, to: u64 }
+
+priv const NOT_YET: u64 = 0xffff_ffff_ffff_ffff
+priv const NO_MORE: u64 = 0xffff_ffff_ffff_fffe
+
+/// None if some pattern has no such piece, or refers back to a group. `all` is the pattern that they make together.
+pub fn Sieve.read(texts: [str], all: Tree, syntax: Syntax, sorts: bool, fold: bool, word: bool, whole_line: bool, utf8: bool) -> Option<Sieve> {
+    if all.captures || all.blind || all.records { return .None }
+    let singles: Vec<Single> = []
+    let pieces: Vec<(Vec<u8>, u32)> = []
+    let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+    let (hard, any) = all.set_kinds()
+    for text in texts { for line in text.split("\n") {
+        let own: str = line.clone()
+        let t: Tree = read_patterns([own], syntax, utf8, sorts, fold) catch { Defer { .. } => return .None }
+        // The list knows letters in either case, and [[Sieve.fits]] sees to those with a third one.
+        let wanted: Vec<Vec<u8>> = t.wanted(t.root, false)
+        if wanted.len() == 0 { return .None }
+        for piece in wanted {
+            pieces.push((piece.clone(), singles.len().to_u32()))
+            if plain.len() > 0 { plain.push_byte('\n') }
+            plain.push_bytes(piece)
+        }
+        if word && !whole_line { t.whole_word() }
+        let x: Exact = Exact.build(t, fold, utf8, whole_line)
+        // How glibc reads broken text depends on all of them.
+        x.by_regex = all.edges || hard
+        x.packed = !fold && !all.edges && !any
+        singles.push(Single { tree: move t, exact: move x })
+    } }
+    let list: WordList = WordList.read([std.bytes.to_str(plain) catch { std.Malformed { .. } => return .None }], .Fixed, fold, false, false, utf8) ?? { return .None }
+    let of: Vec<Vec<u32>> = []
+    for _i in 0..list.size() { of.push([]) }
+    for (text, k) in pieces { let i: u64 = list.index(text); if !of[i].contains(k) { of[i].push(k) } }
+    let options: bgrep.Options = base_options(fold, true)
+    options.fixed = true
+    options.patterns = list.patterns()
+    .Some(Sieve { list: move list, singles: move singles, of: move of, options: move options })
+}
+
+/// Whether the pieces tell for `data`: with `-i`, `ı` and `ſ` can stand for a letter in them.
+pub fn Sieve.fits(s: Sieve, data: [u8]) -> bool { !(s.list.fold && s.list.utf8 && has_odd_case(data)) }
+
+/// The lines of `data` with a match.
+pub fn MatchWork.sieve_lines(mut w: MatchWork, m: Matching, s: Sieve, data: [u8], most: Option<u64>, mut out: Vec<Hit>) {
+    if w.sieve.engine is .None && !w.sieve.refused {
+        w.sieve.engine = try { .Some(bgrep.Engine.new(s.options)?) } catch { regex.Refused { .. } => .None }
+        w.sieve.refused = w.sieve.engine is .None
+    }
+    s.make_room(mut w.sieve)
+    let scan: bgrep.Scan = match w.sieve.engine {
+        .Some(e) => bgrep.scan_block(data, s.options, e, .None, false) catch { std.os.Errno { .. } => bgrep.Scan { lines: [], binary: false } },
+        .None => bgrep.Scan { lines: [], binary: false },
+    }
+    for k in 0..scan.lines.len() {
+        let hit: Hit = Hit { from: scan.lines[k].start, to: scan.lines[k].full_end }
+        let end: u64 = if hit.to > hit.from && data[hit.to - 1] == '\n' { hit.to - 1 } else { hit.to }
+        let line: [u8] = data[hit.from..end]
+        if s.list.utf8 && !std.bytes.is_ascii(line) && has_past(line) {
+            // Of such a line the patterns are of one mind only together.
+            let _ = w.use_exact(m)
+            if !w.exact[0].matches(m.tree, mut w.exact_work[0], line) { continue }
+        } else if !s.takes(mut w.sieve, line) { continue }
+        out.push(hit)
+        if most is .Some(n) { if out.len() >= n { return } }
+    }
+}
+
+priv fn Sieve.make_room(s: Sieve, mut w: SieveWork) { while w.work.len() < s.singles.len() { w.work.push(.None); w.tried.push(0) } }
+
+/// Gets ready for matches within `line`. False when all patterns have to be taken as one: `-w` shortens a match by what
+/// any of them allows.
+pub fn Sieve.begin(s: Sieve, mut w: SieveWork, m: Matching, line: [u8]) -> bool {
+    w.spans = !m.tree.word && s.fits(line) && !(s.list.utf8 && !std.bytes.is_ascii(line) && has_past(line))
+    if !w.spans { return false }
+    s.make_room(mut w)
+    w.near.clear()
+    w.round += 1
+    for at in 0..line.len {
+        w.found.clear()
+        s.list.all_at(line, at, mut w.found)
+        for i in w.found { for k in s.of[i] {
+            if w.tried[k.to_u64()] == w.round { continue }
+            w.tried[k.to_u64()] = w.round
+            w.near.push(Near { which: k, from: NOT_YET, to: 0 })
+        } }
+    }
+    true
+}
+
+/// The first match at or behind `from`, and of those that begin there the longest.
+pub fn Sieve.next(s: Sieve, mut w: SieveWork, line: [u8], from: u64) -> Option<Hit> {
+    let best: Option<Hit> = .None
+    for i in 0..w.near.len() {
+        let n: Near = w.near[i]
+        if n.from == NO_MORE { continue }
+        if n.from == NOT_YET || n.from < from {
+            let k: u64 = n.which.to_u64()
+            let own: ExactWork = std.mem.replace(mut w.work[k], .None) ?? ExactWork.new(s.singles[k].exact)
+            match s.singles[k].exact.find(s.singles[k].tree, mut own, line, from, true) {
+                .Some(h) => { n.from = h.from; n.to = h.to }
+                .None => { n.from = NO_MORE }
+            }
+            w.work[k] = .Some(move own)
+            w.near[i] = n
+            if n.from == NO_MORE { continue }
+        }
+        let better: bool = match best { .Some(b) => n.from < b.from || n.from == b.from && n.to > b.to, .None => true }
+        if better { best = .Some(Hit { from: n.from, to: n.to }) }
+    }
+    best
+}
+
+priv fn Sieve.takes(s: Sieve, mut w: SieveWork, line: [u8]) -> bool {
+    w.round += 1
+    for at in 0..line.len {
+        w.found.clear()
+        s.list.all_at(line, at, mut w.found)
+        for i in w.found { for k in s.of[i] {
+            let n: u64 = k.to_u64()
+            if w.tried[n] == w.round { continue }
+            w.tried[n] = w.round
+            if w.work[n] is .None { w.work[n] = .Some(ExactWork.new(s.singles[n].exact)) }
+            let own: ExactWork = std.mem.replace(mut w.work[n], .None) ?? { continue }
+            let yes: bool = s.singles[n].exact.matches(s.singles[n].tree, mut own, line)
+            w.work[n] = .Some(move own)
+            if yes { return true }
+        } }
+    }
+    false
+}

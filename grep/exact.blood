@@ -36,7 +36,9 @@ pub struct Exact { steps: Vec<Step>, fold: bool, utf8: bool, whole_line: bool, b
     /// Whether it may match nothing at all, and whether that is for `-w` to judge.
     empty: bool = false, word: bool = false,
     /// Whether it may match nothing wherever it is.
-    always: bool = false }
+    always: bool = false,
+    /// The same, in a pattern for which glibc goes by bytes: without `-i`, classes, ranges and edges of words.
+    bare: bool = false }
 
 /// Where one match starts and ends.
 @derive(Copy)
@@ -48,6 +50,8 @@ pub fn Exact.build(t: Tree, fold: bool, utf8: bool, whole_line: bool) -> Exact {
     x.steps.push(Step { op: .Done })
     x.find_starts(t)
     x.always = x.empty && x.passes_freely()
+    x.bare = x.always && !fold && !t.set_kinds().1
+    for n in t.nodes { if n.kind is .Edge | .NonEdge | .WordStart | .WordEnd { x.bare = false } }
     x
 }
 
@@ -75,7 +79,7 @@ priv fn Exact.passes_freely(x: Exact) -> bool {
 
 /// Whether some set is beyond GNU grep's automaton in UTF-8, and whether some set isn't just a list
 /// of single ASCII characters.
-priv fn Tree.set_kinds(t: Tree) -> (bool, bool) {
+fn Tree.set_kinds(t: Tree) -> (bool, bool) {
     let hard: bool = false
     let any: bool = false
     for i in 0..t.sets.len() {
@@ -246,14 +250,14 @@ priv fn char_at(line: [u8], at: u64, utf8: bool, surrogates: bool) -> (Option<u3
 
 /// glibc reads a stray byte as the character with that number, so `\b` does with `stray`. `-w`, which is grep's own,
 /// takes it for no letter.
-priv fn word_at(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
+fn word_at(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     if at >= line.len { return false }
     let (c, _w) = char_at(line, at, utf8, false)
     match c { .Some(v) => if utf8 { v != PAST_UNICODE && textlib.is_word_char(v) } else { v < 128u32 && textlib.is_word_char(v) }, 
         .None => stray && textlib.is_word_char(line[at].to_u32()) }
 }
 
-priv fn word_before(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
+fn word_before(line: [u8], at: u64, utf8: bool, stray: bool) -> bool {
     if at == 0 { return false }
     if line[at - 1] < 128u8 || !utf8 { return word_at(line, at - 1, utf8, stray) }
     let back: u64 = 1
@@ -412,6 +416,8 @@ priv fn shorten(ends: Vec<u64>, line: [u8], from: u64, asked: u64, utf8: bool) -
 
 /// Whether anything in `line` matches.
 pub fn Exact.matches(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool {
+    // What can always match nothing goes by every byte, which only [[Exact.find]] does.
+    if x.word && x.always && x.utf8 { return x.find(t, mut w, line, 0, false) is .Some(_) }
     if !x.accepts(t, mut w, line) { return false }
     // In the C locale the automaton of GNU grep decides alone, and there any empty match will do.
     if x.word && x.empty && x.utf8 { return x.find(t, mut w, line, 0, false) is .Some(_) }
@@ -430,7 +436,7 @@ pub fn Exact.strictly(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool {
 pub fn Exact.loosely(x: Exact, t: Tree, mut w: ExactWork, line: [u8]) -> bool { x.passes(t, mut w, line, .Open) }
 
 /// Whether `line` holds a character past U+10FFFF.
-priv fn has_past(line: [u8]) -> bool {
+fn has_past(line: [u8]) -> bool {
     let at: u64 = std.bytes.find_non_ascii(line, 0, line.len)
     while at < line.len {
         let (c, width) = char_at(line, at, true, false)
@@ -507,8 +513,9 @@ pub fn Exact.find(x: Exact, t: Tree, mut w: ExactWork, line: [u8], from: u64, sp
         if x.longest(t, mut w, line, at, spans, from) is .Some(to) { return .Some(Hit { from: at, to }) }
         if at == line.len { break }
         let (c, width) = char_at(line, at, x.utf8, (spans || x.by_regex) && x.packed)
-        // GNU grep goes on byte by byte, and finds nothing at all in the middle of a character too.
-        if x.word && x.always && !spans && width > 1 {
+        // GNU grep goes on byte by byte, and where glibc has its simpler way that finds nothing at all in the middle of a
+        // character too.
+        if x.word && x.bare && !spans && width > 1 {
             if !(match c { .Some(v) => v != PAST_UNICODE && textlib.is_word_char(v), .None => false }) { return .Some(Hit { from: at + 1, to: at + 1 }) }
         }
         at += width

@@ -5,7 +5,7 @@
 namespace perl
 
 /// From so many steps on.
-priv const LONG: u64 = 400
+priv const LONG: u64 = 100
 
 /// After so many tries it is seen whether that helps.
 priv const ROUND: u64 = 8192
