@@ -128,7 +128,7 @@ pub struct Place { a: u64, b: u64, c: u64, d: u64 }
 
 pub const NOWHERE: Place = Place { a: 0, b: 0, c: 0, d: 0 }
 
-priv fn Place.add(mut p: Place, byte: u32) {
+fn Place.add(mut p: Place, byte: u32) {
     let bit: u64 = 1u64 << (byte.to_u64() % 64)
     if byte < 64u32 { p.a = p.a | bit } else if byte < 128u32 { p.b = p.b | bit } else if byte < 192u32 { p.c = p.c | bit } else { p.d = p.d | bit }
 }
@@ -140,7 +140,7 @@ priv fn Place.has(p: Place, byte: u64) -> bool {
 
 /// How likely a byte of ordinary text may stand here. The table adds up to about this much.
 priv const OFTEN: f64 = 12000.0
-priv fn Place.chance(p: Place) -> f64 {
+fn Place.chance(p: Place) -> f64 {
     let n: u64 = 0
     for b: u64 in 0..256 { if p.has(b) { n += regex.BYTE_FREQ[b].to_u64() } }
     n.to_f64() / OFTEN

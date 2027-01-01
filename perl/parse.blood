@@ -22,7 +22,16 @@ pub enum Node {
     Plain { of: u32 }
     Atomic { of: u32 }
     /// Looks ahead, or behind by as many characters as each way has at most and at least.
-    Look { of: u32, not: bool, behind: bool, back: Vec<(u32, u32)> }
+    /// With `loose` other ways in it are tried too when what follows fails.
+    Look { of: u32, not: bool, behind: bool, loose: bool, back: Vec<(u32, u32)> }
+    /// `\X`, what a reader takes for one character.
+    Cluster
+    /// All it takes has to be of one script.
+    Run { of: u32 }
+    /// Looks at what the first of these groups that is set has taken.
+    Scan { groups: Vec<u32>, of: u32 }
+    /// `(*COMMIT)` and the like. `name` is its number in `marks`, or [[FOREVER]].
+    Verb { kind: Verb, name: u32 }
     Edge { at: Edge }
     /// `how` is 0 for the same text, 1 for any case, 2 for any but ASCII only like ASCII.
     Same { groups: Vec<u32>, how: u32 }
@@ -33,6 +42,9 @@ pub enum Node {
 
 @derive(Copy, Eq)
 pub enum Edge { TextStart, TextEnd, LastLine, LineStart, LineEnd, LinesStart, LinesEnd, SearchStart, Word, NotWord, PlainWord, NotPlainWord }
+
+@derive(Copy, Eq)
+pub enum Verb { Mark, Accept, Commit, Prune, Skip, Then }
 
 pub enum Test {
     Set { groups: Vec<u32> }
@@ -59,6 +71,8 @@ enum Late {
     /// The condition `(?(name)`, and `(?(R1)`, where a group may have that name as well.
     Condition { node: u32, name: Vec<u8>, called: bool, quoted: bool }
     Wrong(str)
+    /// The groups of `(*scs:(...)`, by number, or by name where that is 0.
+    Scan { node: u32, items: Vec<(u32, Vec<u8>)> }
 }
 
 pub struct Pattern {
@@ -86,6 +100,26 @@ pub struct Pattern {
     widths: Vec<(u32, Option<(u64, u64)>)> = []
     /// Which release of PCRE2 it is, for `(?(VERSION`.
     minor: u32 = 46
+    /// The names of `(*MARK:...)` and `(*SKIP:...)`.
+    marks: Vec<Vec<u8>> = []
+    /// Whether it has verbs, `(*THEN)` and `(*ACCEPT)` among them.
+    verbs: bool = false
+    thens: bool = false
+    accepts: bool = false
+    /// Sets that PCRE2 doesn't look into to find where a match can begin. Only with verbs does that matter.
+    vague: Vec<u32> = []
+    /// `(*NO_START_OPT)`, and `(*BSR_ANYCRLF)`.
+    everywhere: bool = false
+    plain_ends: bool = false
+    /// The sets of `\\S` where that keeps to ASCII, and those of `\\h` and `\\v`.
+    gaps: Vec<u32> = []
+    blanks: Vec<u32> = []
+    /// And those of `\\s`.
+    spaces: Vec<u32> = []
+    /// `(*NO_AUTO_POSSESS)`
+    giving: bool = false
+    /// Whether two of these were taken to differ that don't.
+    mistaken: bool = false
 }
 
 fn wrong(msg: str) -> Bad { Bad { msg: msg.clone() } }
@@ -104,7 +138,7 @@ struct Level {
 }
 
 fn Pattern.add(mut p: Pattern, move n: Node) -> u32 { p.nodes.push(move n); (p.nodes.len() - 1).to_u32() }
-priv fn Pattern.top(p: Pattern) -> u32 { if p.utf { 0x10ffff } else { 255 } }
+fn Pattern.top(p: Pattern) -> u32 { if p.utf { 0x10ffff } else { 255 } }
 fn Pattern.set(mut p: Pattern, ranges: Vec<(u32, u32)>, not: bool) -> u32 {
     p.sets.push(CharSet.of(ranges, not, p.top()))
     p.add(.Set { set: (p.sets.len() - 1).to_u32() })
@@ -397,7 +431,7 @@ fn Pattern.kind(p: Pattern, k: u8) -> Vec<(u32, u32)> {
 }
 
 /// Where a class in brackets of its own ends, as `[:alpha:]`, or none if it isn't one. `at` is behind the first `[`.
-priv fn posix_end(d: [u8], at: u64) -> Option<u64> {
+fn posix_end(d: [u8], at: u64) -> Option<u64> {
     let mark: u8 = d[at]
     let i: u64 = at + 1
     while i + 1 < d.len {
@@ -409,7 +443,7 @@ priv fn posix_end(d: [u8], at: u64) -> Option<u64> {
     .None
 }
 
-priv fn Pattern.posix(p: Pattern, name: [u8]) -> Vec<(u32, u32)> fails { Bad } {
+fn Pattern.posix(p: Pattern, name: [u8]) -> Vec<(u32, u32)> fails { Bad } {
     let n: str = try { std.bytes.to_str(name)? } catch { std.Malformed { .. } => "" }
     if p.ucp && !p.o.plain_posix && !(p.o.plain_digit && (n == "digit" || n == "xdigit")) {
         match n {
@@ -480,10 +514,15 @@ priv fn Pattern.put_range(p: Pattern, a: u32, b: u32, mut into: Vec<(u32, u32)>)
 
 /// A class, from behind its `[`.
 fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
-    let open: str = "missing terminating ] for character class"
     if p.at < p.d.len() && (p.d[p.at] == ':' || p.d[p.at] == '.' || p.d[p.at] == '=') && posix_end(p.d, p.at) is .Some(_) {
         fail wrong(if p.d[p.at] == ':' { "POSIX named classes are supported only within a class" } else { "POSIX collating elements are not supported" })
     }
+    p.class_inside(true)?
+}
+
+/// The same where `[:` can't be meant for a named class of its own.
+fn Pattern.class_inside(mut p: Pattern, whole: bool) -> u32 fails { Bad } {
+    let open: str = "missing terminating ] for character class"
     let not: bool = false
     let c: u32 = '['
     while p.at < p.d.len() {
@@ -502,6 +541,8 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
     let wide: Vec<(u32, u32)> = []
     let named: bool = false
     let quoted: bool = false
+    let single: bool = true
+    let many: u64 = 0
     let hyphen: str = "invalid range in character class"
     loop {
         let literal: bool = quoted
@@ -552,7 +593,10 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
                 }
             }
         }
+        if skip || state == 2 { single = false }
         if literal && !skip {
+            many += 1
+            if many > 1 { single = false }
             if state == 4 { fail wrong(hyphen) }
             if state == 2 {
                 if last > c { fail wrong("range out of order in character class") }
@@ -573,7 +617,11 @@ fn Pattern.class(mut p: Pattern) -> u32 fails { Bad } {
     if state == 2 { r.push(('-', '-')) }
     // PCRE2 forgets these where all is turned round.
     if !(not && named && !p.ucp) { for x in wide { r.push(x) } }
-    p.set(r, not)
+    if whole && single && many == 1 && !not && state == 1 { return p.letter(last) }
+    let n: u32 = p.set(r, not)
+    // A single character that is left out, and a property.
+    if named || p.ucp || not && single { p.vague.push(n) }
+    n
 }
 
 /// What is wrong with a text as UTF-8, or nothing.

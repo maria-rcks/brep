@@ -60,7 +60,7 @@ priv fn packed(mut at: u64) -> u32 {
 }
 
 /// The ranges of a set of [[tables]].
-priv fn set_ranges(n: u64) -> Vec<(u32, u32)> {
+fn set_ranges(n: u64) -> Vec<(u32, u32)> {
     let at: u64 = SET_AT[n].to_u64()
     let out: Vec<(u32, u32)> = []
     let c: u32 = 0

@@ -17,8 +17,13 @@ pub fn read(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> (Pa
         else if std.bytes.starts_with(p.d[p.at..], b"(*LF)") { p.at += 5 }
         else if std.bytes.starts_with(p.d[p.at..], b"(*NO_JIT)") { p.at += 9 }
         else if std.bytes.starts_with(p.d[p.at..], b"(*CASELESS_RESTRICT)") { p.o.apart = true; p.at += 20 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*NO_AUTO_POSSESS)") { p.giving = true; p.at += 18 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*NO_DOTSTAR_ANCHOR)") { p.at += 20 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*NO_START_OPT)") { p.everywhere = true; p.at += 15 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*BSR_ANYCRLF)") { p.plain_ends = true; p.at += 14 }
+        else if std.bytes.starts_with(p.d[p.at..], b"(*BSR_UNICODE)") { p.plain_ends = false; p.at += 14 }
         else {
-            for x in ["UTF", "UTF8", "NOTEMPTY", "NOTEMPTY_ATSTART", "NO_AUTO_POSSESS", "NO_DOTSTAR_ANCHOR", "NO_START_OPT", "CR", "CRLF", "ANY", "NUL", "ANYCRLF", "BSR_ANYCRLF", "BSR_UNICODE", "TURKISH_CASING"] {
+            for x in ["UTF", "UTF8", "NOTEMPTY", "NOTEMPTY_ATSTART", "CR", "CRLF", "ANY", "NUL", "ANYCRLF", "TURKISH_CASING"] {
                 if std.bytes.starts_with(p.d[p.at + 2..], std.bytes.of_str("$x)")) { fail unknown("(*$x)") }
             }
             if std.bytes.starts_with(p.d[p.at + 2..], b"LIMIT_") { fail unknown("(*LIMIT_...)") }
@@ -98,6 +103,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
             if !ready { fail wrong("quantifier does not follow a repeatable item") }
             let of: u32 = v.row[v.row.len() - 1]
             // Looking on and on tells nothing new.
+            if p.nodes[of.to_u64()] is .Scan { .. } { if high == FOREVER { high = low + 1 } }
             if p.nodes[of.to_u64()] is .Look { behind, .. } { if high == FOREVER { high = low + 1; if behind { p.endless.push(of) } } }
             if p.nodes[of.to_u64()] is .When { cond: .Define, .. } { low = 1; high = 1 }
             let n: u32 = p.add(.Repeat { of, low, high, how: if p.o.lazy { 1 } else { 0 } })
@@ -116,7 +122,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
                 p.at += 6
                 v.row.push(p.add(.Edge { at: p.word_edge(false) }))
                 let w: u32 = p.set(p.kind('w'), false)
-                v.row.push(p.add(.Look { of: w, not: false, behind: !begins, back: if begins { [] } else { [(1, 1)] } }))
+                v.row.push(p.add(.Look { of: w, not: false, behind: !begins, loose: false, back: if begins { [] } else { [(1, 1)] } }))
                 continue
             }
             v.row.push(p.class()?)
@@ -143,7 +149,7 @@ priv fn Pattern.ways(mut p: Pattern, inner: bool, reset: bool) -> u32 fails { Ba
 }
 
 /// A character by itself.
-priv fn Pattern.letter(mut p: Pattern, c: u32) -> u32 {
+fn Pattern.letter(mut p: Pattern, c: u32) -> u32 {
     // The four that have a case on either side of ASCII.
     if p.o.fold && p.o.apart && p.utf && (c == 'k' || c == 'K' || c == 's' || c == 'S' || c == 0x17f || c == 0x212a) {
         if c >= 128 { return p.add(.Char { c, fold: false }) }
@@ -179,7 +185,8 @@ priv fn Pattern.escaped(mut p: Pattern, mut v: Level) fails { Bad } {
         return
     }
     v.ready = true
-    if k == 'C' || k == 'X' { let s: str = std.text.from_scalar(k.to_u32()); fail unknown("\\$s") }
+    if k == 'C' { fail unknown("\\C") }
+    if k == 'X' { v.row.push(p.add(.Cluster)); return }
     if k == 'N' { v.row.push(p.add(.Dot { all: false })); return }
     if k == 'R' { v.row.push(p.add(.NewLine)); return }
     if k == 'p' || k == 'P' { let (r, not) = p.property()?; v.row.push(p.set(r, not != (k == 'P'))); return }
@@ -207,6 +214,9 @@ priv fn Pattern.escaped(mut p: Pattern, mut v: Level) fails { Bad } {
     }
     let big: bool = k < 'a'
     v.row.push(p.set(p.kind(if big { k + 32 } else { k }), big))
+    if k == 'h' || k == 'v' { p.blanks.push((p.sets.len() - 1).to_u32()) }
+    if k == 's' && (!p.ucp || p.o.plain_s) { p.spaces.push((p.sets.len() - 1).to_u32()) }
+    if k == 'S' && (!p.ucp || p.o.plain_s) { p.gaps.push((p.sets.len() - 1).to_u32()) }
 }
 
 priv fn Pattern.call(mut p: Pattern, group: u32) -> u32 {
@@ -228,7 +238,7 @@ priv fn Pattern.same_named(mut p: Pattern, name: Vec<u8>) -> u32 {
 }
 
 /// The inside of a group, up to its bracket.
-priv fn Pattern.inside(mut p: Pattern, reset: bool) -> u32 fails { Bad } {
+fn Pattern.inside(mut p: Pattern, reset: bool) -> u32 fails { Bad } {
     p.depth += 1
     let n: u32 = p.ways(true, reset)?
     p.depth -= 1
@@ -243,13 +253,13 @@ priv fn Pattern.capture(mut p: Pattern) -> u32 fails { Bad } {
     p.add(.Group { of, number })
 }
 
-priv fn Pattern.look(mut p: Pattern, not: bool, behind: bool) -> u32 fails { Bad } {
+priv fn Pattern.look(mut p: Pattern, not: bool, behind: bool, loose: bool) -> u32 fails { Bad } {
     let at: u64 = p.behinds.len()
     if behind { p.behinds.push(0) }
     p.in_look += 1
     let of: u32 = p.inside(false)?
     p.in_look -= 1
-    let n: u32 = p.add(.Look { of, not, behind, back: [] })
+    let n: u32 = p.add(.Look { of, not, behind, loose, back: [] })
     if behind { p.behinds[at] = n }
     n
 }
@@ -268,13 +278,13 @@ priv fn Pattern.group(mut p: Pattern, mut v: Level) fails { Bad } {
     let c: u8 = p.d[p.at]
     v.ready = true
     if c == '>' { p.at += 1; let of: u32 = p.inside(false)?; v.row.push(p.add(.Atomic { of })); return }
-    if c == '=' || c == '!' { p.at += 1; v.row.push(p.look(c == '!', false)?); return }
-    if c == '*' { fail unknown("(?*...)") }
+    if c == '=' || c == '!' { p.at += 1; v.row.push(p.look(c == '!', false, false)?); return }
+    if c == '*' { p.at += 1; v.row.push(p.look(false, false, true)?); return }
     if c == '<' && (p.is(1, '=') || p.is(1, '!') || p.is(1, '*')) {
-        if p.is(1, '*') { fail unknown("(?<*...)") }
         let not: bool = p.is(1, '!')
+        let loose: bool = p.is(1, '*')
         p.at += 2
-        v.row.push(p.look(not, true)?)
+        v.row.push(p.look(not, true, loose)?)
         return
     }
     if c == '<' || c == '\'' { v.row.push(p.named_group(if c == '<' { '>' } else { '\'' })?); return }
@@ -304,8 +314,8 @@ priv fn Pattern.group(mut p: Pattern, mut v: Level) fails { Bad } {
         v.row.push(p.call(n))
         return
     }
-    if c == 'C' { fail unknown("(?C)") }
-    if c == '[' { fail unknown("(?[...])") }
+    if c == 'C' { p.callout()?; return }
+    if c == '[' { p.at += 1; v.row.push(p.algebra()?); return }
     if c == '(' { v.row.push(p.condition()?); return }
     if c == '|' { p.at += 1; p.resets = true; let of: u32 = p.inside(true)?; v.row.push(p.add(.Plain { of })); return }
     let kept: Options = p.o
@@ -382,25 +392,43 @@ priv fn Pattern.verb(mut p: Pattern, mut v: Level) fails { Bad } {
         p.at += 1
         v.ready = true
         match n {
-            "pla" | "positive_lookahead" => v.row.push(p.look(false, false)?),
-            "nla" | "negative_lookahead" => v.row.push(p.look(true, false)?),
-            "plb" | "positive_lookbehind" => v.row.push(p.look(false, true)?),
-            "nlb" | "negative_lookbehind" => v.row.push(p.look(true, true)?),
+            "pla" | "positive_lookahead" => v.row.push(p.look(false, false, false)?),
+            "nla" | "negative_lookahead" => v.row.push(p.look(true, false, false)?),
+            "plb" | "positive_lookbehind" => v.row.push(p.look(false, true, false)?),
+            "nlb" | "negative_lookbehind" => v.row.push(p.look(true, true, false)?),
             "atomic" => { let of: u32 = p.inside(false)?; v.row.push(p.add(.Atomic { of })) }
-            "scs" | "scan_substring" | "napla" | "naplb" | "non_atomic_positive_lookahead" | "non_atomic_positive_lookbehind" | "sr" | "asr" | "script_run" | "atomic_script_run" => fail unknown("(*$n:...)"),
+            "napla" | "non_atomic_positive_lookahead" => v.row.push(p.look(false, false, true)?),
+            "naplb" | "non_atomic_positive_lookbehind" => v.row.push(p.look(false, true, true)?),
+            "sr" | "script_run" => { let of: u32 = p.inside(false)?; v.row.push(p.add(.Run { of })) }
+            "asr" | "atomic_script_run" => { let a: u32 = p.inside(false)?; let of: u32 = p.add(.Atomic { of: a }); v.row.push(p.add(.Run { of })) }
+            "scs" | "scan_substring" => v.row.push(p.scan()?),
             _ => fail wrong(e),
         }
         return
     }
     if !p.is(0, ':') && !p.is(0, ')') { fail wrong(E_VERB) }
     match n {
-        "F" | "FAIL" => {
-            if p.is(0, ':') && !p.is(1, ')') { fail unknown("(*$n:...)") }
-            p.at += if p.is(0, ':') { 2 } else { 1 }
-            v.row.push(p.add(.Fail))
+        "F" | "FAIL" => { let _ = p.argument()?; v.row.push(p.add(.Fail)) }
+        "" | "MARK" => {
+            let .Some(name) = p.argument()? else { fail wrong("(*MARK) must have an argument") }
+            v.row.push(p.add(.Verb { kind: .Mark, name }))
         }
-        "" | "MARK" => { if p.is(0, ')') || p.is(1, ')') { fail wrong("(*MARK) must have an argument") }; fail unknown("(*$n:...)") }
-        "ACCEPT" | "COMMIT" | "PRUNE" | "SKIP" | "THEN" => fail unknown("(*$n)"),
+        "ACCEPT" => {
+            let name: Option<u32> = p.argument()?
+            p.accepts = true
+            p.verbs = true
+            let a: u32 = p.add(.Verb { kind: .Accept, name: FOREVER })
+            v.ready = true
+            if name is .Some(k) { let m: u32 = p.add(.Verb { kind: .Mark, name: k }); v.row.push(m) }
+            v.row.push(a)
+        }
+        "COMMIT" | "PRUNE" | "SKIP" | "THEN" => {
+            let name: u32 = p.argument()? ?? FOREVER
+            let kind: Verb = match n { "COMMIT" => .Commit, "PRUNE" => .Prune, "SKIP" => .Skip, _ => .Then }
+            p.verbs = true
+            p.thens = p.thens || kind is .Then
+            v.row.push(p.add(.Verb { kind, name: if kind is .Skip { name } else { FOREVER } }))
+        }
         _ => fail wrong(E_VERB),
     }
 }
@@ -415,13 +443,14 @@ priv fn Pattern.condition(mut p: Pattern) -> u32 fails { Bad } {
     let cond: Test = .Known(false)
     let define: bool = false
     if p.is(0, '?') || p.is(0, '*') {
+        // Something for a debugger may come first.
+        if p.is(0, '?') && p.is(1, 'C') { p.at += 1; p.callout()?; while p.is(0, '\\') && (p.is(1, 'E') || p.is(1, 'Q') && p.is(2, '\\') && p.is(3, 'E')) { p.at += if p.is(1, 'E') { 2 } else { 4 } }; if !p.is(0, '(') { fail wrong(E_CONDITION) }; p.at += 1 }
         let look: bool = p.left() >= 2 && (if p.is(0, '*') { p.d[p.at + 1] >= 'a' && p.d[p.at + 1] <= 'z' } else { p.is(1, '=') || p.is(1, '!') || (p.is(1, '<') && (p.is(2, '=') || p.is(2, '!'))) })
-        if p.is(1, 'C') && p.is(0, '?') { fail unknown("(?(?C)...)") }
         if !look { fail wrong(E_CONDITION) }
         let v: Level = Level {}
         p.group(mut v)?
         let n: u32 = v.row[v.row.len() - 1]
-        if !(p.nodes[n.to_u64()] is .Look { .. }) { fail wrong(E_CONDITION) }
+        if !(p.nodes[n.to_u64()] is .Look { loose: false, .. }) { fail wrong(E_CONDITION) }
         cond = .Look { node: n }
     } else {
         let from: u64 = p.at
@@ -497,6 +526,17 @@ priv fn Pattern.settle(mut p: Pattern) fails { Bad } {
         match x {
             .Number { group, .. } => if group > p.groups { fail wrong(E_REF) },
             .Wrong(msg) => fail wrong(msg),
+            .Scan { node, items } => {
+                let all: Vec<u32> = []
+                for (g, name) in items {
+                    if g > p.groups { fail wrong(E_REF) }
+                    if g > 0 { all.push(g); continue }
+                    let named: Vec<u32> = p.called(name)
+                    if named.len() == 0 { fail wrong(E_REF) }
+                    for k in named { all.push(k) }
+                }
+                if p.nodes[node.to_u64()] is .Scan { of, .. } { p.nodes[node.to_u64()] = .Scan { groups: move all, of } }
+            }
             .Named { node, name } => {
                 let g: Vec<u32> = p.called(name)
                 if g.len() == 0 { fail wrong(E_REF) }
@@ -530,7 +570,7 @@ fn Pattern.group_node(p: Pattern, number: u32) -> Option<u32> {
 
 /// Finds how far back each way of a lookbehind begins: the most and the least.
 priv fn Pattern.measure(mut p: Pattern, n: u32, within: Vec<u32>) fails { Bad } {
-    let .Look { of, not, back, .. } = p.nodes[n.to_u64()].clone() else { return }
+    let .Look { of, not, loose, back, .. } = p.nodes[n.to_u64()].clone() else { return }
     if back.len() > 0 { return }
     let ways: Vec<u32> = if p.nodes[of.to_u64()] is .Alt { of: w } { w.clone() } else { [of] }
     let all: Vec<(u32, u32)> = []
@@ -543,7 +583,7 @@ priv fn Pattern.measure(mut p: Pattern, n: u32, within: Vec<u32>) fails { Bad } 
         all.push((k, least))
     }
     if varies && most > 255 { fail wrong("branch too long in variable-length lookbehind assertion") }
-    p.nodes[n.to_u64()] = .Look { of, not, behind: true, back: move all }
+    p.nodes[n.to_u64()] = .Look { of, not, behind: true, loose, back: move all }
 }
 
 /// The lookbehinds in a lookahead, which are within the same groups.
@@ -560,7 +600,7 @@ priv fn Pattern.branch(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<(u32,
     let low: u64 = 0
     for x in row {
         // Nothing behind this counts.
-        if p.nodes[x.to_u64()] is .Fail { break }
+        if p.nodes[x.to_u64()] is .Fail | .Verb { kind: .Accept, .. } { break }
         let .Some((k, least)) = p.width(x, within)? else { return .None }
         sum += k
         low += least
@@ -592,14 +632,16 @@ priv fn Pattern.group_width(mut p: Pattern, of: u32, number: u32, within: Vec<u3
 priv fn Pattern.width(mut p: Pattern, n: u32, within: Vec<u32>) -> Option<(u64, u64)> fails { Bad } {
     match p.nodes[n.to_u64()].clone() {
         .Char { .. } | .Set { .. } | .Dot { .. } => .Some((1, 1)),
-        .Empty | .Edge { .. } | .Keep | .Fail => .Some((0, 0)),
+        .Empty | .Edge { .. } | .Keep | .Fail | .Verb { .. } => .Some((0, 0)),
+        .Cluster => .None,
+        .Scan { of, .. } => { p.measure_in(of, within)?; .Some((0, 0)) }
         .NewLine => .Some((2, 1)),
         .List { .. } | .Alt { .. } => p.level_width(n, within)?,
         .Group { of, number } => p.group_width(of, number, within)?,
-        .Plain { of } | .Atomic { of } => p.level_width(of, within)?,
+        .Plain { of } | .Atomic { of } | .Run { of } => p.level_width(of, within)?,
         .Look { of, behind, .. } => { if behind { p.measure(n, within)? } else { p.measure_in(of, within)? }; .Some((0, 0)) }
         .Repeat { of, low, high, .. } => {
-            if p.nodes[of.to_u64()] is .Look { .. } {
+            if p.nodes[of.to_u64()] is .Look { .. } | .Scan { .. } {
                 let _ = p.width(of, within)?
                 for x in p.endless { if x == of { return .None } }
                 return .Some((0, 0))
@@ -645,7 +687,7 @@ priv fn Pattern.holds(p: Pattern, at: u32, n: u32) -> bool {
     if at == n { return true }
     match p.nodes[at.to_u64()] {
         .List { of } | .Alt { of } => { for x in of { if p.holds(x, n) { return true } }; false }
-        .Repeat { of, .. } | .Group { of, .. } | .Plain { of } | .Atomic { of } | .Look { of, .. } => p.holds(of, n),
+        .Repeat { of, .. } | .Group { of, .. } | .Plain { of } | .Atomic { of } | .Look { of, .. } | .Run { of } | .Scan { of, .. } => p.holds(of, n),
         .When { cond, yes, no } => p.holds(yes, n) || p.holds(no, n) || (if cond is .Look { node } { p.holds(node, n) } else { false }),
         _ => false,
     }

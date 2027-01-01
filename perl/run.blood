@@ -13,6 +13,17 @@ priv enum K {
     Reach, There
     /// Hides what comes behind the place `a`, with the old end in `b`, and shows it again.
     Hide, Show
+    /// Behind a whole cluster; whether all since the place `a` is one script.
+    Cluster, Script
+    /// Goes to what a group of list `a` took, with the old end in `b` and the place in `c`, and back again.
+    Scan, Unscan
+    /// Back to the place `a`, with all other ways kept.
+    Come
+    /// A verb that acts when all behind it failed: `a` is 1 for COMMIT, 2 for PRUNE, 3 for SKIP, 4 for SKIP with the
+    /// name `b`, 5 for THEN. A name to skip to. The end of all, or of a call.
+    Verb, Name, Accept
+    /// Remembers how much waits: for a verb to go no further than to there. And copies one slot to another.
+    Guard, Copy
 }
 
 @derive(Copy)
@@ -67,6 +78,8 @@ pub struct Regex {
     one_try: bool = false
     /// The first operation, where it is `\b` or `\B`: 8 or 9.
     edge: u32 = 0
+    /// The set that the character before a match has to be in, or with true must not be in.
+    behind: Option<(u32, bool)> = .None
     /// Whether a match that begins later in a line could as well begin earlier, because `.*` comes first.
     spreads: bool = false
     /// The last of them, where that is another.
@@ -76,6 +89,21 @@ pub struct Regex {
     words: u32 = 0
     /// The same for `(?aW)`, which keeps to ASCII.
     plain_words: u32 = 0
+    joins: Joins = Joins {}
+    scripts: Scripts = Scripts {}
+    /// With verbs: the slots that say how far one may go back, and `(*THEN)` too.
+    verbs: bool = false
+    guard: u32 = 0
+    then: u32 = 0
+    /// While it is made: the groups that are open, with how deep in assertions, and the jumps out of those.
+    open: Vec<(u32, u32, u32)> = []
+    leaps: Vec<u64> = []
+    deep: u32 = 0
+    plain_ends: bool = false
+    /// For [[Regex.outline]], unless it has verbs.
+    source: Option<Source> = .None
+    /// Whether a run gives nothing back where PCRE2 thinks that what follows can't be in it.
+    greedy: bool = false
 }
 
 priv const S_KEEP: u64 = 0
@@ -99,7 +127,14 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
     let r: Regex = Regex { utf, cased, slots: S_GROUPS + (p.groups + 1) * 2, first: [false; 256] }
     if p.nodes[w.to_u64()] is .Set { set } { r.words = set }
     if p.nodes[plain.to_u64()] is .Set { set } { r.plain_words = set }
+    if !p.giving { r.greedy = p.hold_runs(root, [], [], 0) }
     r.sets = std.mem.take(mut p.sets)
+    r.plain_ends = p.plain_ends
+    if p.verbs { r.verbs = true; r.guard = r.slot(); r.then = r.slot() }
+    for n in p.nodes {
+        if n is .Cluster { if r.joins.rows.len() == 0 { r.joins = Joins.read(minor) } }
+        if n is .Run { .. } { if r.scripts.own.len() == 0 { r.scripts = Scripts.read() } }
+    }
     r.emit(p, root)?
     r.op(.Match, 0, 0, 0)
     let done: u64 = 0
@@ -110,6 +145,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         if !known {
             r.entries.push((g, r.here()))
             let node: u32 = if g == 0 { root } else { p.group_node(g) ?? root }
+            r.open.clear()
             r.emit(p, node)?
             r.op(.Leave, 0, 0, 0)
         }
@@ -117,9 +153,22 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
     }
     for (at, g) in r.calls { for (x, to) in r.entries { if x == g { r.ops[at.to_u64()].b = to } } }
     r.look_behind_runs()
-    if r.starts(p, root, 0) { r.choosy = false }
+    if r.verbs && p.first_unit(root, cased) is .Known(b, fold) {
+        // PCRE2 looks past verbs for the first character that has to be there.
+        r.first[b.to_u64()] = true
+        if fold { r.first[(b ^ 32).to_u64()] = true }
+    }
+    else if r.starts(p, root, 0) { r.choosy = false }
     r.fixed = p.begins(root)
     r.spreads = p.spreads(root)
+    if p.behind_first(root) is .Some((of, not)) {
+        if r.ones_of(p, of) is .Some(o) {
+            let all: Vec<(u32, u32)> = o.high.clone()
+            for c in 0..128u32 { if o.has[c.to_u64()] { all.push((c, c)) } }
+            r.sets.push(CharSet.of(all, false, 0x10ffff))
+            r.behind = .Some(((r.sets.len() - 1).to_u32(), not))
+        }
+    }
     if r.ops[0].k is .Edge && (r.ops[0].a == 8 || r.ops[0].a == 9) { r.edge = r.ops[0].a }
     let k: u64 = 0
     while r.ops[k].k is .Save { k += 1 }
@@ -128,7 +177,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         let o: One = r.ones[run.a.to_u64()]
         if o.k is .Set { r.lead = .Some((k, if o.then == NONE && o.next_byte < ANY { o.next_byte } else { ANY })) }
         r.one_try = o.k is .Set
-        for x in r.ops { if x.k is .Ref { r.one_try = false } }
+        for x in r.ops { if x.k is .Ref | .Scan { r.one_try = false } }
         // As in `(\w+) \1`: the group is the run, and the run gives nothing back.
         if k == 1 && o.then == NONE && r.ops[2].k is .Close && r.ops[3].k is .Lit && r.ops[4].k is .Ref && r.ops[4].b == 0 {
             let l: Vec<u32> = r.lists[r.ops[4].a.to_u64()].clone()
@@ -136,8 +185,18 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         }
     }
     let (must, last) = p.needed(root, utf, cased)
-    r.must = must
-    r.last = last
+    if !p.accepts { r.must = must; r.last = last }
+    if r.verbs {
+        // Where a search begins, and that it does so everywhere, can be seen then.
+        r.lead = .None
+        r.one_try = false
+        r.again = 0
+        r.spreads = false
+        r.edge = 0
+        r.behind = .None
+        if p.everywhere { r.choosy = false }
+    }
+    if !p.verbs && !p.accepts { r.source = .Some(Source { pattern: move p, root }) }
     r
 }
 
@@ -169,6 +228,92 @@ priv fn Regex.look_behind_runs(mut r: Regex) {
         r.ones[run.a.to_u64()].then = then
         r.ones[run.a.to_u64()].after = after
     }
+}
+
+/// PCRE2 takes it that `.` takes no character of `\\R`, and `\\S` none of those, of `\\h` and of `\\v`, and the other way
+/// round, so a run of one gives nothing back in front of another. But `.` and `\\s` take `\\r`, and `\\S` a space that isn't
+/// in ASCII. Whether there was such a run. `near` is what follows in the same group, which is all that counts for a lazy
+/// one.
+priv fn Pattern.hold_runs(mut p: Pattern, n: u32, next: Vec<u32>, near: Vec<u32>, depth: u64) -> bool {
+    if depth > 200 { return false }
+    let any: bool = false
+    if p.nodes[n.to_u64()] is .List { of } {
+        let row: Vec<u32> = of.clone()
+        for i in 0..row.len() {
+            let rest: Vec<u32> = row[i + 1..].to_vec()
+            let here: Vec<u32> = rest.clone()
+            for x in next { rest.push(x) }
+            for x in near { here.push(x) }
+            if p.hold_runs(row[i], rest, here, depth + 1) { any = true }
+        }
+        return any
+    }
+    if p.nodes[n.to_u64()] is .Alt { of } {
+        let ways: Vec<u32> = of.clone()
+        for k in ways { if p.hold_runs(k, next, near, depth + 1) { any = true } }
+        return any
+    }
+    // A group that is called may be followed by something else.
+    if p.nodes[n.to_u64()] is .Group { of, .. } { return p.hold_runs(of, if p.calls { [] } else { next.clone() }, [], depth + 1) }
+    if p.nodes[n.to_u64()] is .Plain { of } { return p.hold_runs(of, next, [], depth + 1) }
+    if p.nodes[n.to_u64()] is .Atomic { of } | .Look { of, .. } | .Run { of } | .Scan { of, .. } { return p.hold_runs(of, [], [], depth + 1) }
+    if p.nodes[n.to_u64()] is .When { yes, no, .. } {
+        any = p.hold_runs(yes, next, [], depth + 1)
+        return p.hold_runs(no, next, [], depth + 1) || any
+    }
+    if p.nodes[n.to_u64()] is .Repeat { of, low, high, how } {
+        let one: bool = match p.nodes[of.to_u64()] {
+            .Dot { all } => !all,
+            .NewLine => true,
+            .Set { set } => p.gaps.contains(set) || p.blanks.contains(set),
+            _ => false,
+        }
+        if !one { return p.hold_runs(of, if high == 1 { next.clone() } else { [] }, [], depth + 1) }
+        p.mistaken = false
+        if how == 2 || low == high || !p.never_in(of, if how == 0 { next.clone() } else { near.clone() }, 0) { return false }
+        // Where it is right, nothing would come of giving back.
+        if !p.mistaken { return false }
+        p.nodes[n.to_u64()] = .Repeat { of, low, high, how: 2 }
+        return true
+    }
+    false
+}
+
+/// Whether, as PCRE2 sees it, `run` takes nothing that `next` can begin with.
+priv fn Pattern.never_in(mut p: Pattern, run: u32, next: Vec<u32>, depth: u64) -> bool {
+    if next.len() == 0 || depth > 50 { return false }
+    let rest: Vec<u32> = next[1..].to_vec()
+    match p.nodes[next[0].to_u64()] {
+        .Empty | .Keep => p.never_in(run, rest, depth + 1),
+        .List { of } => { let all: Vec<u32> = of.clone(); for x in rest { all.push(x) }; p.never_in(run, all, depth + 1) }
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => { let all: Vec<u32> = [of]; for x in rest { all.push(x) }; p.never_in(run, all, depth + 1) }
+        .Alt { of } => {
+            for k in of { let all: Vec<u32> = [k]; for x in rest { all.push(x) }; if !p.never_in(run, all, depth + 1) { return false } }
+            true
+        }
+        .Repeat { of, low, .. } => p.never_in(run, [of], depth + 1) && (low > 0 || p.never_in(run, rest, depth + 1)),
+        _ => p.differs(run, next[0]),
+    }
+}
+
+priv fn Pattern.differs(mut p: Pattern, a: u32, b: u32) -> bool {
+    let ends: Vec<(u32, u32)> = [(10, 13), (0x85, 0x85), (0x2028, 0x2029)]
+    let (truly, taken) = match (p.nodes[a.to_u64()], p.nodes[b.to_u64()]) {
+        (.Dot { .. }, .NewLine) | (.NewLine, .Dot { all: false }) => (false, true),
+        (.Set { set }, .NewLine) => (p.differing(ends, set), p.gaps.contains(set)),
+        (.NewLine, .Set { set }) => (p.differing(ends, set), p.spaces.contains(set)),
+        (.NewLine, .Char { c, .. }) => (!(c >= 10 && c <= 13 || c == 0x85 || c == 0x2028 || c == 0x2029), false),
+        (.Set { set: x }, .Set { set: y }) => (p.differing(p.sets[x.to_u64()].ranges, y), p.gaps.contains(x) && p.blanks.contains(y) || p.blanks.contains(x) && p.gaps.contains(y)),
+        (.Set { set }, .Char { c, fold }) => (!fold && !p.sets[set.to_u64()].has(c), false),
+        _ => (false, false),
+    }
+    if !truly && taken { p.mistaken = true }
+    truly || taken
+}
+
+priv fn Pattern.differing(p: Pattern, a: Vec<(u32, u32)>, b: u32) -> bool {
+    for (x, y) in a { for (v, w) in p.sets[b.to_u64()].ranges { if x <= w && v <= y { return false } } }
+    true
 }
 
 /// Whether two sets have no character in common.
@@ -234,6 +379,45 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
         .Set { set } => r.op(.Set, set, 0, 0),
         .Dot { all } => r.op(if all { .All } else { .Dot }, 0, 0, 0),
         .NewLine => r.op(.NewLine, 0, 0, 0),
+        .Cluster => r.op(.Cluster, 0, 0, 0),
+        .Run { of } => { let s: u32 = r.slot(); r.op(.Mark, s, 0, 0); r.emit(p, of)?; r.op(.Script, s, 0, 0) }
+        .Scan { groups, of } => {
+            let l: u32 = r.list(groups)
+            let top: u32 = r.slot()
+            let place: u32 = r.slot()
+            r.hides = true
+            let height: u32 = r.slot()
+            r.op(.Height, height, 0, 0)
+            r.op(.Scan, l, top, place)
+            let leaps: Vec<u64> = std.mem.take(mut r.leaps)
+            r.deep += 1
+            r.emit_ways(p, of)?
+            r.deep -= 1
+            r.op(.Unscan, top, place, 0)
+            if r.leaps.len() > 0 {
+                // What accepts leaves no other way to try.
+                let over: u64 = r.ops.len()
+                r.op(.Jump, 0, 0, 0)
+                for x in r.leaps { r.ops[x].a = r.here() }
+                r.op(.Cut, height, 0, 0)
+                r.op(.Unscan, top, place, 0)
+                r.ops[over].a = r.here()
+            }
+            r.leaps = move leaps
+        }
+        .Verb { kind, name } => match kind {
+            .Mark => r.op(.Name, name, 0, 0),
+            .Commit => r.op(.Verb, 1, 0, 0),
+            .Prune => r.op(.Verb, 2, 0, 0),
+            .Skip => r.op(.Verb, if name == FOREVER { 3 } else { 4 }, name, 0),
+            .Then => r.op(.Verb, 5, 0, 0),
+            .Accept => {
+                // The groups that it stands in end here.
+                let k: u64 = r.open.len()
+                while k > 0 { k -= 1; let (slot, number, deep) = r.open[k]; if deep == r.deep { r.op(.Close, slot, S_GROUPS + number * 2, 0) } }
+                if r.deep > 0 { r.leaps.push(r.ops.len()); r.op(.Jump, 0, 0, 0) } else { r.op(.Accept, 0, 0, 0) }
+            }
+        },
         .Keep => r.op(.Keep, 0, 0, 0),
         .Edge { at } => r.op(.Edge, edge_number(at), 0, 0),
         .List { of } => {
@@ -250,35 +434,30 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
                 i += 1
             }
         }
-        .Alt { of } => {
-            let ends: Vec<u64> = []
-            for i in 0..of.len() {
-                if i + 1 == of.len() { r.emit(p, of[i])?; break }
-                let at: u64 = r.ops.len()
-                r.op(.Split, at.to_u32() + 1, 0, 0)
-                r.emit(p, of[i])?
-                ends.push(r.ops.len())
-                r.op(.Jump, 0, 0, 0)
-                r.ops[at].b = r.here()
-            }
-            for e in ends { r.ops[e].a = r.here() }
-        }
+        .Alt { .. } => r.emit_ways(p, n)?,
         .Group { of, number } => {
             // Until it ends, the group is what it was the last time.
             let open: u32 = r.slot()
             r.op(.Save, open, 0, 0)
+            r.open.push((open, number, r.deep))
             r.emit(p, of)?
+            r.open.truncate(r.open.len() - 1)
             r.op(.Close, open, S_GROUPS + number * 2, 0)
         }
         .Plain { of } => r.emit(p, of)?,
         .Atomic { of } => { let s: u32 = r.slot(); r.op(.Height, s, 0, 0); r.emit(p, of)?; r.op(.Cut, s, 0, 0) }
-        .Look { of, not, behind, back } => {
+        .Look { of, not, behind, loose, back } => {
+            let leaps: Vec<u64> = std.mem.take(mut r.leaps)
+            let shown: Option<u32> = .None
+            r.deep += 1
             let s: u32 = r.slot()
             let place: u32 = r.slot()
             r.op(.Height, s, 0, 0)
             r.op(.Mark, place, 0, 0)
             let at: u64 = r.ops.len()
-            if not { r.op(.Split, r.here() + 1, 0, 0) }
+            if not { r.op(.Split, r.here() + 1, 0, 0); if r.verbs { r.op(.Guard, r.guard, 0, 0) } }
+            let outer: u32 = if p.thens { r.slot() } else { 0 }
+            if p.thens { r.op(.Copy, outer, r.then, 0) }
             if behind {
                 let ways: Vec<u32> = if p.nodes[of.to_u64()] is .Alt { of: w } { w.clone() } else { [of] }
                 let varies: bool = false
@@ -290,6 +469,7 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
                 for i in 0..ways.len() {
                     let split: u64 = r.ops.len()
                     if i + 1 < ways.len() { r.op(.Split, split.to_u32() + 1, 0, 0) }
+                    if p.thens { r.op(.Guard, r.then, 0, 0) }
                     let (most, least) = back[i]
                     if most != least { r.op(.Reach, most, least, 0) } else if most > 0 { r.op(.Back, most, 0, 0) }
                     r.emit(p, ways[i])?
@@ -297,9 +477,21 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
                     if i + 1 < ways.len() { ends.push(r.ops.len()); r.op(.Jump, 0, 0, 0); r.ops[split].b = r.here() }
                 }
                 for e in ends { r.ops[e].a = r.here() }
-                if varies { r.op(.Show, top, 0, 0) }
-            } else { r.emit(p, of)? }
+                if varies { shown = .Some(top) }
+            } else { r.emit_ways(p, of)? }
+            if loose {
+                if shown is .Some(t) { r.op(.Show, t, 0, 0) }
+                r.op(.Come, place, 0, 0)
+            }
+            let over: u64 = r.ops.len()
+            if loose { r.op(.Jump, 0, 0, 0) }
+            for x in r.leaps { r.ops[x].a = r.here() }
+            if shown is .Some(t) { r.op(.Show, t, 0, 0) }
+            r.leaps = move leaps
+            r.deep -= 1
+            if p.thens { r.op(.Copy, r.then, outer, 0) }
             if not { r.op(.Refuse, s, 0, 0); r.ops[at].b = r.here() } else { r.op(.Return, s, place, 0) }
+            if loose { r.ops[over].a = r.here() }
         }
         .Same { groups, how } => { let l: u32 = r.list(groups); r.op(.Ref, l, how, 0) }
         .Call { group } => { r.calls.push((r.here(), group)); r.op(.Call, group, 0, 0) }
@@ -312,11 +504,16 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
                 .Look { node } => {
                     // The assertion is tried once: when it holds, the other way is gone.
                     let s: u32 = r.slot()
+                    let outer: u32 = if r.verbs { r.slot() } else { 0 }
                     r.op(.Height, s, 0, 0)
+                    if r.verbs { r.op(.Copy, outer, r.guard, 0) }
                     let at: u64 = r.ops.len()
                     r.op(.Split, at.to_u32() + 1, 0, 0)
+                    // A verb in it only says that it doesn't hold.
+                    if r.verbs { r.op(.Guard, r.guard, 0, 0) }
                     r.emit(p, node)?
                     r.op(.Cut, s, 0, 0)
+                    if r.verbs { r.op(.Copy, r.guard, outer, 0) }
                     r.emit(p, yes)?
                     let j: u64 = r.ops.len()
                     r.op(.Jump, 0, 0, 0)
@@ -338,6 +535,29 @@ priv fn Regex.emit(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
     }
 }
 
+/// The alternatives of `n`, one after the other. For `(*THEN)` each says where the next one waits.
+priv fn Regex.emit_ways(mut r: Regex, p: Pattern, n: u32) fails { Bad } {
+    let of: Vec<u32> = if p.nodes[n.to_u64()] is .Alt { of } { of.clone() } else { [n] }
+    // One way alone is no place for it to go on, but for an assertion.
+    let marks: bool = p.thens && (of.len() > 1 || r.deep > 0)
+    let outer: u32 = if marks { r.slot() } else { 0 }
+    if marks { r.op(.Copy, outer, r.then, 0) }
+    let ends: Vec<u64> = []
+    for i in 0..of.len() {
+        if marks && i + 1 == of.len() { r.op(.Guard, r.then, 0, 0) }
+        if i + 1 == of.len() { r.emit(p, of[i])?; break }
+        let at: u64 = r.ops.len()
+        r.op(.Split, at.to_u32() + 1, 0, 0)
+        if marks { r.op(.Guard, r.then, 0, 0) }
+        r.emit(p, of[i])?
+        ends.push(r.ops.len())
+        r.op(.Jump, 0, 0, 0)
+        r.ops[at].b = r.here()
+    }
+    for e in ends { r.ops[e].a = r.here() }
+    if marks { r.op(.Copy, r.then, outer, 0) }
+}
+
 priv fn edge_number(e: Edge) -> u32 {
     match e { .TextStart => 0, .TextEnd => 1, .LastLine => 2, .LineStart => 3, .LineEnd => 4, .LinesStart => 5, .LinesEnd => 6, .SearchStart => 7, .Word => 8, .NotWord => 9, .PlainWord => 10, .NotPlainWord => 11 }
 }
@@ -356,11 +576,13 @@ priv fn Regex.repeat(mut r: Regex, p: Pattern, of: u32, low: u32, high: u32, how
     // Once to see how long it gets.
     let from: u64 = r.ops.len()
     let calls: u64 = r.calls.len()
+    let leaps: u64 = r.leaps.len()
     r.emit(p, of)?
     let size: u64 = r.ops.len() - from
     let copies: u64 = (if high == FOREVER { low } else { high }).to_u64()
     r.ops.truncate(from)
     r.calls.truncate(calls)
+    r.leaps.truncate(leaps)
     if copies > 1 && size * copies > 200 {
         let count: u32 = r.slot()
         let mark: u32 = r.slot()
@@ -411,6 +633,47 @@ priv fn Regex.repeat(mut r: Regex, p: Pattern, of: u32, low: u32, high: u32, how
     if how == 2 { r.op(.Cut, hold, 0, 0) }
 }
 
+priv enum First { Open, None, Known(u8, bool) }
+
+/// The first byte of every match where that is of a plain character, as `compile_branch` of PCRE2 finds it. `.Open`
+/// when nothing is said yet.
+priv fn Pattern.first_unit(p: Pattern, n: u32, cased: bool) -> First {
+    match p.nodes[n.to_u64()] {
+        .Char { c, fold } => {
+            let b: Vec<u8> = []
+            push_char(mut b, c, p.utf)
+            let other: bool = fold && !lone(c, cased)
+            if other && (b.len() > 1 || next_case(next_case(c)) != c && cased) { return .None }
+            .Known(b[0], other)
+        }
+        .List { of } => { for k in of { let f: First = p.first_unit(k, cased); if !(f is .Open) { return f } }; .Open }
+        .Alt { of } => {
+            let all: Option<First> = .None
+            for k in of {
+                let f: First = p.first_unit(k, cased)
+                match (all, f) {
+                    (.None, _) => { all = .Some(f) }
+                    (.Some(.Known(a, x)), .Known(b, y)) => if a != b || x != y { return .None },
+                    (.Some(.Open), .Open) => {}
+                    _ => return .None,
+                }
+            }
+            all ?? .Open
+        }
+        .Repeat { of, low, .. } => {
+            let f: First = p.first_unit(of, cased)
+            // A group that says nothing may be left out and still says nothing.
+            if low == 0 && !(f is .Open) { .None } else { f }
+        }
+        .Group { of, .. } | .Plain { of } | .Atomic { of } | .Run { of } => p.first_unit(of, cased),
+        .Empty | .Fail | .Look { .. } | .Scan { .. } | .Keep => .Open,
+        .Verb { kind, .. } => if kind is .Accept { .None } else { .Open },
+        .Edge { at } => if at == .LinesStart { .None } else { .Open },
+        .When { cond, .. } => if cond is .Define { .Open } else { .None },
+        _ => .None,
+    }
+}
+
 /// Marks the bytes that `n` can begin with. True when it can take nothing, so that what follows counts too.
 priv fn Regex.starts(mut r: Regex, p: Pattern, n: u32, depth: u64) -> bool {
     if depth > 300 { r.choosy = false; return false }
@@ -422,11 +685,14 @@ priv fn Regex.starts(mut r: Regex, p: Pattern, n: u32, depth: u64) -> bool {
             false
         }
         .Set { set } => {
+            if r.verbs { for x in p.vague { if x == n { r.choosy = false; return false } } }
             for c in 0..(if r.utf { 128u64 } else { 256u64 }) { if r.sets[set.to_u64()].has(c.to_u32()) { r.first[c] = true } }
             if r.utf { for (_, b) in r.sets[set.to_u64()].ranges { if b >= 128 { for c in 0xc2..0xf5u64 { r.first[c] = true }; break } } }
             false
         }
-        .Dot { .. } | .NewLine => { r.choosy = false; false }
+        .Dot { .. } | .NewLine | .Cluster | .Verb { .. } => { r.choosy = false; false }
+        .Run { of } => r.starts(p, of, depth + 1),
+        .Scan { .. } => true,
         .List { of } => { for k in of { if !r.starts(p, k, depth + 1) { return false } }; true }
         .Alt { of } => { let e: bool = false; for k in of { if r.starts(p, k, depth + 1) { e = true } }; e }
         .Repeat { of, low, high, .. } => { if high == 0 { return true }; r.starts(p, of, depth + 1) || low == 0 }
@@ -449,12 +715,31 @@ priv fn Pattern.begins(p: Pattern, n: u32) -> bool {
     }
 }
 
+/// What the first thing in `n` is that looks behind, and whether it is for what must not be there.
+priv fn Pattern.behind_first(p: Pattern, n: u32) -> Option<(u32, bool)> {
+    match p.nodes[n.to_u64()] {
+        .List { of } => if of.len() > 0 { p.behind_first(of[0]) } else { .None },
+        .Group { of, .. } | .Plain { of } => p.behind_first(of),
+        .Look { of, not, behind, .. } => if behind && !(p.nodes[of.to_u64()] is .Cluster | .NewLine) { .Some((of, not)) } else { .None },
+        _ => .None,
+    }
+}
+
 /// Whether `.*` comes first. What a match has from a later place on it then has from an earlier one of the line too.
 priv fn Pattern.spreads(p: Pattern, n: u32) -> bool {
     match p.nodes[n.to_u64()] {
         .List { of } => of.len() > 0 && p.spreads(of[0]),
         .Plain { of } => p.spreads(of),
-        .Repeat { of, low, high, how } => low == 0 && high == FOREVER && how != 2 && p.nodes[of.to_u64()] is .Dot { .. },
+        .Group { of, number } => {
+            for k in 0..p.nodes.len() { if p.nodes[k] is .Same { groups, .. } { if groups.contains(number) { return false } } }
+            p.spreads(of)
+        }
+        .Alt { of } => { for k in of { if !p.spreads(k) { return false } }; of.len() > 0 }
+        .Repeat { of, low, high, how } => {
+            if p.nodes[of.to_u64()] is .Dot { .. } { low == 0 && high == FOREVER && how != 2 }
+            // PCRE2 says so even of a group that gives nothing back, of which it isn't true.
+            else { low > 0 && p.spreads(of) }
+        }
         _ => false,
     }
 }
@@ -503,6 +788,9 @@ priv const GIVE: u32 = 0xffff_fffe
 priv const TAKE: u32 = 0xffff_fffd
 /// A lookbehind that can begin further on, `old` more times.
 priv const NEAR: u32 = 0xffff_fffc
+/// A verb, and a name to skip to. Below these are slots.
+priv const VERB: u32 = 0xffff_fffb
+priv const NAME: u32 = 0xffff_fffa
 
 @derive(Copy)
 priv struct Frame { ret: u32, below: i64, group: u32 }
@@ -520,6 +808,18 @@ pub struct Work {
     line: u64 = 0
     /// Whether the search stands inside a character, where a lookbehind of varying length never holds.
     inside: bool = false
+    /// What a verb asks for: 1 to end, 3 to go on at `skip_to`, 4 to try once more without the first `ignored` of
+    /// those with names.
+    verdict: u8 = 0
+    skip_to: u64 = 0
+    named: u64 = 0
+    ignored: u64 = 0
+    /// Scripts of characters that came up, by their last eight bits.
+    scripts: Vec<Script> = []
+    /// Whether the lines to come are known to hold no broken character.
+    pub clean: bool = false
+    /// Whether it only matters that there is a match, not where it ends.
+    pub brief: bool = false
 }
 
 pub enum Found {

@@ -22,7 +22,7 @@ priv const MODE_TABLE_CASES: u8 = 4
 priv const MODE_TABLE_TABLE: u8 = 5
 
 @derive(Copy)
-priv struct Probe {
+struct Probe {
     at: u32
     plain: bool
     byte: u8
@@ -74,7 +74,7 @@ priv fn dup16(t: [u8; 16]) -> simd<u8, 32> {
     std.simd.u8x32.from_array(a)
 }
 
-priv fn aim_probe(p: Place, at: u32) -> Probe {
+fn aim_probe(p: Place, at: u32) -> Probe {
     let first: i32 = -1
     let count: u32 = 0
     for b in 0..256u64 {
@@ -281,6 +281,21 @@ priv fn fit(x: simd<u8, 32>, byte: simd<u8, 32>, fold: simd<u8, 32>, low: simd<u
     } else {
         x == byte
     }
+}
+
+/// The first place from `from` on with a byte of the probe, or close before one: it may stop at a byte too many.
+@overflow(wrap)
+fn Probe.next(p: Probe, d: [u8], from: u64) -> u64 {
+    let at: u64 = from
+    let byte: simd<u8, 32> = std.simd.u8x32.splat(p.byte)
+    let fold: simd<u8, 32> = std.simd.u8x32.splat(p.fold)
+    while at + 32 <= d.len {
+        let x: simd<u8, 32> = std.simd.u8x32.load_slice(d, at)
+        let m: u32 = std.simd.boolx32.bitmask(if p.plain { (x | fold) == byte } else { look(x, p.low, p.high) != std.simd.u8x32.splat(0u8) })
+        if m != 0u32 { return at + m.trailing_zeros().to_u64() }
+        at += 32
+    }
+    at
 }
 
 @inline(always)

@@ -49,6 +49,11 @@ For `grep -P` a third author, also an AI agent, read `src/pcresearch.c` of GNU g
 | `ChangeLog`, `NEWS` | from 10.43 on | what to look at |
 | `src/pcre2_compile.c` | what changed since 10.42 in `parse_regex`, `check_escape`, `read_number`, `read_repeat_counts`, `read_name`, `get_ucp`, `handle_escdsw` and the options at the start, and `get_branchlength`, `get_grouplength`, `set_lookbehind_lengths` and `check_lookbehinds` | `perl/parse.blood`, `perl/groups.blood` |
 | `src/pcre2_compile_class.c`, `src/pcre2_xclass.c`, `src/pcre2_auto_possess.c` | named classes, and why `\P{Lu}*\P{Lt}` misses matches | `perl/parse.blood`, docs |
+| `src/pcre2_auto_possess.c` | `compare_opcodes` and its table: in front of what a run gives nothing back | `Pattern.hold_runs` in `perl/run.blood` |
+| `src/pcre2_compile.c`, `src/pcre2_study.c` | `find_firstassertedcu`, `is_startline`, `set_start_bits`: where a search begins, which verbs make visible | `perl/run.blood` |
+| `src/pcre2_match.c` | the verbs, `(*ACCEPT)`, `(*scs:...)`, and how a search goes on after a verb | `perl/run.blood`, `perl/match.blood` |
+| `src/pcre2_extuni.c`, `src/pcre2_script_run.c` | what belongs to one `\X`, and what is of one script | `perl/more.blood` |
+| `src/pcre2_ucd.c`, `src/pcre2_tables.c` | the kinds of characters for `\X`, and scripts with their extensions | `perl/tables.blood` |
 | `src/pcre2_error.c` | the messages | the same |
 | `src/pcre2_ucptables.c` | the names of properties | `perl/tables.blood` |
 | the finished library | asked about every character with every property, and which ones differ in case only | `perl/tables.blood` |

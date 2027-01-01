@@ -445,7 +445,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
     let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, whole_line)?
     if odd is .Some(o) { matching.use_odd(o.clone()) }
     if table { matching.look_up(g.patterns) }
-    if regex is .Some(_) { matching.use_perl(move regex) }
+    if regex is .Some(_) { matching.use_perl(move regex, c.delimiter != 0u8) }
     Plan { settings: c, matching, rules, files }
 }
 

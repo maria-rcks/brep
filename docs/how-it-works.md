@@ -22,7 +22,8 @@ All three tools run independently. The only commands find starts are those reque
    `lines.blood` looks whole lines up in a table, for `-F -x` with two patterns or more, as in `grep -Fxf list file`.
 4. `file.blood` reads and prints like GNU grep, down to the 96 KiB pieces in which it looks for NUL bytes.
    Only a read of nothing ends a file, or an error, which is reported. A short read isn't the end: files in `/proc` come in pieces, and a disk may fail in the middle.
-   With `-P`, `perl/` does it instead: `parse.blood` and `groups.blood` read the pattern in PCRE2's order and with its messages, `run.blood` makes a program of it, and `match.blood` runs that, trying one way after the other on a stack of its own. It gives up with an error after 25 million steps back.
+   With `-P`, `perl/` does it instead: `parse.blood` and `groups.blood` read the pattern in PCRE2's order and with its messages, `run.blood` makes a program of it, and `match.blood` runs that, trying one way after the other on a stack of its own. It gives up with an error after 25 million steps back. `more.blood` has `\X`, script runs, `(*scs:...)` and the classes of `(?[...])`.
+   For more than 384 KiB, `outline.blood` writes a simpler pattern for bgrep's engine, one that every line with a match matches too: a lookbehind at the beginning and a lookahead at the end become plain text, what may be left out at either end is, and back-references take anything. Often that says the very same as the pattern, and then the engine's answer counts. Otherwise `match.blood` looks at the lines it finds. `sketch.blood` times both ways on small pieces of the text now and then and goes on with the faster one.
 5. `tree.blood` searches folders with the walk below. `parts.blood` searches files above 2 MB in parts on several threads, cut where GNU grep would begin a new read. A part doesn't know how many lines came before it, so its line numbers are filled in when it is printed.
 
 ## Many threads, one order
@@ -57,7 +58,7 @@ When the output can't be written any more, because the reader is gone or the dis
 Unsupported options, locales and expressions fail with a diagnostic. grep returns 2 and find returns 1. Neither looks for a system executable. Setting `BLOOD_TOOLS_OFF` has no effect.
 
 - grep takes all options in GNU grep's help. It rejects `-X` with a kind of awk, which isn't in the help.
-- grep -P rejects `\X`, `\C`, `(*ACCEPT)`, `(*COMMIT)`, `(*PRUNE)`, `(*SKIP)`, `(*THEN)`, `(*MARK)`, callouts, lookarounds that aren't atomic, script runs, `(*scan_substring:...)`, the classes of `(?[...])`, and options at the start other than `(*UCP)`, `(*UTF)`, `(*UTF8)`, `(*LF)`, `(*CASELESS_RESTRICT)` and `(*NO_JIT)`. The message names what it was.
+- grep -P and rg -P reject `\C`, and of the options at the start `(*CR)`, `(*CRLF)`, `(*ANY)`, `(*ANYCRLF)`, `(*NUL)`, `(*NOTEMPTY)`, `(*NOTEMPTY_ATSTART)`, `(*LIMIT_...)` and `(*TURKISH_CASING)`. The message names what it was.
 - grep rejects a pattern that isn't UTF-8, in the C locale too.
 - grep rejects a group that repeats, as in `(^a){2}` or `(\bx)+`, when it has an anchor in it and glibc has to find the match: with `-w`, `-o` or colour, and in UTF-8 also with the edge of a word or a class in the pattern. glibc misses matches there. It also rejects patterns that GNU grep reads in two ways when they have a backreference or come with `-z`, some ranges, and `\d` with `-i` in the C locale. Backreferences use a bounded search. Exceeding the work or stack limit is an error. Large pattern sets can take longer than GNU grep.
 - find accepts -H, -L and -follow with commands and deletion. These options can act on entries outside the starting tree. For linked directories the walk checks the opened directory against the target it inspected and keeps the parent open for the return trip. Commands passed to -exec resolve paths themselves. Some expressions with tests after commands fail validation.
@@ -67,6 +68,9 @@ Unsupported options, locales and expressions fail with a diagnostic. grep return
 
 - grep -P and rg -P count steps their own way. A pattern that takes very long can end with an error where the original still answers, or the other way round.
 - grep -P and rg -P, a run of `\P{Lu}` or another property that is left out, with a different one of the same kind behind it, as in `\P{Lu}*\P{Lt}`: PCRE2 10.46 never lets that run give anything back, and so misses matches. Here they are found.
+- grep -P, a verb behind a repeat at the beginning, as in `.+?(*PRUNE)x` or `\w+(*SKIP)x`: GNU grep uses PCRE2's JIT, which then passes over some places where a match could begin. Here they are tried, as PCRE2 does without the JIT.
+- grep -P and rg -P, `(?[...])` in a pattern with a lookbehind, or with `-w`: PCRE2 10.46 ends with an internal error. Here it works, but for `(?[...])` within the lookbehind, which is an error in both.
+- grep -P and rg -P, a pattern with two mistakes: which of them is reported can differ.
 - rg -P, with `-o`: a `\b` alone can count one place more or less beside broken UTF-8.
 
 - grep, `-m` with a number below 0: that means no limit, and here it does with `-v` as well. GNU grep 3.11 then prints a part of the lines, as context.

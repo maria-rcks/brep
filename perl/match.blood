@@ -7,7 +7,7 @@ priv const MOST_LATER: u64 = 20_000_000
 priv const MOST_FRAMES: u64 = 100_000
 
 @inline
-priv fn char_of(d: [u8], at: u64, utf: bool) -> (u32, u64) {
+fn char_of(d: [u8], at: u64, utf: bool) -> (u32, u64) {
     let c: u8 = d[at]
     if c < 128 || !utf { return (c.to_u32(), 1) }
     char_at(d, at)
@@ -15,7 +15,7 @@ priv fn char_of(d: [u8], at: u64, utf: bool) -> (u32, u64) {
 
 /// The start of the character before `at`.
 @inline
-priv fn before(d: [u8], at: u64, utf: bool) -> u64 {
+fn before(d: [u8], at: u64, utf: bool) -> u64 {
     let i: u64 = at - 1
     if utf { while i > 0 && d[i] & 0xc0 == 0x80 { i -= 1 } }
     i
@@ -41,7 +41,7 @@ priv fn Work.undo(mut w: Work, x: Later) {
 /// Forgets the ways above `height`, but not the values to put back.
 priv fn Work.cut(mut w: Work, height: u64) {
     let k: u64 = height
-    for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < NEAR { w.stack[k] = x; k += 1 } }
+    for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < NAME { w.stack[k] = x; k += 1 } }
     w.stack.truncate(k)
 }
 
@@ -87,6 +87,10 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                     if op.b == 1 { least = s + char_of(d, s, utf).1 }
                     many = 1
                     s = if o.k is .All { d.len } else if o.k is .Dot { std.bytes.find_byte(d, s, d.len, '\n') } else { w.lead_end }
+                }
+                else if w.brief && op.b <= 1 && o.k is .Set && r.ops[next].k is .Match {
+                    if op.b == 1 && s < d.len { let (c, n) = char_of(d, s, utf); if r.sets[o.set.to_u64()].has(c) { s += n; many = 1 } }
+                    least = s
                 }
                 else if op.c == FOREVER && op.b <= 1 && o.k is .Set {
                     if op.b == 1 && s < d.len { least = s + char_of(d, s, utf).1 }
@@ -142,7 +146,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 while w.stack.len() > h {
                     let x: Later = w.stack[w.stack.len() - 1]
                     w.stack.truncate(w.stack.len() - 1)
-                    if x.slot < NEAR { w.undo(x) }
+                    if x.slot < NAME { w.undo(x) }
                 }
                 ok = false
             }
@@ -158,6 +162,37 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
             }
             .Hide => if w.inside { ok = false } else { w.set(op.b, w.slots[S_TOP]); w.set(S_TOP.to_u32(), w.slots[op.a.to_u64()]); d = whole[..w.slots[S_TOP].to_u64()] }
             .Show => { w.set(S_TOP.to_u32(), w.slots[op.a.to_u64()]); d = whole[..w.slots[S_TOP].to_u64()] }
+            .Cluster => { if s < d.len { s = r.joins.end(d, s, utf) } else { ok = false } }
+            .Script => ok = r.scripts.is_run(mut w.scripts, d, w.slots[op.a.to_u64()].to_u64(), s, utf),
+            .Scan => {
+                let group: Option<u32> = .None
+                for g in r.lists[op.a.to_u64()] { if w.is_set(g) { group = .Some(g); break } }
+                if group is .Some(g) {
+                    w.set(op.b, w.slots[S_TOP])
+                    w.set(op.c, s.to_i64())
+                    w.set(S_TOP.to_u32(), w.slots[(S_GROUPS + g * 2 + 1).to_u64()])
+                    s = w.slots[(S_GROUPS + g * 2).to_u64()].to_u64()
+                    d = whole[..w.slots[S_TOP].to_u64()]
+                    // A `\K` can have put the end before the beginning.
+                    if s > d.len { ok = false }
+                } else { ok = false }
+            }
+            .Unscan => { w.set(S_TOP.to_u32(), w.slots[op.a.to_u64()]); d = whole[..w.slots[S_TOP].to_u64()]; s = w.slots[op.b.to_u64()].to_u64() }
+            .Come => s = w.slots[op.a.to_u64()].to_u64(),
+            .Copy => w.set(op.a, w.slots[op.b.to_u64()]),
+            .Guard => { let h: i64 = w.stack.len().to_i64(); w.set(op.a, h) }
+            .Name => w.stack.push(Later { slot: NAME, pc: op.a, pos: s, old: 0 }),
+            .Verb => {
+                let on: bool = true
+                if op.a == 4 { w.named += 1; on = w.named > w.ignored }
+                let limit: i64 = if op.a == 5 { std.num.max(w.slots[r.then.to_u64()], w.slots[r.guard.to_u64()]) } else { w.slots[r.guard.to_u64()] }
+                if on { w.stack.push(Later { slot: VERB, pc: pc.to_u32(), pos: s, old: limit }) }
+            }
+            .Accept => {
+                if w.slots[S_FRAME] < 0 { return .At { from: w.slots[S_KEEP].to_u64(), to: s } }
+                w.cut(w.slots[r.guard.to_u64()].to_u64())
+                next = r.leave(mut w)
+            }
             .There => ok = s.to_i64() == w.slots[op.a.to_u64()],
             .Edge => {
                 ok = match op.a {
@@ -165,9 +200,9 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                     1 => s == d.len,
                     2 => s == d.len || (s + 1 == d.len && d[s] == '\n'),
                     3 => s == 0 && begins,
-                    4 => s == d.len && (ends || d.len < whole.len),
+                    4 => s == d.len && ends,
                     5 => (s == 0 && begins) || (s > 0 && s < d.len && d[s - 1] == '\n'),
-                    6 => if s < d.len { d[s] == '\n' } else { ends || d.len < whole.len },
+                    6 => if s < d.len { d[s] == '\n' } else { ends },
                     7 => s == search,
                     10 | 11 => ((s > 0 && r.plain_word_at(d, before(d, s, utf))) != r.plain_word_at(d, s)) == (op.a == 10),
                     _ => ((s > 0 && r.word_at(d, before(d, s, utf))) != r.word_at(d, s)) == (op.a == 8),
@@ -178,7 +213,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 if s >= d.len { ok = false } else {
                     let (c, n) = char_of(d, s, utf)
                     if c == 13 && s + 1 < d.len && d[s + 1] == '\n' { s += 2 }
-                    else if (c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 { s += n } else { ok = false }
+                    else if c == 10 || c == 13 || !r.plain_ends && ((c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029) { s += n } else { ok = false }
                 }
             }
             .Ref => {
@@ -223,17 +258,11 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 for i in 0..w.slots.len() { w.saved.push(w.slots[i]) }
                 w.set(S_FRAME.to_u32(), n)
                 w.set(S_COUNT.to_u32(), n + 1)
+                // No verb in it reaches further back than here.
+                if r.verbs { let h: i64 = w.stack.len().to_i64(); w.set(r.guard, h); w.set(r.then, h) }
                 next = op.b.to_u64()
             }
-            .Leave => {
-                let f: u64 = w.slots[S_FRAME].to_u64()
-                let frame: Frame = w.frames[f]
-                // Groups are again what they were before the call.
-                let at: u64 = f * w.slots.len()
-                for i in S_GROUPS.to_u64()..w.slots.len() { let v: i64 = w.saved[at + i]; if w.slots[i] != v { w.set(i.to_u32(), v) } }
-                w.set(S_FRAME.to_u32(), frame.below)
-                next = frame.ret.to_u64()
-            }
+            .Leave => next = r.leave(mut w),
             .Keep => w.set(S_KEEP.to_u32(), s.to_i64()),
             .Fail => ok = false,
             .Match => return .At { from: w.slots[S_KEEP].to_u64(), to: s },
@@ -248,7 +277,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
             let n: u64 = w.stack.len()
             if n == 0 { return .None }
             let x: Later = w.stack[n - 1]
-            if x.slot < NEAR { w.stack.truncate(n - 1); w.undo(x); continue }
+            if x.slot < NAME { w.stack.truncate(n - 1); w.undo(x); continue }
             if r.hides { d = whole[..w.slots[S_TOP].to_u64()] }
             w.steps += 1
             if w.steps > MOST_STEPS { return .Steps }
@@ -257,6 +286,13 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 s = x.pos
                 pc = x.pc.to_u64()
                 break
+            }
+            if x.slot == NAME { w.stack.truncate(n - 1); continue }
+            if x.slot == VERB {
+                w.stack.truncate(n - 1)
+                if !r.act(mut w, x) { return .None }
+                if r.hides { d = whole[..w.slots[S_TOP].to_u64()] }
+                continue
             }
             if x.slot == NEAR {
                 s = x.pos + char_of(d, x.pos, utf).1
@@ -298,6 +334,43 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
     }
 }
 
+/// The end of a call: where it goes on.
+priv fn Regex.leave(r: Regex, mut w: Work) -> u64 {
+    let f: u64 = w.slots[S_FRAME].to_u64()
+    let frame: Frame = w.frames[f]
+    // Groups are again what they were before the call.
+    let at: u64 = f * w.slots.len()
+    for i in S_GROUPS.to_u64()..w.slots.len() { let v: i64 = w.saved[at + i]; if w.slots[i] != v { w.set(i.to_u32(), v) } }
+    w.set(S_FRAME.to_u32(), frame.below)
+    frame.ret.to_u64()
+}
+
+/// All behind a verb failed. Goes back as far as it asks, and says whether other ways are left to try there.
+priv fn Regex.act(r: Regex, mut w: Work, x: Later) -> bool {
+    let op: Op = r.ops[x.pc.to_u64()]
+    let kind: u32 = op.a
+    let to: u64 = x.pos
+    if kind == 4 {
+        // The last place with that name, if one is this side of the limit.
+        let k: u64 = w.stack.len()
+        let low: u64 = if x.old < 0 { 0 } else { x.old.to_u64() }
+        while k > low {
+            k -= 1
+            if w.stack[k].slot == NAME && w.stack[k].pc == op.b { kind = 3; to = w.stack[k].pos; break }
+        }
+    }
+    let limit: u64 = if x.old < 0 { 0 } else { x.old.to_u64() }
+    while w.stack.len() > limit {
+        let y: Later = w.stack[w.stack.len() - 1]
+        w.stack.truncate(w.stack.len() - 1)
+        if y.slot < NAME { w.undo(y) }
+    }
+    if x.old >= 0 { return true }
+    w.verdict = kind.to_u8()
+    w.skip_to = to
+    false
+}
+
 priv fn Work.is_set(w: Work, group: u32) -> bool {
     let k: u64 = (S_GROUPS + group * 2).to_u64()
     w.slots[k] >= 0 && w.slots[k + 1] >= 0
@@ -314,11 +387,12 @@ priv fn twins(a: u32, b: u32, utf: bool) -> bool {
 /// Behind the last character in a row from `at` on that is in the set.
 priv fn Regex.run_end(r: Regex, set: u32, d: [u8], at: u64) -> u64 {
     let s: CharSet = r.sets[set.to_u64()]
+    let low: [u64; 4] = s.low
     let i: u64 = at
     while i < d.len {
         let b: u8 = d[i]
         if b < 128 || !r.utf {
-            if (s.low[(b >> 6).to_u64()] >> (b & 63).to_u64()) & 1 == 0 { return i }
+            if (low[(b >> 6).to_u64()] >> (b & 63).to_u64()) & 1 == 0 { return i }
             i += 1
         } else {
             let (c, n) = char_at(d, i)
@@ -336,6 +410,7 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
     if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
     if r.must.len() > 0 && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
     if r.last.len() > 0 && std.bytes.find(d, from, d.len, r.last) == d.len { return .None }
+    if r.verbs { return r.exec_verbs(mut w, d, from, begins, ends) }
     let at: u64 = from
     loop {
         if r.choosy {
@@ -366,6 +441,15 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
             if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
             continue
         }
+        if r.behind is .Some((set, not)) {
+            let there: bool = at > 0 && r.sets[set.to_u64()].has(char_of(d, before(d, at, r.utf), r.utf).0)
+            if there == not {
+                if r.fixed || at >= d.len { return .None }
+                at += 1
+                if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+                continue
+            }
+        }
         match r.run(mut w, d, at, from, begins, ends) {
             .None => {}
             x => return x,
@@ -376,6 +460,31 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
             at = std.bytes.find_byte(d, at, d.len, '\n')
             if at == d.len { return .None }
         }
+        at += 1
+        if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
+    }
+}
+
+/// The same with verbs, which have a say in where to go on.
+priv fn Regex.exec_verbs(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends: bool) -> Found {
+    let at: u64 = from
+    w.ignored = 0
+    loop {
+        if r.choosy {
+            while at < d.len && !r.first[d[at].to_u64()] { at += 1 }
+            if at == d.len { return .None }
+        }
+        w.verdict = 0
+        w.named = 0
+        match r.run(mut w, d, at, from, begins, ends) {
+            .None => {}
+            x => return x,
+        }
+        if w.verdict == 1 { return .None }
+        if w.verdict == 4 { w.ignored = w.named; continue }
+        if w.verdict == 3 && w.skip_to > at { at = w.skip_to; if r.fixed { return .None }; continue }
+        w.ignored = 0
+        if r.fixed || at >= d.len { return .None }
         at += 1
         if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
     }
@@ -395,6 +504,7 @@ priv fn broken(d: [u8]) -> u64 {
 /// and what follows is a text of its own, but not the beginning of a line. The first call for a line has to be with
 /// 0, because what that finds out is kept.
 pub fn Regex.search(r: Regex, mut w: Work, line: [u8], from: u64) -> Found {
+    if w.clean { return r.exec(mut w, line, from, from == 0, true) }
     if from == 0 { w.line = std.u64.MAX }
     r.search_on(mut w, line, from, from == 0)
 }

@@ -1,0 +1,389 @@
+/// Syntax of PCRE2 beyond Perl's everyday part: classes with operators, scanning what a group took, callouts, and the
+/// tables behind `\X` and script runs.
+namespace perl
+
+/// The text behind the name of a verb, up to its bracket and past it. None without any. `at` is behind the name.
+fn Pattern.argument(mut p: Pattern) -> Option<u32> fails { Bad } {
+    if p.is(0, ':') && p.is(1, ')') { p.at += 1 }
+    if p.is(0, ')') { p.at += 1; return .None }
+    p.at += 1
+    let from: u64 = p.at
+    while p.at < p.d.len() && p.d[p.at] != ')' { p.at += 1 }
+    if p.at >= p.d.len() { fail wrong("(*VERB) not recognized or malformed") }
+    if p.at - from > 255 { fail wrong("name is too long in (*MARK), (*PRUNE), (*SKIP), or (*THEN)") }
+    let name: Vec<u8> = p.d[from..p.at].to_vec()
+    p.at += 1
+    for i in 0..p.marks.len() { if same(p.marks[i], name) { return .Some(i.to_u32()) } }
+    p.marks.push(move name)
+    .Some((p.marks.len() - 1).to_u32())
+}
+
+/// `(?C...)`, which asks a program around PCRE2. There is none, so it is only read. `at` is at the C.
+fn Pattern.callout(mut p: Pattern) fails { Bad } {
+    p.at += 1
+    if p.at >= p.d.len() { fail wrong("missing closing parenthesis") }
+    let c: u8 = p.d[p.at]
+    if c != ')' && !digit(c) {
+        let close: u8 = match c { '`' | '\'' | '"' | '^' | '%' | '#' | '$' => c, '{' => '}', _ => 0 }
+        if close == 0 { fail wrong("unrecognized string delimiter follows (?C") }
+        loop {
+            p.at += 1
+            if p.at >= p.d.len() { fail wrong("missing terminating delimiter for callout with string argument") }
+            // Twice is once, and no end.
+            if p.d[p.at] == close { p.at += 1; if !p.is(0, close) { break } }
+        }
+    } else {
+        let n: u32 = 0
+        while p.at < p.d.len() && digit(p.d[p.at]) { n = n * 10 + (p.d[p.at] - '0').to_u32(); p.at += 1; if n > 255 { fail wrong("number after (?C is greater than 255") } }
+    }
+    if !p.is(0, ')') { fail wrong("closing parenthesis for (?C expected") }
+    p.at += 1
+}
+
+/// `(*scs:(1,'name')...)`, from behind the colon.
+fn Pattern.scan(mut p: Pattern) -> u32 fails { Bad } {
+    let closing: str = "missing closing parenthesis"
+    if p.at >= p.d.len() { fail wrong(closing) }
+    if !p.is(0, '(') { fail wrong(E_REF) }
+    p.at += 1
+    let items: Vec<(u32, Vec<u8>)> = []
+    loop {
+        if p.number(true, 65535, "subpattern number is too big")? is .Some(n) {
+            if n == 0 { fail wrong(E_REF) }
+            items.push((n, []))
+        } else {
+            if p.at >= p.d.len() { fail wrong(closing) }
+            let open: u8 = p.d[p.at]
+            if open != '<' && open != '\'' { fail wrong(E_REF) }
+            items.push((0, p.name(if open == '<' { '>' } else { open })?))
+        }
+        if p.at >= p.d.len() { fail wrong(closing) }
+        if p.is(0, ')') { break }
+        if !p.is(0, ',') { fail wrong("missing closing parenthesis for condition") }
+        p.at += 1
+    }
+    p.at += 1
+    let node: u32 = p.add(.Empty)
+    p.late.push(.Scan { node, items: move items })
+    p.in_look += 1
+    let of: u32 = p.inside(false)?
+    p.in_look -= 1
+    p.nodes[node.to_u64()] = .Scan { groups: [], of }
+    node
+}
+
+/// A part of `(?[...])`.
+priv enum Term { Set(Vec<(u32, u32)>), Sign(u8) }
+
+/// `(?[...])`, from behind its square bracket. The order of the checks is that of `parse_regex`.
+fn Pattern.algebra(mut p: Pattern) -> u32 fails { Bad } {
+    let given: str = "unexpected expression in extended character class (no preceding operator)"
+    let strange: str = "unexpected character in (?[...]) extended character class"
+    let closing: str = "missing closing parenthesis"
+    let terms: Vec<Term> = []
+    let depth: u64 = 0
+    // What came last: 0 for nothing, 1 for something to work on, 2 for an operator.
+    let state: u8 = 0
+    let quoted: bool = false
+    let alone: Option<u32> = .None
+    loop {
+        if p.at >= p.d.len() { fail wrong("missing terminating ] for character class") }
+        let c: u32 = p.next()
+        if quoted {
+            if c == '\\' && p.is(0, 'E') { quoted = false; p.at += 1; continue }
+            fail wrong(strange)
+        }
+        if c == ' ' || c == 9 { continue }
+        if c == '[' && p.left() >= 3 && (p.is(0, ':') || p.is(0, '.') || p.is(0, '=')) && posix_end(p.d, p.at) is .Some(end) {
+            if state == 1 { fail wrong(given) }
+            if !p.is(0, ':') { fail wrong("POSIX collating elements are not supported") }
+            p.at += 1
+            let other: bool = p.is(0, '^')
+            if other { p.at += 1 }
+            let name: Vec<u8> = p.d[p.at..end].to_vec()
+            let set: Vec<(u32, u32)> = p.posix(name)?
+            terms.push(.Set(if other { others(set, p.top()) } else { move set }))
+            p.at = end + 2
+            state = 1
+            continue
+        }
+        if c == '[' || c == '(' {
+            if state == 1 { fail wrong(given) }
+            if depth >= 14 { fail wrong("extended character class nesting is too deep") }
+            if c == '(' {
+                if p.at >= p.d.len() { fail wrong(closing) }
+                terms.push(.Sign('('))
+                depth += 1
+                state = 0
+                continue
+            }
+            // An ordinary class, but that blanks don't count.
+            let kept: bool = p.o.more
+            p.o.more = true
+            let n: u32 = p.class_inside(false)?
+            p.o.more = kept
+            if p.nodes[n.to_u64()] is .Set { set } { terms.push(.Set(p.sets[set.to_u64()].ranges.clone())) }
+            state = 1
+            continue
+        }
+        if c == ']' || c == ')' {
+            if c == ']' && depth != 0 { fail wrong(closing) }
+            if c == ')' && depth == 0 { fail wrong("unmatched closing parenthesis") }
+            if state == 2 { fail wrong("expected operand after operator in extended character class") }
+            if state == 0 { fail wrong("empty expression in extended character class") }
+            state = 1
+            if c == ')' { terms.push(.Sign(')')); depth -= 1; continue }
+            if !p.is(0, ')') { fail wrong("terminating ] with no following closing parenthesis in (?[...]") }
+            p.at += 1
+            break
+        }
+        if c == '+' || c == '|' || c == '-' || c == '&' || c == '^' {
+            if state != 1 { fail wrong("unexpected operator in extended character class (no preceding operand)") }
+            terms.push(.Sign(if c == '+' { '|' } else { c.to_u8() }))
+            state = 2
+            continue
+        }
+        if c == '!' {
+            if state == 1 { fail wrong(given) }
+            terms.push(.Sign('!'))
+            state = 2
+            continue
+        }
+        if c != '\\' { fail wrong(strange) }
+        let set: Vec<(u32, u32)> = []
+        match p.escape(true)? {
+            .Char(x) => { alone = .Some(x); set.push((x, x)); if p.o.fold { add_cases(x, x, p.utf || p.ucp, p.o.apart, mut set) } }
+            .Group(_) => {}
+            .Kind(k) => {
+                let bad: str = "escape sequence is invalid in character class"
+                if k == 'Q' { quoted = true; continue }
+                if k == 'E' { continue }
+                if k == 'b' || k == 'k' { let x: u32 = if k == 'b' { 8 } else { 'k' }; set.push((x, x)); if p.o.fold { add_cases(x, x, p.utf || p.ucp, p.o.apart, mut set) } }
+                else if k == 'N' { fail wrong("\\N is not supported in a class") }
+                else if k == 'p' || k == 'P' { let (r, other) = p.property()?; set = if other != (k == 'P') { others(r, 0x10ffff) } else { r.clone() } }
+                else if k == 'd' || k == 's' || k == 'w' || k == 'h' || k == 'v' { set = p.kind(k) }
+                else if k == 'D' || k == 'S' || k == 'W' || k == 'H' || k == 'V' { set = others(p.kind(k + 32), p.top()) }
+                else { fail wrong(bad) }
+            }
+        }
+        if state == 1 { fail wrong(given) }
+        terms.push(.Set(move set))
+        state = 1
+    }
+    // One character by itself is only that.
+    if terms.len() == 1 && alone is .Some(x) { return p.letter(x) }
+    let at: u64 = 0
+    let n: u32 = p.set(p.sum(terms, mut at), false)
+    p.vague.push(n)
+    n
+}
+
+/// `|`, `-` and `^`, from the left.
+priv fn Pattern.sum(p: Pattern, terms: Vec<Term>, mut at: u64) -> Vec<(u32, u32)> {
+    let a: Vec<(u32, u32)> = p.product(terms, mut at)
+    while at < terms.len() {
+        let .Sign(c) = terms[at] else { break }
+        if c == ')' { break }
+        at += 1
+        let b: Vec<(u32, u32)> = p.product(terms, mut at)
+        a = if c == '|' { either(a, b) } else if c == '-' { p.common(a, others(b, p.top())) } else { either(p.common(a, others(b, p.top())), p.common(b, others(a, p.top()))) }
+    }
+    a
+}
+
+/// `&`, which binds more.
+priv fn Pattern.product(p: Pattern, terms: Vec<Term>, mut at: u64) -> Vec<(u32, u32)> {
+    let a: Vec<(u32, u32)> = p.factor(terms, mut at)
+    while at < terms.len() {
+        let .Sign(c) = terms[at] else { break }
+        if c != '&' { break }
+        at += 1
+        a = p.common(a, p.factor(terms, mut at))
+    }
+    a
+}
+
+priv fn Pattern.factor(p: Pattern, terms: Vec<Term>, mut at: u64) -> Vec<(u32, u32)> {
+    let not: bool = false
+    while at < terms.len() {
+        let .Sign(c) = terms[at] else { break }
+        if c != '!' { break }
+        not = !not
+        at += 1
+    }
+    let r: Vec<(u32, u32)> = []
+    if at < terms.len() {
+        match terms[at] {
+            .Set(s) => { r = s.clone(); at += 1 }
+            .Sign(_) => { at += 1; r = p.sum(terms, mut at); at += 1 }
+        }
+    }
+    if not { others(r, p.top()) } else { r }
+}
+
+priv fn either(a: Vec<(u32, u32)>, b: Vec<(u32, u32)>) -> Vec<(u32, u32)> { let r: Vec<(u32, u32)> = a.clone(); for x in b { r.push(x) }; r }
+priv fn Pattern.common(p: Pattern, a: Vec<(u32, u32)>, b: Vec<(u32, u32)>) -> Vec<(u32, u32)> { others(either(others(a, p.top()), others(b, p.top())), p.top()) }
+
+// `\X`
+
+priv const L_CR: u8 = 0
+priv const L_EXTEND: u8 = 3
+priv const L_FLAG: u8 = 11
+priv const L_OTHER: u8 = 12
+priv const L_ZWJ: u8 = 13
+priv const L_PICTURE: u8 = 14
+
+/// Which kinds of characters stay with one of the kind before them, a bit each.
+priv const STAYS: [u16; 15] = [0x0002, 0x0000, 0x0000, 0x2028, 0x3ff8, 0x2028, 0x26e8, 0x21a8, 0x2128, 0x21a8, 0x2128, 0x0800, 0x2028, 0x6028, 0x2028]
+
+/// From which character to which, and their kind.
+/// `chains` is for the 10.45 in ripgrep 16, which takes any number of flags together.
+pub struct Joins { rows: Vec<(u32, u32, u8)> = [], chains: bool = false }
+
+pub fn Joins.read(minor: u32) -> Joins {
+    let j: Joins = Joins { chains: minor == 45 }
+    let at: u64 = 0
+    let last: u32 = 0
+    for _ in 0..JOIN_ROWS {
+        let from: u32 = last + unpacked(mut at)
+        last = from + unpacked(mut at)
+        j.rows.push((from, last, JOINS[at]))
+        at += 1
+    }
+    j
+}
+
+priv fn unpacked(mut at: u64) -> u32 {
+    let r: u32 = 0
+    let s: u32 = 0
+    loop {
+        let b: u8 = JOINS[at]
+        at += 1
+        r |= (b & 127).to_u32() << s
+        if b < 128 { return r }
+        s += 7
+    }
+}
+
+priv fn Joins.kind(j: Joins, c: u32) -> u8 {
+    if c >= 32 && c < 127 { return L_OTHER }
+    if c >= 0xac00 && c <= 0xd7a3 { return if (c - 0xac00) % 28 == 0 { 9 } else { 10 } }
+    let lo: u64 = 0
+    let hi: u64 = j.rows.len()
+    while lo < hi { let m: u64 = (lo + hi) / 2; if j.rows[m].1 < c { lo = m + 1 } else { hi = m } }
+    if lo < j.rows.len() && j.rows[lo].0 <= c { j.rows[lo].2 } else { L_OTHER }
+}
+
+/// Behind the cluster that begins at `at`, as `pcre2_extuni.c` finds it.
+pub fn Joins.end(j: Joins, d: [u8], at: u64, utf: bool) -> u64 {
+    let (c, n) = char_of(d, at, utf)
+    let left: u8 = j.kind(c)
+    let i: u64 = at + n
+    let joined: bool = false
+    while i < d.len {
+        let (x, k) = char_of(d, i, utf)
+        let right: u8 = j.kind(x)
+        if (STAYS[left.to_u64()] >> right.to_u16()) & 1 == 0 { break }
+        if left == L_ZWJ && right == L_PICTURE && !joined { break }
+        if left == L_FLAG && right == L_FLAG && !j.chains {
+            // Flags are pairs, counted from where they begin.
+            let b: u64 = before(d, i, utf)
+            let many: u64 = 0
+            while b > 0 { b = before(d, b, utf); if j.kind(char_of(d, b, utf).0) != L_FLAG { break }; many += 1 }
+            if many & 1 == 1 { break }
+        }
+        joined = left == L_PICTURE && right == L_ZWJ
+        if right != L_EXTEND || left != L_PICTURE { left = right }
+        i += k
+    }
+    i
+}
+
+// Script runs
+
+/// Every script with its characters, and with those that others share, and the characters that are digits.
+pub struct Scripts { own: Vec<CharSet> = [], all: Vec<CharSet> = [], common: u64 = 0, inherited: u64 = 0, unknown: u64 = 0, han: u64 = 0, hiragana: u64 = 0, katakana: u64 = 0, bopomofo: u64 = 0, hangul: u64 = 0, digits: Vec<(u32, u32)> = [] }
+
+pub fn Scripts.read() -> Scripts {
+    let s: Scripts = Scripts {}
+    let seen: Vec<u16> = []
+    for (name, all, own) in NAMES {
+        if own == 65535 { continue }
+        let k: Option<u64> = .None
+        for i in 0..seen.len() { if seen[i] == own { k = .Some(i) } }
+        if k is .None {
+            seen.push(own)
+            s.own.push(CharSet.of(set_ranges(own.to_u64()), false, 0x10ffff))
+            s.all.push(CharSet.of(set_ranges(all.to_u64()), false, 0x10ffff))
+        }
+        let i: u64 = k ?? s.own.len() - 1
+        match name { "zyyy" => s.common = i, "zinh" => s.inherited = i, "zzzz" => s.unknown = i, "hani" => s.han = i, "hira" => s.hiragana = i, "kana" => s.katakana = i, "bopo" => s.bopomofo = i, "hang" => s.hangul = i, _ => {} }
+    }
+    s.digits = property(b"nd", false, false) ?? []
+    s
+}
+
+/// What is known of a character: its script, a bit for each that it can be of, but for the common ones, and the zero of
+/// its digits.
+@derive(Copy)
+pub struct Script { c: u32 = 0xffff_ffff, script: u16 = 0, map: [u64; 3] = [0, 0, 0], digits: u32 = 0xffff_ffff }
+
+priv fn bit(map: [u64; 3], k: u64) -> bool { (map[k >> 6] >> (k & 63)) & 1 == 1 }
+
+priv fn Scripts.of(s: Scripts, mut seen: Vec<Script>, c: u32) -> Script {
+    if seen.len() == 0 { seen = Vec.filled(256, Script {}) }
+    let at: u64 = (c & 255).to_u64()
+    if seen[at].c == c { return seen[at] }
+    let x: Script = Script { c, script: s.unknown.to_u16() }
+    for k in 0..s.own.len() { if s.own[k].has(c) { x.script = k.to_u16(); break } }
+    for k in 0..s.all.len() {
+        if k != s.common && k != s.inherited && k != s.unknown && (s.all[k].has(c) || k == x.script.to_u64()) { x.map[k >> 6] |= 1u64 << (k & 63) }
+    }
+    // Digits come in tens.
+    for (a, b) in s.digits { if c >= a && c <= b { x.digits = c - (c - a) % 10 } }
+    seen[at] = x
+    x
+}
+
+/// Whether the characters from `at` up to `end` can be of one script, by `pcre2_script_run.c`.
+pub fn Scripts.is_run(s: Scripts, mut seen: Vec<Script>, d: [u8], at: u64, end: u64, utf: bool) -> bool {
+    if at >= end || at + char_of(d, at, utf).1 >= end { return true }
+    // 0 before the first letter, 1 for those in `need`, 2 for Chinese, 3 with Hiragana and Katakana, 4 with
+    // Bopomofo, 5 with Hangul.
+    let state: u8 = 0
+    let need: [u64; 3] = [0, 0, 0]
+    let digits: Option<u32> = .None
+    let i: u64 = at
+    while i < end {
+        let (c, n) = char_of(d, i, utf)
+        i += n
+        let x: Script = s.of(mut seen, c)
+        let script: u64 = x.script.to_u64()
+        if script == s.unknown { return false }
+        let general: bool = script == s.common || script == s.inherited
+        let map: [u64; 3] = x.map
+        let shared: bool = map[0] | map[1] | map[2] != 0
+        if !general || shared {
+            let next: u8 = if script == s.han { 2 } else if script == s.hiragana || script == s.katakana { 3 } else if script == s.bopomofo { 4 } else if script == s.hangul { 5 } else { 1 }
+            if state == 0 { state = next; if next == 1 { need = map } }
+            else if state == 1 {
+                let both: [u64; 3] = [need[0] & map[0], need[1] & map[1], need[2] & map[2]]
+                if both[0] | both[1] | both[2] == 0 { return false }
+                if next > 1 { state = next } else { need = both }
+            } else if state == 2 {
+                if script != s.han {
+                    let (b, h, k, g) = (bit(map, s.bopomofo), bit(map, s.hiragana), bit(map, s.katakana), bit(map, s.hangul))
+                    if !b && !h && !k && !g { return false }
+                    if b && !h && !k && !g { state = 4 } else if !b && h && k && !g { state = 3 }
+                }
+            }
+            else if state == 3 { if !bit(map, s.han) && !bit(map, s.hiragana) && !bit(map, s.katakana) { return false } }
+            else if state == 4 { if !bit(map, s.han) && !bit(map, s.bopomofo) { return false } }
+            else if !bit(map, s.han) && !bit(map, s.hangul) { return false }
+        }
+        if x.digits != std.u32.MAX {
+            if digits is .Some(y) { if y != x.digits { return false } } else { digits = .Some(x.digits) }
+        }
+    }
+    true
+}

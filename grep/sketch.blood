@@ -1,0 +1,134 @@
+/// Chooses lines for `-P` with the engine for the other patterns, which reads a block at once.
+namespace gnugrep
+
+/// What one thread has built for that: for blocks that are all ASCII, and for others.
+pub struct Sketch { read: u64 = 0,
+    /// For the bytes a match can begin with, where those are rare.
+    first: Option<Probe> = .None,
+    narrow: Side = Side {}, wide: Side = Side {} }
+
+@derive(std.Default)
+priv struct Side {
+    made: bool = false
+    /// It doesn't help.
+    idle: bool = false
+    /// Nothing can match.
+    never: bool = false
+    exact: bool = false
+    part: Vec<Part> = []
+    /// How many blocks came, and at which of them both ways are timed.
+    blocks: u64 = 0
+    next: u64 = 1
+    /// Nanoseconds and bytes, without the engine and with it.
+    time: [u64; 2] = [0, 0]
+    size: [u64; 2] = [0, 0]
+    engine: bool = false
+}
+
+priv struct Part { options: bgrep.Options, engine: bgrep.Engine }
+
+priv fn Side.make(mut s: Side, r: perl.Regex, wide: bool) {
+    s.made = true
+    s.idle = true
+    if r.outline(wide) is .Some(o) {
+        s.exact = o.exact
+        if o.text is .Some(text) {
+            let options: bgrep.Options = base_options(o.fold, !(wide && r.utf))
+            options.patterns.push(text.clone())
+            let engine: bgrep.Engine = bgrep.Engine.new(options) catch { regex.Refused { .. } => return }
+            s.part.push(Part { options: move options, engine: move engine })
+        } else { s.never = true }
+        s.idle = false
+    }
+}
+
+/// The side for `data`, with what that needs. None if it can't say anything.
+priv fn Sketch.ready(mut s: Sketch, r: perl.Regex, data: [u8]) -> Option<bool> {
+    s.read += data.len
+    if s.read < SMALL || r.source is .None { return .None }
+    if !s.narrow.made && !s.wide.made && r.choosy {
+        let p: Place = NOWHERE
+        for b in 0..256u32 { if r.first[b.to_u64()] { p.add(b) } }
+        if p.chance() < SELDOM { s.first = .Some(aim_probe(p, 0)) }
+    }
+    let wide: bool = std.bytes.find_non_ascii(data, 0, data.len) < data.len
+    if wide {
+        if !s.wide.made { s.wide.make(r, true) }
+        if s.wide.idle || r.utf && !std.bytes.is_valid_utf8(data) { return .None }
+    } else {
+        if !s.narrow.made { s.narrow.make(r, false) }
+        if s.narrow.idle { return .None }
+    }
+    .Some(wide)
+}
+
+/// Bytes that come more often than this are found as fast without looking for them.
+priv const SELDOM: f64 = 0.15
+
+/// So much of a block is read in each way to see which is faster.
+priv const SAMPLE: u64 = 24576
+
+priv fn nanoseconds() -> u64 needs { textlib.Sys } {
+    let t: textlib.TimeSpec = textlib.TimeSpec { sec: 0, nsec: 0 }
+    let _ = textlib.Sys.clock(1, mut t)
+    (t.sec * 1_000_000_000 + t.nsec).to_u64()
+}
+
+/// Behind the line that `at` is in.
+priv fn line_end(data: [u8], at: u64) -> u64 { if at >= data.len { data.len } else { std.num.min(std.bytes.find_byte(data, at, data.len, '\n') + 1, data.len) } }
+
+/// The lines of `data` with a match, or with `counting` only how many. Up to the first line that is too much.
+fn MatchWork.perl_block(mut w: MatchWork, r: perl.Regex, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
+    let wide: bool = match w.sketch.ready(r, data) { .Some(x) => x, .None => return w.perl_lines(r, data, 0, most, mut out) }
+    let s: Side = if wide { std.mem.take(mut w.sketch.wide) } else { std.mem.take(mut w.sketch.narrow) }
+    let n: u64 = s.block(mut w, r, data, most, counting, mut out)
+    if wide { w.sketch.wide = move s } else { w.sketch.narrow = move s }
+    n
+}
+
+priv fn Side.block(mut s: Side, mut w: MatchWork, r: perl.Regex, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
+    if s.never { return 0 }
+    s.blocks += 1
+    let at: u64 = 0
+    let n: u64 = 0
+    if s.blocks == s.next {
+        // What is faster depends on the text, so that is tried now and then.
+        s.next *= 2
+        for way in 0..2u64 {
+            let to: u64 = line_end(data, at + SAMPLE)
+            let from: u64 = nanoseconds()
+            n += s.piece(mut w, r, data, at, to, way == 1, most, counting, mut out)
+            s.time[way] += nanoseconds() - from
+            s.size[way] += to - at
+            at = to
+            if w.trouble != 0 || at == data.len { return n }
+            if most is .Some(k) { if out.len() >= k { return n } }
+        }
+        s.engine = s.time[1] * 1024 / s.size[1] <= s.time[0] * 1024 / s.size[0]
+    }
+    n + s.piece(mut w, r, data, at, data.len, s.engine, most, counting, mut out)
+}
+
+priv fn Side.piece(s: Side, mut w: MatchWork, r: perl.Regex, whole: [u8], at: u64, end: u64, engine: bool, most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 {
+    if !engine {
+        w.perl.clean = true
+        let n: u64 = w.perl_lines(r, whole[..end], at, most, mut out)
+        w.perl.clean = false
+        return n
+    }
+    let data: [u8] = whole[at..end]
+    if counting && s.exact { return bgrep.count_block(data, s.part[0].options, s.part[0].engine, .None) catch { std.os.Errno { .. } => 0 } }
+    let scan: bgrep.Scan = bgrep.scan_block(data, s.part[0].options, s.part[0].engine, if s.exact { most } else { .None }, false) catch { std.os.Errno { .. } => bgrep.Scan { lines: [], binary: false } }
+    let n: u64 = 0
+    for i in 0..scan.lines.len() {
+        let (from, to) = (scan.lines[i].start, scan.lines[i].full_end)
+        if !s.exact {
+            let stop: u64 = if to > from && data[to - 1] == '\n' { to - 1 } else { to }
+            if !(w.perl_find(r, data[from..stop], 0) is .Some(_)) { if w.trouble != 0 { return n }; continue }
+        }
+        n += 1
+        out.push(Hit { from: at + from, to: at + to })
+        if most is .Some(k) { if out.len() >= k { return n } }
+    }
+    n
+}

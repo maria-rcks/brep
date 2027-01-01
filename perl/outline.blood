@@ -1,0 +1,432 @@
+/// A simpler pattern that every line with a match matches too, for an engine that reads a whole block at once. Often it
+/// says the very same, and then nothing else has to look at the line.
+namespace perl
+
+/// What [[Regex.outline]] gives, in the syntax of Blood's `regex`.
+pub struct Outline {
+    /// None when nothing in such text can match.
+    text: Option<str>
+    /// Whether it finds only lines with a match.
+    exact: bool
+    /// Whether it takes letters in any case.
+    fold: bool
+}
+
+/// So long an outline is hardly faster.
+priv const MOST_OUTLINE: u64 = 300_000
+
+/// How often what is repeated in a repeat has to come before the steps PCRE2 allows can run out.
+priv const MANY: u32 = 12
+
+priv const OTHERS: u8 = 255
+
+/// What is left and right of a node: whether that is the beginning or the end of the match, and the node that follows.
+@derive(Copy)
+priv struct Around { front: bool, back: bool, next: u32 = FOREVER, looking: bool = false }
+
+priv struct Draw {
+    out: std.bytes.Bytes
+    wide: bool
+    utf: bool
+    /// Letters are written as they are, because the engine takes any case.
+    fold: bool = false
+    exact: bool = true
+    /// Saw a letter for any case, and something with letters that isn't.
+    folds: bool = false
+    sharp: bool = false
+    /// Repeats in repeats, which may take too many steps.
+    nests: Vec<u32> = []
+    /// A group that stands for this one character for now, or with [[OTHERS]] for those that aren't in ASCII.
+    bound: Option<(u32, u8)> = .None
+    hopeless: bool = false
+}
+
+/// The characters that one item takes: those of ASCII, and whether there are others.
+struct Ones { has: [bool; 128] = [false; 128], high: Vec<(u32, u32)> = [] }
+
+/// For text that is all ASCII, or with `wide` for any that is right UTF-8 (or any at all, if the pattern doesn't care).
+/// The engine has to be in its byte mode, but for `wide` and UTF-8. None when there is no saying.
+pub fn Regex.outline(r: Regex, wide: bool) -> Option<Outline> {
+    if r.source is .Some(source) {
+        let d: Draw = r.drawn(source.pattern, source.root, wide, false)
+        let fold: bool = d.folds && !d.sharp && !wide
+        if fold { d = r.drawn(source.pattern, source.root, wide, true) }
+        if d.hopeless { return .None }
+        if r.greedy { d.exact = false }
+        return .Some(Outline { text: d.text(), exact: d.exact, fold })
+    }
+    .None
+}
+
+/// The pattern as it was read.
+pub struct Source { pattern: Pattern, root: u32 }
+
+priv fn Draw.text(d: Draw) -> Option<str> { if d.out.len() == 0 { .None } else { .Some(std.bytes.to_str(d.out) catch { std.Malformed { .. } => "" }) } }
+
+priv fn Regex.drawn(r: Regex, p: Pattern, root: u32, wide: bool, fold: bool) -> Draw {
+    let d: Draw = Draw { out: std.bytes.Bytes.new(), wide, utf: r.utf, fold }
+    d.out.push_str("(?:")
+    let can: bool = r.draw(p, root, Around { front: true, back: true }, mut d, 0)
+    d.out.push_byte(')')
+    if d.hopeless { return d }
+    // Lines that could be too much are looked at as well, since GNU grep says so about them.
+    let nests: Vec<u32> = d.nests.clone()
+    let some: bool = can
+    for n in nests {
+        let from: u64 = d.out.len()
+        d.out.push_str(if some { "|(?:" } else { "(?:" })
+        if r.draw(p, n, Around { front: false, back: false }, mut d, 0) { d.out.push_str("){"); d.out.push_u64(MANY.to_u64()); d.out.push_byte('}'); some = true; d.exact = false }
+        else { d.out.truncate(from) }
+    }
+    if !some { d.out.clear() }
+    if d.out.len() > MOST_OUTLINE { d.hopeless = true }
+    d
+}
+
+/// Whether `n` is one character or another, and then which.
+fn Regex.ones_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
+    let o: Ones = Ones {}
+    match p.nodes[n.to_u64()] {
+        .Char { c, fold } => {
+            let all: Vec<(u32, u32)> = [(c, c)]
+            if fold { add_cases(c, c, r.cased, false, mut all) }
+            for (a, b) in all { for x in a..b + 1 { if x < 128 { o.has[x.to_u64()] = true } else { o.high.push((x, x)) } } }
+        }
+        .Set { set } => {
+            for c in 0..128u64 { o.has[c] = r.sets[set.to_u64()].has(c.to_u32()) }
+            for (a, b) in r.sets[set.to_u64()].ranges { if b >= 128 { o.high.push((if a < 128 { 128u32 } else { a }, b)) } }
+        }
+        .Dot { .. } | .Cluster => { o.has = [true; 128]; o.high = [(128, if r.utf { 0x10ffff } else { 255 })] }
+        .NewLine => { o.has[13] = true; if !r.plain_ends { o.has[11] = true; o.has[12] = true; o.high = if r.utf { [(0x85, 0x85), (0x2028, 0x2029)] } else { [(0x85, 0x85)] } } }
+        .Alt { of } => {
+            for k in of {
+                if r.ones_of(p, k) is .Some(x) { for c in 0..128u64 { o.has[c] = o.has[c] || x.has[c] }; for h in x.high { o.high.push(h) } } else { return .None }
+            }
+        }
+        .List { of } => return if of.len() == 1 { r.ones_of(p, of[0]) } else { .None },
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => return r.ones_of(p, of),
+        _ => return .None,
+    }
+    // No line holds one.
+    o.has[10] = false
+    .Some(o)
+}
+
+/// What `n` has to begin with, when that is plain to see.
+priv fn Regex.leads(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
+    if n == FOREVER { return .None }
+    match p.nodes[n.to_u64()] {
+        .List { of } => if of.len() == 0 { .None } else { r.leads(p, of[0]) },
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => if r.ones_of(p, of) is .Some(x) { .Some(x) } else { r.leads(p, of) },
+        .Repeat { of, low, .. } => if low == 0 { .None } else { r.leads(p, of) },
+        _ => r.ones_of(p, n),
+    }
+}
+
+priv fn apart(a: Ones, b: Ones) -> bool {
+    for c in 0..128u64 { if a.has[c] && b.has[c] { return false } }
+    for (x, y) in a.high { for (v, w) in b.high { if x <= w && v <= y { return false } } }
+    true
+}
+
+/// The run of one-character items that `n` is, if it is that.
+priv fn Regex.run_of(r: Regex, p: Pattern, n: u32) -> Option<Ones> {
+    match p.nodes[n.to_u64()] {
+        .Repeat { of, .. } => r.ones_of(p, of),
+        .List { of } => if of.len() == 1 { r.run_of(p, of[0]) } else { .None },
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => r.run_of(p, of),
+        _ => .None,
+    }
+}
+
+priv fn Draw.byte(mut d: Draw, c: u64) { d.out.push_str("\\x"); d.out.push_hex(c, 2, .Lower) }
+
+/// One of `o`, as often as `low` to `high` says.
+priv fn Draw.ones(mut d: Draw, o: Ones, low: u32, high: u32) -> bool {
+    let many: u64 = 0
+    let only: u64 = 0
+    for c in 0..128u64 { if o.has[c] { many += 1; only = c } }
+    for c in 65..91u64 { if o.has[c] != o.has[c + 32] { d.sharp = true } }
+    let high_too: bool = d.wide && o.high.len() > 0
+    if many == 0 && !high_too { return low == 0 }
+    let letter: bool = (only | 32) >= 97 && (only | 32) <= 122
+    if many == 1 && !high_too { d.byte(only) }
+    else if d.fold && many == 2 && !high_too && letter && o.has[only - 32] { d.byte(only) }
+    else {
+        d.out.push_byte('[')
+        let c: u64 = 0
+        while c < 128 {
+            if !o.has[c] { c += 1; continue }
+            let from: u64 = c
+            while c < 128 && o.has[c] { c += 1 }
+            d.byte(from)
+            if c - from > 1 { d.out.push_byte('-'); d.byte(c - 1) }
+        }
+        if high_too { for (a, b) in o.high { if d.utf && a < 0xd800 && b > 0xdfff { d.range(a, 0xd7ff); d.range(0xe000, b) } else if !d.utf || a < 0xd800 || b > 0xdfff { d.range(a, b) } } }
+        d.out.push_byte(']')
+    }
+    d.times(low, high)
+    true
+}
+
+priv fn Draw.range(mut d: Draw, a: u32, b: u32) { d.high(a); if b != a { d.out.push_byte('-'); d.high(b) } }
+
+/// A character past ASCII.
+priv fn Draw.high(mut d: Draw, c: u32) {
+    if !d.utf { d.byte(c.to_u64()); return }
+    d.out.push_str("\\x{")
+    d.out.push_hex(c.to_u64(), 4, .Lower)
+    d.out.push_byte('}')
+}
+
+priv fn Draw.times(mut d: Draw, low: u32, high: u32) {
+    if low == 1 && high == 1 { return }
+    if low == 0 && high == FOREVER { d.out.push_byte('*') }
+    else if low == 1 && high == FOREVER { d.out.push_byte('+') }
+    else if low == 0 && high == 1 { d.out.push_byte('?') }
+    else {
+        d.out.push_byte('{')
+        d.out.push_u64(low.to_u64())
+        if high != low { d.out.push_byte(','); if high != FOREVER { d.out.push_u64(high.to_u64()) } }
+        d.out.push_byte('}')
+    }
+}
+
+/// Anything at all.
+priv fn Draw.any(mut d: Draw, a: Around) { d.exact = false; if !a.front && !a.back { d.out.push_str("[^\\n]*") } }
+
+/// Writes `n`. False when it can't match, and then what it wrote is not to be used.
+priv fn Regex.draw(r: Regex, p: Pattern, n: u32, a: Around, mut d: Draw, depth: u64) -> bool {
+    if depth > 200 || d.out.len() > MOST_OUTLINE { d.hopeless = true; return true }
+    let node: Node = p.nodes[n.to_u64()]
+    match node {
+        .Empty | .Keep => true,
+        .Fail => false,
+        .Char { c, fold } => {
+            if fold {
+                d.folds = true
+                let o: Ones = r.ones_of(p, n) ?? Ones {}
+                return d.ones(o, 1, 1)
+            }
+            if c < 128 {
+                if c == 10 { return false }
+                if (c | 32) >= 97 && (c | 32) <= 122 { d.sharp = true }
+                d.byte(c.to_u64())
+                return true
+            }
+            if !d.wide { return false }
+            d.high(c)
+            true
+        }
+        .Set { .. } | .Dot { .. } | .NewLine | .Cluster => {
+            let o: Ones = r.ones_of(p, n) ?? Ones {}
+            // A cluster may be longer, but then not in ASCII.
+            let long: bool = node is .Cluster && d.wide && !a.back
+            if long { d.exact = false }
+            d.ones(o, 1, if long { FOREVER } else { 1 })
+        }
+        .List { of } => {
+            let front: bool = a.front
+            for i in 0..of.len() {
+                if r.comes_again(p, of, i, d) is .Some((number, o)) {
+                    // As in `(\\w)\\1`: the same for each character it can be.
+                    let rest: Vec<u32> = of[i..].to_vec()
+                    return r.draw_each(p, rest, number, o, Around { front, back: a.back, next: a.next, looking: a.looking }, mut d, depth)
+                }
+                let last: bool = true
+                for k in i + 1..of.len() { if !(p.nodes[of[k].to_u64()] is .Empty | .Keep) { last = false } }
+                let next: u32 = if i + 1 < of.len() { of[i + 1] } else { a.next }
+                if !r.draw(p, of[i], Around { front, back: a.back && last, next, looking: a.looking }, mut d, depth + 1) { return false }
+                // What may be left out at the beginning is, and what follows begins the match then.
+                let void: bool = match p.nodes[of[i].to_u64()] { .Empty | .Keep => true, .Repeat { low, .. } => low == 0, _ => false }
+                if !void { front = false }
+            }
+            true
+        }
+        .Alt { of } => {
+            let start: u64 = d.out.len()
+            d.out.push_str("(?:")
+            let some: bool = false
+            for k in of {
+                let from: u64 = d.out.len()
+                if some { d.out.push_byte('|') }
+                if r.draw(p, k, a, mut d, depth + 1) { some = true } else { d.out.truncate(from) }
+            }
+            d.out.push_byte(')')
+            if !some { d.out.truncate(start) }
+            some
+        }
+        .Repeat { of, low, high, how } => r.draw_repeat(p, of, low, high, how, a, mut d, depth),
+        .Group { of, number } => {
+            if d.bound is .Some((g, c)) { if g == number {
+                let o: Ones = Ones {}
+                if c == OTHERS { o.high = (r.ones_of(p, of) ?? Ones {}).high } else { o.has[c.to_u64()] = true }
+                return d.ones(o, 1, 1)
+            } }
+            r.draw(p, of, a, mut d, depth + 1)
+        }
+        .Plain { of } => r.draw(p, of, a, mut d, depth + 1),
+        .Atomic { of } => {
+            if !a.back && !(r.ones_of(p, of) is .Some(_)) {
+                // What it took it keeps, which makes no difference where what follows couldn't have been in it.
+                let free: bool = match (r.run_of(p, of), r.leads(p, a.next)) { (.Some(x), .Some(y)) => apart(x, y), _ => false }
+                if !free { d.exact = false }
+            }
+            r.draw(p, of, a, mut d, depth + 1)
+        }
+        .Run { of } => { d.exact = false; r.draw(p, of, a, mut d, depth + 1) }
+        .Look { of, not, behind, .. } => {
+            if behind && a.front || !behind && a.back {
+                let inner: Around = Around { front: a.front && behind, back: a.back && !behind, looking: a.looking || behind }
+                if !not { return r.draw(p, of, inner, mut d, depth + 1) }
+                if r.ones_of(p, of) is .Some(x) {
+                    // Either nothing is there or something else.
+                    let o: Ones = Ones { high: if r.utf { others(x.high, 0x10ffff) } else { others(x.high, 255) } }
+                    if o.high.len() > 0 && o.high[0].0 < 128 { o.high[0] = (128, o.high[0].1) }
+                    for c in 0..128u64 { o.has[c] = !x.has[c] }
+                    o.has[10] = false
+                    d.out.push_str(if behind { "(?:^|" } else { "(?:$|" })
+                    let at: u64 = d.out.len()
+                    if !d.ones(o, 1, 1) { d.out.truncate(at - 1) }
+                    d.out.push_byte(')')
+                    return true
+                }
+            }
+            d.exact = false
+            true
+        }
+        .Scan { .. } => { d.exact = false; true }
+        .Verb { .. } => { d.hopeless = true; true }
+        .Edge { at } => {
+            match at {
+                .Word | .PlainWord => if d.wide && d.utf { d.exact = false } else { d.out.push_str("\\b") },
+                .NotWord | .NotPlainWord => if d.wide && d.utf { d.exact = false } else { d.out.push_str("\\B") },
+                .LineStart | .LinesStart => d.out.push_byte('^'),
+                .TextStart | .SearchStart => d.out.push_byte('^'),
+                .LineEnd | .LinesEnd => if a.looking { d.exact = false } else { d.out.push_byte('$') },
+                .TextEnd | .LastLine => if a.looking { d.exact = false } else { d.out.push_byte('$') },
+            }
+            true
+        }
+        .Same { groups, how } => {
+            if d.bound is .Some((g, c)) {
+                if groups.len() == 1 && groups[0] == g {
+                    let o: Ones = Ones {}
+                    let letter: bool = (c | 32) >= 97 && (c | 32) <= 122
+                    if c == OTHERS {
+                        d.exact = false
+                        o.high = [(128, if r.utf { 0x10ffff } else { 255 })]
+                        if how != 0 { for x in b"kKsS" { o.has[x.to_u64()] = true } }
+                    } else {
+                        o.has[c.to_u64()] = true
+                        if how != 0 && letter { o.has[(c ^ 32).to_u64()] = true }
+                        // `ſ` and the sign for kelvin.
+                        if how != 0 && r.utf && (c | 32) == 's' { o.high = [(0x17f, 0x17f)] }
+                        if how != 0 && r.utf && (c | 32) == 'k' { o.high = [(0x212a, 0x212a)] }
+                    }
+                    return d.ones(o, 1, 1)
+                }
+            }
+            d.any(a)
+            true
+        }
+        .Call { .. } => { d.any(a); true }
+        .When { cond, yes, no } => {
+            if cond is .Define { return true }
+            d.exact = false
+            let start: u64 = d.out.len()
+            d.out.push_str("(?:")
+            let some: bool = r.draw(p, yes, a, mut d, depth + 1)
+            if !some { d.out.truncate(start + 3) }
+            let from: u64 = d.out.len()
+            if some { d.out.push_byte('|') }
+            if r.draw(p, no, a, mut d, depth + 1) { some = true } else { d.out.truncate(from) }
+            d.out.push_byte(')')
+            some
+        }
+    }
+}
+
+priv fn Regex.draw_repeat(r: Regex, p: Pattern, of: u32, low: u32, high: u32, how: u8, a: Around, mut d: Draw, depth: u64) -> bool {
+    if high == 0 { return true }
+    let one: Option<Ones> = r.ones_of(p, of)
+    if how == 2 && !a.back && low != high {
+        let free: bool = match (one, r.leads(p, a.next)) { (.Some(x), .Some(y)) => apart(x, y), _ => false }
+        if !free { d.exact = false }
+    }
+    if p.nodes[of.to_u64()] is .Char { fold, .. } { if fold { d.folds = true } }
+    // At either end of a match it need not take more than it has to.
+    let most: u32 = if a.front || a.back { low } else { high }
+    if p.nodes[of.to_u64()] is .Cluster { if d.wide { d.exact = false; most = if most == 0 { 0 } else { FOREVER } } }
+    if one is .Some(x) { if most == 0 { return true }; return d.ones(x, low, most) }
+    if high == FOREVER && p.unbounded(of, 0) { if !d.nests.contains(of) { d.nests.push(of) } }
+    if most == 0 { return true }
+    let start: u64 = d.out.len()
+    let inner: Around = Around { front: a.front && most == 1, back: a.back && most == 1, looking: a.looking }
+    d.out.push_str("(?:")
+    if !r.draw(p, of, inner, mut d, depth + 1) { d.out.truncate(start); return low == 0 }
+    d.out.push_byte(')')
+    d.times(low, most)
+    true
+}
+
+/// Whether there is a repeat in `n` that can take different lengths.
+priv fn Pattern.unbounded(p: Pattern, n: u32, depth: u64) -> bool {
+    if depth > 200 { return true }
+    match p.nodes[n.to_u64()] {
+        .Repeat { of, low, high, how } => low != high && how != 2 || p.unbounded(of, depth + 1),
+        .List { of } => { for k in of { if p.unbounded(k, depth + 1) { return true } }; false }
+        .Alt { .. } | .Call { .. } | .Same { .. } | .When { .. } => true,
+        .Group { of, .. } | .Plain { of } | .Run { of } => p.unbounded(of, depth + 1),
+        _ => false,
+    }
+}
+
+/// Whether item `i` is a group for one character that comes again behind it, and which one.
+priv fn Regex.comes_again(r: Regex, p: Pattern, of: Vec<u32>, i: u64, d: Draw) -> Option<(u32, Ones)> {
+    if p.resets || p.calls || !(d.bound is .None) { return .None }
+    if p.nodes[of[i].to_u64()] is .Group { of: inner, number } {
+        for k in i + 1..of.len() {
+            if p.recalls(of[k], number, 0) {
+                return match r.ones_of(p, inner) { .Some(o) => .Some((number, o)), .None => .None }
+            }
+        }
+    }
+    .None
+}
+
+priv fn Regex.draw_each(r: Regex, p: Pattern, of: Vec<u32>, number: u32, o: Ones, a: Around, mut d: Draw, depth: u64) -> bool {
+    let start: u64 = d.out.len()
+    let some: bool = false
+    d.out.push_str("(?:")
+    for c in 0..129u64 {
+        // The last is for all that aren't in ASCII, one of which may be another then.
+        if c < 128 && !o.has[c] || c == 128 && (!d.wide || o.high.len() == 0) { continue }
+        d.bound = .Some((number, if c < 128 { c.to_u8() } else { OTHERS }))
+        let from: u64 = d.out.len()
+        if some { d.out.push_byte('|') }
+        let can: bool = true
+        for i in 0..of.len() {
+            if !can { break }
+            let last: bool = i + 1 == of.len()
+            can = r.draw(p, of[i], Around { front: a.front && i == 0, back: a.back && last, next: if last { a.next } else { of[i + 1] }, looking: a.looking }, mut d, depth + 1)
+        }
+        if can { some = true } else { d.out.truncate(from) }
+    }
+    d.bound = .None
+    d.out.push_byte(')')
+    if !some { d.out.truncate(start) }
+    some
+}
+
+/// Whether the text of `group` comes again in `n`.
+priv fn Pattern.recalls(p: Pattern, n: u32, group: u32, depth: u64) -> bool {
+    if depth > 200 { return false }
+    match p.nodes[n.to_u64()] {
+        .Same { groups, .. } => groups.len() == 1 && groups[0] == group,
+        .List { of } | .Alt { of } => { for k in of { if p.recalls(k, group, depth + 1) { return true } }; false }
+        .Repeat { of, .. } | .Group { of, .. } | .Plain { of } | .Atomic { of } | .Look { of, .. } | .Run { of } => p.recalls(of, group, depth + 1),
+        .When { yes, no, .. } => p.recalls(yes, group, depth + 1) || p.recalls(no, group, depth + 1),
+        _ => false,
+    }
+}

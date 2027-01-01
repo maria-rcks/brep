@@ -33,7 +33,7 @@ Put grep and find in a folder that comes first on `PATH`. It runs on x86-64 and 
 
 Unsupported calls fail with a diagnostic. See [limitations and known differences](how-it-works.md#unsupported-calls).
 
-`-P` takes Perl-compatible patterns as PCRE2 10.46 reads them: `\b \d \w \s`, lazy and possessive repeats, `{,3}` and `{1, 3}`, lookahead, lookbehind of up to 255 characters even where its length varies, `\K`, named groups and back-references, atomic groups, `(?i)` and the other options, `\Q..\E`, `\x{...}`, `\p{...}`, conditions and recursion. A pattern that needs too many steps ends with GNU grep's error.
+`-P` takes Perl-compatible patterns as PCRE2 10.46 reads them: `\b \d \w \s`, lazy and possessive repeats, `{,3}` and `{1, 3}`, lookahead, lookbehind of up to 255 characters even where its length varies, `\K`, named groups and back-references, atomic groups, `(?i)` and the other options, `\Q..\E`, `\x{...}`, `\p{...}`, `\X`, conditions, recursion, script runs, `(*SKIP)` and the other verbs, `(*scs:...)` and classes with operators, `(?[...])`. A pattern that needs too many steps ends with GNU grep's error.
 
 ## rg
 
