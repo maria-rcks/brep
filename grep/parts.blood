@@ -199,7 +199,7 @@ pub fn Search.end_part(mut s: Search, c: Settings, mut o: textlib.Out, p: PartRu
         if c.count && s.show_name { c.put_name(mut count, s.name, ':') }
         let binary: std.bytes.Bytes = std.bytes.Bytes.new()
         if !c.text && !c.skip_binary && !c.quiet {
-            binary.push_str("grep: ")
+            textlib.push_me(mut binary)
             binary.push_bytes(s.name)
             binary.push_str(": binary file matches\n")
         }

@@ -347,7 +347,7 @@ priv fn read_branch(mut t: Tree, mut r: Reader, depth: u64) -> u32 fails { Defer
                     if !bare && !(tok is .Plus) { fail Defer {} }
                     // A bracket that closes would be plain text now.
                     let (after, _w) = r.peek(r.at + width)
-                    if bare && after is .Close { fail Defer {} }
+                    if after is .Close { fail Defer {} }
                     if !begun { t.warnings.push(if tok is .Star { 42u8 } else if tok is .Plus { 43u8 } else { 63u8 }) }
                     r.at += width
                     continue

@@ -375,7 +375,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
         if legacy is .Some(v) {
             if v.len() > 0 && !c.paint.explicit_match {
                 let value: str = std.bytes.to_str(v) catch { std.Malformed { .. } => fail Defer {} }
-                std.os.write_stderr("grep: warning: GREP_COLOR='$value' is deprecated; use GREP_COLORS='mt=$value'\n")
+                textlib.complain("warning: GREP_COLOR='$value' is deprecated; use GREP_COLORS='mt=$value'\n")
             }
         }
         c.group.clear()
@@ -439,7 +439,7 @@ priv fn settle(move g: Given, move c: Settings, move rules: Rules) -> Plan needs
             odd = .Some(o)
         }
         g.warn()
-        for b in tree.warnings { let s: str = if b == '{' { "{...}" } else { std.text.from_scalar(b.to_u32()) }; std.os.write_stderr("grep: warning: $s at start of expression\n") }
+        for b in tree.warnings { let s: str = if b == '{' { "{...}" } else { std.text.from_scalar(b.to_u32()) }; textlib.complain("warning: $s at start of expression\n") }
         tree.records = c.delimiter == 0u8
     }
     let matching: Matching = Matching.new(move tree, g.fold && !other, c.utf8, whole_line)?
@@ -456,10 +456,10 @@ priv fn Given.is_plain(g: Given) -> bool {
     true
 }
 
-pub const OLD_OPTION: str = "grep: warning: --unix-byte-offsets (-u) is obsolete\n"
+pub const OLD_OPTION: str = "warning: --unix-byte-offsets (-u) is obsolete\n"
 
 /// What `-u` says.
-priv fn Given.warn(g: Given) needs { std.os.Libc } { for _i in 0..g.old { std.os.write_stderr(OLD_OPTION) } }
+priv fn Given.warn(g: Given) needs { std.os.Libc, textlib.Sys } { for _i in 0..g.old { textlib.complain(OLD_OPTION) } }
 
 /// The one pattern of `-P`. What is wrong with it is said here, in PCRE2's words.
 priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, textlib.Sys } fails { Defer } {
@@ -482,7 +482,7 @@ priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, text
             why = "(standard input): exceeded PCRE's backtracking limit"
         } catch { perl.Bad { msg, .. } => { why = msg } }
     }
-    std.os.write_stderr("grep: $why\n")
+    textlib.complain("$why\n")
     textlib.Sys.exit_now(2)
     fail Defer {}
 }

@@ -66,6 +66,14 @@ void core_run(char **argv, int folder, int no_input, struct fate *f) {
   f->why = why;
 }
 
+/* What this was started as, for messages. */
+extern char *program_invocation_name;
+ul core_name(char *out, ul size) {
+  ul n = 0;
+  for (const char *p = program_invocation_name; p && p[n] && n < size; n++) out[n] = p[n];
+  return n;
+}
+
 extern int __real_pthread_create(unsigned long *, const void *, void *(*)(void *), void *), pthread_join(unsigned long, void **), usleep(unsigned);
 extern long write(int, const void *, ul);
 static int running;

@@ -5,7 +5,7 @@ namespace gnugrep
 /// `answer` when `text` is what was asked for, as with `--help`.
 pub struct Fault { text: std.bytes.Bytes, code: u8 = 2, unsure: bool = false, answer: bool = false }
 
-priv const HINT: str = "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n"
+priv const HINT: [str; 3] = ["Usage: ", " [OPTION]... PATTERNS [FILE]...\nTry '", " --help' for more information.\n"]
 
 /// Long options in GNU grep's order, with what they stand for: a letter where there is one. `:` takes a
 /// value, `?` may have one behind `=`.
@@ -40,17 +40,17 @@ priv const KNOWN: str = "EFGPHILTUVZabchilLnoqRrsuvwxyz0123456789"
 
 priv fn has(s: str, b: u8) -> bool { for x in std.bytes.of_str(s) { if x == b { return true } }; false }
 
-priv fn Fault.of(text: str) -> Fault {
+priv fn Fault.of(text: str) -> Fault needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("grep: ")
+    textlib.push_me(mut t)
     t.push_str(text)
     t.push_byte('\n')
     Fault { text: t }
 }
 
-priv fn Fault.with(a: str, value: [u8], b: str) -> Fault {
+priv fn Fault.with(a: str, value: [u8], b: str) -> Fault needs { textlib.Sys } {
     let t: std.bytes.Bytes = std.bytes.Bytes.new()
-    t.push_str("grep: ")
+    textlib.push_me(mut t)
     t.push_str(a)
     t.push_bytes(value)
     t.push_str(b)
@@ -58,7 +58,15 @@ priv fn Fault.with(a: str, value: [u8], b: str) -> Fault {
     Fault { text: t }
 }
 
-priv fn Fault.hint(move f: Fault) -> Fault { f.text.push_str(HINT); f }
+priv fn Fault.hint(move f: Fault) -> Fault needs { textlib.Sys } {
+    let me: std.bytes.Bytes = textlib.my_name(true)
+    f.text.push_str(HINT[0])
+    f.text.push_bytes(me)
+    f.text.push_str(HINT[1])
+    f.text.push_bytes(me)
+    f.text.push_str(HINT[2])
+    f
+}
 
 /// Everything a check of the patterns needs.
 priv struct Said { syntax: u8 = 0u8, patterns: Vec<(std.bytes.Bytes, std.bytes.Bytes)>, given: bool = false, operands: Vec<std.bytes.Bytes>, unsure: bool = false, done: bool = false, version: bool = false, old: u64 = 0, fold: bool = false, utf8: bool = true }
@@ -66,10 +74,10 @@ priv struct Said { syntax: u8 = 0u8, patterns: Vec<(std.bytes.Bytes, std.bytes.B
 pub fn find_fault(args: Vec<std.bytes.Bytes>, sorts: bool, utf8: bool) -> Fault needs { std.os.Libc, textlib.Sys } {
     let s: Said = Said { patterns: [], operands: [], utf8 }
     let f: Fault = s.check(args, sorts)
-    if s.old > 0 && f.answer { for _i in 0..s.old { std.os.write_stderr("grep: warning: --unix-byte-offsets (-u) is obsolete\n") } }
+    if s.old > 0 && f.answer { for _i in 0..s.old { textlib.complain("warning: --unix-byte-offsets (-u) is obsolete\n") } }
     else if s.old > 0 && f.text.len() > 0 {
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
-        for _i in 0..s.old { t.push_str("grep: warning: --unix-byte-offsets (-u) is obsolete\n") }
+        for _i in 0..s.old { textlib.push_me(mut t); t.push_str("warning: --unix-byte-offsets (-u) is obsolete\n") }
         t.push_bytes(f.text)
         f.text = t
     }
@@ -102,7 +110,7 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
             if found.len() == 0 { return Fault.with("unrecognized option '", a, "'").hint() }
             if !same {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                t.push_str("grep: option '")
+                textlib.push_me(mut t); t.push_str("option '")
                 t.push_bytes(a)
                 t.push_str("' is ambiguous; possibilities:")
                 for k in found {
@@ -149,7 +157,11 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
     // `--help` and `--version` answer only when all options are right.
     if s.done {
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
-        t.push_str(if s.version { VERSION } else { HELP })
+        // The same words with the name that it goes by here.
+        let words: str = if s.version { VERSION } else { HELP }
+        if !s.version { t.push_str("Usage: ") }
+        t.push_bytes(textlib.my_name(true))
+        t.push_bytes(std.bytes.of_str(words)[if s.version { 4 } else { 11 }..])
         return Fault { text: t, code: 0, answer: true }
     }
     if !s.given {
@@ -176,7 +188,7 @@ priv fn Said.check(mut s: Said, args: Vec<std.bytes.Bytes>, sorts: bool) -> Faul
                     w.push_bytes(text.view_range(at, end))
                     wrong.push(w)
                     if why == "Trailing backslash" && (s.patterns.len() > 1 || std.bytes.count_byte(text, '\n') > 0) { all.unsure = true; continue_line(mut at, mut line, end); if end >= text.len() { break }; continue }
-                    all.text.push_str("grep: ")
+                    textlib.push_me(mut all.text)
                     if file.len() > 0 { all.text.push_bytes(file); all.text.push_byte(':'); all.text.push_u64(line); all.text.push_str(": ") }
                     all.text.push_str(why)
                     all.text.push_byte('\n')
@@ -250,7 +262,7 @@ priv fn Said.take(mut s: Said, b: u8, value: [u8]) -> Option<Fault> needs { std.
         if fits == 1 { return .None }
         let (l, q) = if s.utf8 { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
         let t: std.bytes.Bytes = std.bytes.Bytes.new()
-        t.push_str("grep: ")
+        textlib.push_me(mut t)
         t.push_str(if value.len == 0 || std.bytes.eq(value, b"re") || std.bytes.eq(value, b"r") { "ambiguous argument " } else { "invalid argument " })
         textlib.push_quoted(mut t, value, s.utf8)
         t.push_str(" for ${l}--directories${q}\nValid arguments are:\n  - ${l}read${q}\n  - ${l}recurse${q}\n  - ${l}skip${q}\n")

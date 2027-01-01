@@ -28,7 +28,7 @@ priv fn diagnose(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.os.L
         finish(mut o)
     }
     if f.text.len() > 0 { std.os.write_stderr(f.text); return f.code }
-    std.os.write_stderr("grep: unsupported expression, option or locale\n")
+    textlib.complain("unsupported expression, option or locale\n")
     2
 }
 
@@ -77,5 +77,5 @@ pub fn finish(mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
 }
 
 pub fn write_failure() -> textlib.WriteFailure {
-    textlib.WriteFailure { before: "grep: write error: ", at_end: "grep: write error", status: 2 }
+    textlib.WriteFailure { before: "write error: ", at_end: "write error", status: 2, named: true }
 }

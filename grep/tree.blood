@@ -151,7 +151,7 @@ priv fn Hunt.step(h: Hunt, mut s: Search, mut w: textlib.Walker) -> bool needs {
         .Unread(code) => if code == textlib.LOOP {
             if !h.c.silent {
                 let t: std.bytes.Bytes = std.bytes.Bytes.new()
-                t.push_str("grep: ")
+                textlib.push_me(mut t)
                 t.push_bytes(shown_name(w.path, h.hide))
                 t.push_str(": warning: recursive directory loop\n")
                 w.out.message(t, false)

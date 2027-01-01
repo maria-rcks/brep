@@ -31,8 +31,9 @@ pub struct Tail { counts: bool, count: std.bytes.Bytes, binary: std.bytes.Bytes,
 pub struct Tally { lines: u64 = 0, selected: u64 = 0, hidden: u64 = 0, bad: bool = false, nul: bool = false, broken: bool = false }
 
 /// What a program says and how it ends when standard output can't be written: `before` with the
-/// reason after it, and `at_end`. With `goes_on` it says so only after it did all the rest.
-pub struct WriteFailure { before: str = "", at_end: str = "", status: i32 = 1, goes_on: bool = false }
+/// reason after it, and `at_end`. With `goes_on` it says so only after it did all the rest. With `named` what the program was started
+/// as comes first.
+pub struct WriteFailure { before: str = "", at_end: str = "", status: i32 = 1, goes_on: bool = false, named: bool = false }
 
 pub struct Out {
     failure: WriteFailure
@@ -128,8 +129,9 @@ pub fn Out.empty() -> Out {
 }
 
 /// Writes `text` and the reason `code` on standard error.
-priv fn say(text: str, code: i32) needs { std.os.Libc, Sys } {
+priv fn say(text: str, code: i32, named: bool) needs { std.os.Libc, Sys } {
     let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    if named { push_me(mut line) }
     line.push_str(text)
     push_error_text(mut line, code)
     line.push_byte('\n')
@@ -139,7 +141,7 @@ priv fn say(text: str, code: i32) needs { std.os.Libc, Sys } {
 /// Deals with a write that failed. A closed pipe normally ends the process by signal before this.
 priv fn Out.broke(mut o: Out, code: i32) needs { std.os.Libc, Sys } {
     if !o.failure.goes_on {
-        say(o.failure.before, code)
+        say(o.failure.before, code, o.failure.named)
         Sys.exit_now(o.failure.status)
     }
     o.broken = code
@@ -188,10 +190,10 @@ priv fn Out.flush_quietly(mut o: Out) needs { std.os.Libc, Sys } {
 pub fn Out.end(mut o: Out) needs { std.os.Libc, Sys } {
     o.flush()
     if o.broken == 0 { return }
-    if o.lost && !o.hushed { say(o.failure.before, o.broken) }
+    if o.lost && !o.hushed { say(o.failure.before, o.broken, o.failure.named) }
     // Closing may fail too, except when a folder that is still open took the place of the output.
     let code: i32 = if o.quit && !o.died { 0 } else if o.shut { 9 } else { try { let _ = std.os.close(std.os.from_raw(1))?; 0 } catch { std.os.Errno { code } => code } }
-    if code != 0 { say("${o.failure.at_end}: ", code) } else { std.os.write_stderr("${o.failure.at_end}\n") }
+    if code != 0 { say("${o.failure.at_end}: ", code, o.failure.named) } else if o.failure.named { complain("${o.failure.at_end}\n") } else { std.os.write_stderr("${o.failure.at_end}\n") }
     Sys.exit_now(o.failure.status)
 }
 

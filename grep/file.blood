@@ -284,7 +284,7 @@ pub fn Search.block(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out,
 /// Ends the whole search, as the original does when a pattern takes too much.
 priv fn Search.give_up(s: Search, mut o: textlib.Out) needs { std.os.Libc, textlib.Sys } {
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
-    text.push_str("grep: ")
+    textlib.push_me(mut text)
     text.push_bytes(s.name)
     text.push_str(if s.work.trouble == 1 { ": exceeded PCRE's backtracking limit\n" } else { ": exhausted PCRE JIT stack\n" })
     o.message(text, true)
@@ -586,7 +586,7 @@ pub fn Search.run(mut s: Search, c: Settings, m: Matching, mut o: textlib.Out, f
     let hidden: bool = match before_nul { .Some(b) => b < n, .None => false }
     if !c.text && !c.skip_binary && !c.quiet && (s.bad_text || hidden) {
         let text: std.bytes.Bytes = std.bytes.Bytes.new()
-        text.push_str("grep: ")
+        textlib.push_me(mut text)
         text.push_bytes(s.name)
         text.push_str(": binary file matches\n")
         o.message(text, false)
@@ -724,7 +724,7 @@ pub fn Search.open_file(mut s: Search, c: Settings, m: Matching, mut o: textlib.
             if f.0 == std.sys.stat_dev(st) && f.1 == std.sys.stat_ino(st) {
                 if !c.silent {
                     let text: std.bytes.Bytes = std.bytes.Bytes.new()
-                    text.push_str("grep: ")
+                    textlib.push_me(mut text)
                     text.push_bytes(s.name)
                     text.push_str(": input file is also the output\n")
                     o.message(text, true)
@@ -777,7 +777,7 @@ priv fn Search.leave_input(mut s: Search, c: Settings, mut o: textlib.Out, r: Ou
 /// `grep: NAME: what went wrong`
 pub fn error_line(name: [u8], code: i32) -> std.bytes.Bytes needs { textlib.Sys } {
     let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len + 64)
-    text.push_str("grep: ")
+    textlib.push_me(mut text)
     text.push_bytes(name)
     text.push_str(": ")
     textlib.push_error_text(mut text, code)

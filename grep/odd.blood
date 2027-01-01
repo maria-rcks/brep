@@ -59,8 +59,8 @@ pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: boo
     let root: Option<u32> = try { .Some(g.either(mut theirs, 0)?) } catch { Defer { .. } => .None }
     if root is .Some(n) { theirs.root = n } else {
         if g.unclosed && std.bytes.find_byte(all, 0, all.len(), '\n') == all.len() {
-            for _i in 0..old { std.os.write_stderr(OLD_OPTION) }
-            std.os.write_stderr("grep: Unmatched ( or \\(\n")
+            for _i in 0..old { textlib.complain(OLD_OPTION) }
+            textlib.complain("Unmatched ( or \\(\n")
             textlib.Sys.exit_now(2)
         }
         fail Defer {}

@@ -565,7 +565,7 @@ pub fn Exact.captured(x: Exact, t: Tree, line: [u8], from: u64) -> Option<Hit> n
             let state: CapturePath = pending.pop() catch { std.NotFound { .. } => break }
             while true {
                 if budget == 0 || pending.len() > 100000 {
-                    std.os.write_stderr("grep: backreference matching limit exceeded\n")
+                    textlib.complain("backreference matching limit exceeded\n")
                     textlib.Sys.exit_now(2)
                 }
                 budget -= 1

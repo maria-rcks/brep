@@ -30,6 +30,9 @@ pub shareable extern service Sys {
     fn is_terminal(fd: i32) -> i32 = "isatty";
     @target(os = "linux")
     fn unshare(flags: i32) -> i32 = "unshare";
+    /// From run.c: what this program was started as.
+    @target(os = "linux")
+    fn c_name(@ptr mut out: [u8], capacity: u64) -> u64 = "core_name";
     /// From run.c: runs a program in an open folder, or here if `folder` is negative.
     @target(os = "linux")
     fn run(@ptr argv: [u64], folder: i32, no_input: i32, mut fate: Fate) = "core_run";
@@ -167,4 +170,26 @@ priv fn running_now() -> Option<u64> needs { std.os.Libc } {
         n = n * 10 + (b - '0').to_u64()
     }
     .None
+}
+
+/// What this program was started as, or with `last` only the part behind the folders. For messages, so it is only
+/// asked for when there is one.
+pub fn my_name(last: bool) -> std.bytes.Bytes needs { Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+    let n: u64 = Sys.c_name(mut b.slice_mut(0, 4096), 4096)
+    let from: u64 = if last { match std.bytes.rfind_byte(b.view_range(0, n), '/') { .Some(k) => k + 1, .None => 0 } } else { 0 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(b.view_range(from, n))
+    out
+}
+
+/// What each message begins with.
+pub fn push_me(mut to: std.bytes.Bytes) needs { Sys } { to.push_bytes(my_name(false)); to.push_str(": ") }
+
+/// Says `text` behind that.
+pub fn complain(text: str) needs { Sys, std.os.Libc } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_me(mut b)
+    b.push_str(text)
+    std.os.write_stderr(b)
 }
