@@ -29,7 +29,10 @@ pub fn read_locale() -> Option<Locale> needs { std.sys.Env, std.os.Libc } {
         if name.len() == 0 { name.push_bytes(lang) }
         if name.len() == 0 || std.bytes.eq(name, b"C") || std.bytes.eq(name, b"POSIX") { continue }
         let dot: u64 = std.bytes.find_byte(name, 0, name.len(), '.')
-        if !is_utf8(name.view_range(dot, name.len())) { return .None }
+        if !is_utf8(name.view_range(dot, name.len())) {
+            // Such as `de_DE` or `zh_CN.GB18030`. Most systems don't have it, and then all is plain C.
+            return if may_be_installed(name) { .None } else { .Some(Locale { utf8: false, sorts: false, english: false }) }
+        }
         let language: [u8] = name.view_range(0, dot)
         let plain: bool = std.bytes.eq(language, b"C")
         if !plain && !std.bytes.eq(name, found) {
@@ -78,6 +81,20 @@ priv fn is_english(list: [u8]) -> bool {
         at = end + 1
     }
     true
+}
+
+/// Whether glibc might find the locale `name`, which isn't a UTF-8 one: as it is, with the name of its characters in short, or
+/// without that, as a folder or in the archive.
+priv fn may_be_installed(name: [u8]) -> bool needs { std.os.Libc } {
+    for b in name { if b == '/' || b == '@' { return true } }
+    let dot: u64 = std.bytes.find_byte(name, 0, name.len, '.')
+    let short: std.bytes.Bytes = std.bytes.Bytes.new()
+    short.push_bytes(name[..dot])
+    if dot < name.len {
+        short.push_byte('.')
+        for b in name[dot + 1..] { if b >= 'A' && b <= 'Z' { short.push_byte(b + 32) } else if b != '-' && b != '_' { short.push_byte(b) } }
+    }
+    is_archived(name) || is_archived(short) || is_folder(name) || is_folder(short) || is_folder(name[..dot]) || is_folder(name[..std.bytes.find_byte(name, 0, dot, '_')])
 }
 
 /// Whether glibc finds the locale `name`, or `.None` where it might take a similar one.
@@ -174,17 +191,19 @@ priv fn word(b: std.bytes.Bytes, at: u64) -> u64 {
 /// Says yes too often rather than too rarely.
 pub fn has_order(p: [u8]) -> bool { orders(p, false) || orders(p, true) }
 
-/// `bang` when `!` at the beginning of a set negates it, as in names. Then a `]` behind it is a member.
-priv fn orders(p: [u8], bang: bool) -> bool {
+/// `names` for the sets in names: there `!` at the beginning negates, so that a `]` behind it is a member, and a backslash
+/// makes one of what follows it.
+priv fn orders(p: [u8], names: bool) -> bool {
     let i: u64 = 0
     while i < p.len {
         if p[i] == '\\' { i += 2; continue }
         if p[i] != '[' { i += 1; continue }
         i += 1
-        if i < p.len && (p[i] == '^' || bang && p[i] == '!') { i += 1 }
+        if i < p.len && (p[i] == '^' || names && p[i] == '!') { i += 1 }
         let first: u64 = i
         while i < p.len && (p[i] != ']' || i == first) {
             let b: u8 = p[i]
+            if names && b == '\\' { i += 2; continue }
             if b == '[' && i + 1 < p.len {
                 if p[i + 1] == '=' || p[i + 1] == '.' { return true }
                 if p[i + 1] == ':' {

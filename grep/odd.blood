@@ -51,6 +51,17 @@ pub fn read_odd(texts: [str], syntax: Syntax, utf8: bool, sorts: bool, fold: boo
     }
     if all.len() > MAX_PATTERN || std.bytes.find_byte(all, 0, all.len(), 0) < all.len() || sorts && textlib.has_order(all) { fail Defer {} }
     for i in 1..all.len() { if all[i - 1] == '\\' && (all[i] >= '1' && all[i] <= '9' || all[i] == '\n') { fail Defer {} } }
+    // GNU grep has each pattern read by itself first, so nothing that one leaves open can be closed by the next.
+    let line: u64 = 0
+    while std.bytes.find_byte(all, 0, all.len(), '\n') < all.len() && line <= all.len() {
+        let end: u64 = std.bytes.find_byte(all, line, all.len(), '\n')
+        let t: Tree = Tree.blank(utf8)
+        let one: Lexer = Lexer { r: Reader { text: all[line..end].to_vec(), at: 0, syntax, utf8, fold }, own: false }
+        one.fetch(mut t, false)?
+        let _ = one.either(mut t, 0)?
+        if !(one.sign is .End) { fail Defer {} }
+        line = end + 1
+    }
     let basic: bool = syntax is .Basic
     // glibc's comes first, as its errors do.
     let theirs: Tree = Tree.blank(utf8)

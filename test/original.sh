@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as work:
                 Path('roots').write_bytes(b'tree/a\0tree/sub/-x\ny\0')
                 cases.append(['-files0-from','roots','-print0'])
             if name=='grep':
-                for pattern in [r'\X',r'a(*SKIP)b',r'(?C1)a']:
+                for pattern in [r'\C',r'(*CRLF)b',r'(*NOTEMPTY)a']:
                     p=subprocess.run([name,'-P',pattern],executable=exe,env=env,input=b'x\n',capture_output=True,timeout=10)
                     assert p.returncode==2 and p.stderr and not p.stdout
                 cases += [[*flag,pattern,'tree/a'] for flag,pattern in itertools.product([['-P'],['-inP'],['-oP'],['-cwP'],['-vxP']],[r'(?=x)',r'(?<=o)o',r'\bfoo\b',r'(o)\1',r'f\Ko+',r'\d+?',r'(?i)FOO',r'\p{L}+',r'(',r'[z-a]'])]

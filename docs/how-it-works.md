@@ -72,9 +72,9 @@ What grep, find and rg refuse, each with what it would take. They say so and end
 
 | Refused | What it would take |
 |---|---|
-| Locales other than C, C.UTF-8 and en_US.UTF-8, and in en_US every range and equivalent, as `[a-z]`, `[0-9]` and `[=a=]` | that language's order of letters from glibc, a table for each: large |
+| Locales other than C, C.UTF-8 and en_US.UTF-8 where they are installed, and in en_US every range and equivalent, as `[a-z]`, `[0-9]` and `[=a=]` | that language's order of letters from glibc, a table for each: large |
 | More than 20,000 bytes of patterns, as from a long list with `-f`, but for `-Fx` | the engine takes such lists, as `rg -F -f` shows. Only what is done around it doesn't: medium |
-| A pattern that isn't UTF-8 | patterns as bytes from the command line to the matchers: medium |
+| A pattern that isn't UTF-8, or one with a zero byte in it, which only `-f` can bring | patterns as bytes from the command line to the matchers: medium |
 | A repeated group with an anchor in it, as `(^a){2}` or `(\bx)+`, with `-o`, `-w` or colour | glibc misses matches there, and they would have to be missed alike: large, for little |
 | A few patterns that GNU grep reads in two ways, with a back-reference or `-z`; `\d` with `-i` in the C locale | the same, one by one: medium |
 | `-X` with a kind of awk, which `--help` doesn't mention | find reads those already: small |
