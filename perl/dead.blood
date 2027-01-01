@@ -48,6 +48,9 @@ fn Regex.read_slots(mut r: Regex) {
     for x in add { if !r.reads.contains(x) { r.reads.push(x) } }
     // More rounds than bits: then none is told apart from another by this.
     r.memory = !r.verbs && r.rounds.len() <= 64 && r.reads.len() <= 64
+    // It can miss matches with a back-reference, and may do so where a search looks around, gives nothing back or calls
+    // itself. So it stays off there until that is mended.
+    for op in r.ops { if op.k is .Ref | .Height | .Call | .WhenSet | .WhenIn | .Scan | .Script | .Accept { r.memory = false } }
 }
 
 /// For a new text, or a new beginning in it.
