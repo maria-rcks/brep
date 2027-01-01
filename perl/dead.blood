@@ -45,12 +45,20 @@ fn Regex.read_slots(mut r: Regex) {
         }
         if op.k is .Scan | .Hide { add.push(S_TOP.to_u32()) }
     }
+    // Where a group began whose text is read counts as soon as it is open, long before it is closed.
+    for op in r.ops { if op.k is .Close && add.contains(op.b) { add.push(op.a) } }
+    // Where the search can go back to an earlier place, a round that began before the present one may still be compared
+    // with its own beginning. Then it counts where that was.
+    let returns: bool = false
+    let accepts: bool = false
+    for op in r.ops {
+        returns = returns || op.k is .Return | .Come | .Unscan | .Back | .Reach
+        accepts = accepts || op.k is .Accept
+    }
+    if returns { for x in r.rounds { add.push(x) } }
     for x in add { if !r.reads.contains(x) { r.reads.push(x) } }
     // More rounds than bits: then none is told apart from another by this.
-    r.memory = !r.verbs && r.rounds.len() <= 64 && r.reads.len() <= 64
-    // It can miss matches with a back-reference, and may do so where a search looks around, gives nothing back or calls
-    // itself. So it stays off there until that is mended.
-    for op in r.ops { if op.k is .Ref | .Height | .Call | .WhenSet | .WhenIn | .Scan | .Script | .Accept { r.memory = false } }
+    r.memory = !r.verbs && !accepts && r.rounds.len() <= 64 && r.reads.len() <= 64
 }
 
 /// For a new text, or a new beginning in it.

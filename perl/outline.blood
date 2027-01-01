@@ -417,7 +417,7 @@ priv fn Regex.draw_repeat(r: Regex, p: Pattern, of: u32, low: u32, high: u32, ho
     let most: u32 = if a.front || a.back { low } else { high }
     if p.nodes[of.to_u64()] is .Cluster { if d.wide { d.exact = false; most = if most == 0 { 0 } else { FOREVER } } }
     if one is .Some(x) { if most == 0 { return true }; return d.ones(x, low, most) }
-    if high == FOREVER && p.unbounded(of, 0) { if !d.nests.contains(of) { d.nests.push(of) } }
+    if high == FOREVER && p.unbounded(of, 0) && !r.has_one_way(p, of) { if !d.nests.contains(of) { d.nests.push(of) } }
     if most == 0 { return true }
     let start: u64 = d.out.len()
     let inner: Around = Around { front: a.front && most == 1, back: a.back && most == 1, looking: a.looking }
@@ -426,6 +426,34 @@ priv fn Regex.draw_repeat(r: Regex, p: Pattern, of: u32, low: u32, high: u32, ho
     d.out.push_byte(')')
     d.times(low, most)
     true
+}
+
+/// Whether a text can be split in one way only into rounds of `n`, as with ` \w+`: no run in it can take what comes behind
+/// it, here or in the next round. Then going back never leads to a second way, and the steps grow no faster than with one run.
+priv fn Regex.has_one_way(r: Regex, p: Pattern, n: u32) -> bool {
+    match p.nodes[n.to_u64()] {
+        .Group { of, .. } | .Plain { of } => r.has_one_way(p, of),
+        .List { of } => {
+            let parts: Vec<(Ones, u32, u32)> = []
+            for k in of {
+                let (one, low, high) = match p.nodes[k.to_u64()] { .Repeat { of, low, high, .. } => (r.ones_of(p, of), low, high), _ => (r.ones_of(p, k), 1u32, 1u32) }
+                let .Some(o) = one else { return false }
+                parts.push((o, low, high))
+            }
+            let count: u64 = parts.len()
+            for i in 0..count {
+                if parts[i].1 == parts[i].2 { continue }
+                let k: u64 = i
+                loop {
+                    k = (k + 1) % count
+                    if k == i || !apart(parts[i].0, parts[k].0) { return false }
+                    if parts[k].1 > 0 { break }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Whether there is a repeat in `n` that can take different lengths.

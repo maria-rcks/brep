@@ -75,6 +75,8 @@ pub struct Regex {
     lead: Option<(u64, u16)> = .None
     /// Whether what that run took has to come again, this many bytes behind it.
     again: u64 = 0
+    /// What lies between, where it is a run of characters that the first one can't take.
+    gap: Option<u32> = .None
     /// Whether nothing asks later where that run began. Where a start further on in it can end, an earlier one can end
     /// too, with the same left to do. So when one start fails, those behind it in the run do too.
     one_try: bool = false
@@ -177,7 +179,9 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         }
     }
     if r.ops[0].k is .Edge && (r.ops[0].a == 8 || r.ops[0].a == 9) { r.edge = r.ops[0].a }
-    let k: u64 = 0
+    // The edge of a word before a run changes nothing for it: where that is missing, the search doesn't even begin.
+    let first: u64 = if r.edge != 0 { 1 } else { 0 }
+    let k: u64 = first
     while r.ops[k].k is .Save { k += 1 }
     let run: Op = r.ops[k]
     if run.k is .Greedy && run.b == 1 && run.c == FOREVER {
@@ -186,9 +190,16 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         r.one_try = o.k is .Set
         for x in r.ops { if x.k is .Ref | .Scan { r.one_try = false } }
         // As in `(\w+) \1`: the group is the run, and the run gives nothing back.
-        if k == 1 && o.then == NONE && r.ops[2].k is .Close && r.ops[3].k is .Lit && r.ops[4].k is .Ref && r.ops[4].b == 0 {
-            let l: Vec<u32> = r.lists[r.ops[4].a.to_u64()].clone()
-            if l.len() == 1 && S_GROUPS + l[0] * 2 == r.ops[2].b { r.again = r.ops[3].b.to_u64() }
+        if k == first + 1 && k + 3 < r.ops.len() && o.then == NONE && r.ops[k + 1].k is .Close && r.ops[k + 3].k is .Ref && r.ops[k + 3].b == 0 {
+            let between: Op = r.ops[k + 2]
+            let l: Vec<u32> = r.lists[r.ops[k + 3].a.to_u64()].clone()
+            if l.len() == 1 && S_GROUPS + l[0] * 2 == r.ops[k + 1].b {
+                if between.k is .Lit { r.again = between.b.to_u64() }
+                if between.k is .Greedy | .Possessive && between.b == 1 && between.c == FOREVER && r.ones[between.a.to_u64()].k is .Set {
+                    r.again = 1
+                    r.gap = .Some(r.ones[between.a.to_u64()].set)
+                }
+            }
         }
     }
     let (must, last) = p.needed(root, utf, cased, false)
@@ -199,6 +210,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
         r.lead = .None
         r.one_try = false
         r.again = 0
+        r.gap = .None
         r.spreads = false
         r.edge = 0
         r.behind = .None

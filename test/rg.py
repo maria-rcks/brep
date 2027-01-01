@@ -270,6 +270,9 @@ with tempfile.TemporaryDirectory() as folder:
             compare("-P", *flags, "--sort", "path", "-e", pattern, "src")
             compare("-P", *flags, "-e", pattern, stdin="a needle\n\nélan été\nlast needle;".encode())
     compare("-P", "-i", "-n", "NEEDLE(?=;)", "src/app.ts")
+    # Empty matches beside each other, the last one at the end of the line.
+    for pattern in (r"\b", r"\ba*", r"\b(a*)\1", "$", "(?<=y)", r"(a*b*)(?:\w*\W)*\1\b"):
+        compare("-P", "-no", pattern, stdin=b"_\nx y\nzz\n\n- - a\nb _\n")
     compare("-P", "-e", r"needle(?=\()", "-e", r"(?<=a )needle", "--sort", "path", "src")
 
     # Forward sorting preserves operand order. Reverse sorting orders the

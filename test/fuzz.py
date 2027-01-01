@@ -25,7 +25,7 @@ WORDS=['foo','bar','foobar','Foo','the','a','ab','abc','x','import','return','fu
 def line(r):
     return r.choice(['',' ','','_','.']).join(r.choice(WORDS) for _ in range(r.choice([0,1,1,2,3,5,9])))
 def text(r):
-    n=r.choice([0,1,2,5,20,60]); b='\n'.join(line(r) for _ in range(n)).encode()
+    n=r.choice([0,1,2,5,20,60]); b='\n'.join((few if os.environ.get('PERL') and r.random()<.4 else line)(r) for _ in range(n)).encode()
     if n and r.random()<.8: b+=b'\n'
     k=r.random()
     if k<.06 and b: i=r.randrange(len(b)); b=b[:i]+r.choice([b'\0',b'\0\0\0'])+b[i:]
@@ -60,7 +60,18 @@ def rx(r,d,ere):
     if k<.93: return r.choice(['\\b','\\B','\\<','\\>','^','$','^','$'])
     return rx(r,d-1,ere)+rx(r,d-1,ere)
 PERL=[r'\bfoo\b',r'\d+',r'(?<=a)b',r'a\Kb',r'(?i)k',r'^\s*$',r'(\w)\1',r'(?<n>b)\k<n>',r'\p{Lu}\w*',r'a++b',r'x*?',r'(?>a|ab)c',r'fo(?!o)',r'(?(?=f)foo|\w)',r'\Qa.b\E',r'\w+(?=\()',r'[^\W\d]+',r'(?x) f o # o',r'\x{e9}',r'(?:(a)|b)(?(1)b|a)',r'(a|b(?1)?)x',r'\S+$',r'(?<!\w)the',r'\p{Greek}|\p{Han}+',r'(',r'(?<=a*)b',r'[b-a]',r'a{2,1}',r'\p{No}',r'(?s:.)$',r'a{,2}b',r'x{ 1, 2 }',r'(?<=a?|fo{1,2})\w',r'(?<!ab?)b',r'(?<=(a|ab)x?)b',r'(?<=a*|b)x',r'(?r)k',r'(?i)\p{Lu}+',r'(*UCP)\w+',r'(*UCP)(?aW)\w+\b',r'(*UCP)(?i)[[:lower:]]',r'(*UCP)[[:xdigit:]]+',r'\x',r'[\w-]',r'[\d-a]',r'\x{ e9 }',r'\p{ ^Lu }',r'(*CASELESS_RESTRICT)(?i)s+',r'\X',r'^\X{2}',r'.+\R',r'\S+\h',r'(*sr:\w+)',r'(*asr:\w{2})',r'\w+(*SKIP)\d',r'a(*COMMIT)b|k',r'(?:f(*THEN)x|foo)',r'fo(*ACCEPT)x|k',r'(*MARK:m)b(*SKIP:m)a|.',r'(\w+)(*scs:(1)fo+$)',r'(?[ \w - [a-k] ])+',r'(?[ [a-z] & ![aeiou] ]){2}',r'(?*(a+))\1b',r'(?<*a|ab)c',r'a(?C1)b',r'(?<=\s)\d+(?=\s|$)',r'(?<!_)\bfoo',r'(\w)\1\1?',r'(\w+\s*)+$',r'(a|aa)+$',r'(?:(a)|b)*?(?(1)c|d)$',r'((?:\w|\s)+)+;',r'\d{2}:\d{2}',r'^\S+ \S{3}',r'(a|b(?1)*)x']
+def back(r):
+    """A group of any length whose text comes again, with what can take a part of it in between. Long searches remember dead
+    ends, and have to tell apart where such a group began."""
+    g=lambda:r.choice([r'\S{2,}','.+',r'\w*','(?:a|b|ab)+',r'\w+',r'\S+','[abx]+?','a|ab|b',r'\w{1,3}','(?:ab?)*',r'[^-]+'])
+    between=r.choice(['.*',r'(?:\w*\W)*','',r'\W+',' ','.*?','(?:x|-)*',r'(?=.*b)',r'(?>\w*)',r'(?<=\w)',r'(?:\w|(?=-)-| )*','(?:x?(?=.*a))*','(?:(%s).*)?'%g()])
+    return r.choice(['','','^',r'\b'])+'('+g()+')'+between+r.choice([r'\1',r'\1$',r'(?:\1)+',r'(?=\1)',r'(?>\1)',r'(?i)\1',r'\1\b',r'(?!\1)\w$',r'\K\1',r'(?(1)\1|x)$',r'(?1)\1',r'(?:\1\W?){2,}$',r'(?<=\1)x'])
+def few(r):
+    """Short lines of few words, often with the first one again at the end."""
+    w=[r.choice(['a','b','ab','x','-','_']) for _ in range(r.randint(2,14))]
+    return r.choice([' ',' ','']).join(w+w[:1]*(r.random()<.35))
 def px(r):
+    if r.random()<.3: return back(r)
     k=r.random(); p=r.choice(PERL) if k<.6 else rx(r,r.choice([1,2,3]),True) if k<.9 else r.choice(PERL)+r.choice(['','|'])+r.choice(PERL)
     return p.replace('\n','')
 OPTS=['-n','-i','-v','-c','-l','-L','-q','-o','-h','-H','-s','-a','-I','-x','-Z','-w','-b','-T']

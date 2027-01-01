@@ -451,9 +451,9 @@ priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends
                 continue
             }
             if r.again > 0 && at < w.lead_end {
-                let next: u64 = w.lead_end + r.again
+                let next: u64 = match r.gap { .Some(set) => r.run_end(set, d, w.lead_end), .None => w.lead_end + r.again }
                 // What doesn't fit behind this start may still fit behind a later one, which takes less.
-                if next >= d.len || d[next] != d[at] {
+                if next >= d.len || next == w.lead_end || d[next] != d[at] {
                     at += 1
                     if r.utf { while at < d.len && d[at] & 0xc0 == 0x80 { at += 1 } }
                     continue
@@ -571,7 +571,8 @@ priv fn Regex.search_on(r: Regex, mut w: Work, line: [u8], from: u64, starts: bo
     let bad: u64 = w.bad_at
     loop {
         while p < line.len && ((line[p] >= 0x80 && line[p] < 0xc2) || line[p] > 0xf4) { p += 1; subject = p; begins = false }
-        if p == line.len { return shifted(r.exec(mut w, b"", 0, begins, true), p) }
+        // Behind a broken character, or in an empty line, there is nothing to look back at.
+        if p == line.len && subject == p { return shifted(r.exec(mut w, b"", 0, begins, true), p) }
         if subject > bad { bad = subject + broken(line[subject..]) }
         if bad == line.len { return shifted(r.exec(mut w, line[subject..], p - subject, begins, true), subject) }
         if p <= bad {
