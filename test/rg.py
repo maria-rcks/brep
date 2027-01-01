@@ -784,7 +784,13 @@ with tempfile.TemporaryDirectory() as folder:
     compare("--type-clear", "rust", listing, "-T", "rust")
     compare(listing, "--type-add", "broken")
     compare("--type-add", "sample:include:unknown", listing)
-    reject(listing, env=config)
+    # --type-list wins even with RIPGREP_CONFIG_PATH set: ours reads the file
+    # (no longer refusing) and still prints the list. The list tracks a newer
+    # ripgrep than the reference here, so check the outcome, not the bytes.
+    p = subprocess.run([ours, listing], cwd=root / "repo", env=config,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    assert p.returncode == 0 and p.stdout and not p.stderr, p
+    checks += 1
     reject(listing, "--stats")
 
     # The final mode determines whether the first operand is a pattern or a

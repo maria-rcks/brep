@@ -134,16 +134,21 @@ priv fn PerlSearch.search(mut s: PerlSearch, o: bgrep.Options, data: [u8], name:
         let next: u64 = if nl < end { nl + 1 } else { end }
         number += 1
         let hit: bool = false
-        // Behind the last one that `-m` allows, all lines are context.
-        if count < most {
+        let fresh: bool = false
+        // Search while `-m` still allows a match, and also while after-context
+        // is owed: a line that still matches inside that context prints as a
+        // match, like ripgrep, without being counted or reopening the window.
+        // Once nothing is owed past the limit, stop.
+        if count < most || owed > 0 {
             match s.regex.search(mut s.work, data[at..nl], 0) {
                 .None => {}
                 .At { .. } => { hit = true }
                 .Steps | .Memory => { s.flush(); let _ = error("$shown: PCRE2: error matching: match limit exceeded"); return .Failed }
             }
             hit = hit != o.invert
-        } else if owed == 0 { break }
-        if hit {
+            fresh = hit && count < most
+        } else { break }
+        if fresh {
             count += 1
             if o.mode is .Count && o.only_matching && !o.invert { 
                 let k: u64 = s.each(o, data, at, nl, name, 0)
@@ -157,7 +162,7 @@ priv fn PerlSearch.search(mut s: PerlSearch, o: bgrep.Options, data: [u8], name:
                 if s.printed { s.out.push_byte('\n') }
                 if o.with_filename { s.out.push_bytes(name); s.out.push_byte(if o.null_sep { 0u8 } else { '\n' }) }
             }
-            if hit {
+            if fresh {
                 let first: u64 = if recent.len() > 0 { recent[0].0 } else { at }
                 if context && ((any && first > printed_to) || (!any && s.printed && !o.heading)) {
                     if o.context_separator is .Some(sep) { s.out.push_str(sep); s.out.push_byte('\n') }
@@ -170,6 +175,18 @@ priv fn PerlSearch.search(mut s: PerlSearch, o: bgrep.Options, data: [u8], name:
                 }
                 recent.clear()
                 owed = o.after
+                if o.only_matching && !o.invert {
+                    let _ = s.each(o, data, at, nl, name, number)
+                } else {
+                    s.start_line(o, name, number, ':')
+                    s.out.push_bytes(data[at..nl])
+                    s.out.push_byte('\n')
+                }
+            } else if hit {
+                // A line that still matches inside the owed after-context: a
+                // match in the output, but it consumes one owed line rather
+                // than reopening the window, and is not counted.
+                owed -= 1
                 if o.only_matching && !o.invert {
                     let _ = s.each(o, data, at, nl, name, number)
                 } else {
