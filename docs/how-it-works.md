@@ -107,7 +107,7 @@ What grep, find and rg refuse, each with what it would take. They say so and end
 | `--json`, `--stats`, sorting by time | small to medium |
 | `-L`, `-z`, `--pre`, `--pre-glob`, `--binary`, `-uuu` | following links with a check for loops, and starting programs: medium |
 | `--auto-hybrid-regex`, lookarounds without `-P` | choosing the engine by the pattern: small |
-| `--stop-on-nonmatch`, `--no-ignore-messages`, `--pcre2-version`, `--generate`, `--hostname-bin`, `--dfa-size-limit`, `--regex-size-limit`, `--debug`, `--trace`, `RIPGREP_CONFIG_PATH` | small each, and some can only be accepted without effect |
+| `--stop-on-nonmatch`, `--no-ignore-messages`, `--pcre2-version`, `--generate`, `--hostname-bin`, `--dfa-size-limit`, `--regex-size-limit`, `--debug`, `--trace` | small each, and some can only be accepted without effect |
 | With `-P`: colour, `--replace`, `--column`, `--byte-offset`, `--vimgrep`, `--trim`, `--max-columns`, `--passthru`, `--no-unicode`, own separators | one printer for both engines: medium |
 | With `--replace`: context, colour and several ways to print, see [the guide](guide.md#rg) | the same |
 

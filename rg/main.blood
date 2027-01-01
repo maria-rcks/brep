@@ -41,14 +41,17 @@ brep implements a subset of ripgrep. Unsupported options exit 2."
 
 pub fn main() -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks, walk.DarwinBulkSys } {
-        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         try {
-            bgrep.check_argv_utf8_cli(args.view_of(), std.os.target_os())?
+            bgrep.check_argv_utf8_cli(raw_args.view_of(), std.os.target_os())?
+            // Read RIPGREP_CONFIG_PATH (or BGREP_CONFIG_PATH) and prepend its
+            // arguments, so the command line still overrides them. --no-config,
+            // --help, --version and an unreadable file are handled inside.
+            // Options in the file that rg doesn't support, like --pre, are
+            // refused by name when the arguments are parsed below.
+            let args: Vec<std.bytes.Bytes> = bgrep.expand_config_argv_bytes(raw_args.view_of())
             let list_types: bool = normalize_args(mut args)
             let opts: bgrep.Options = bgrep.parse_argv_bytes(args.view_of())?
-            if std.sys.Env.var("RIPGREP_CONFIG_PATH") is .Some(path) && path.len > 0 && !bgrep.argv_has_no_config_bytes(args.view_of()) {
-                return error("RIPGREP_CONFIG_PATH is unsupported, use --no-config")
-            }
             let by_perl: bool = opts.engine is .Pcre2 && !(opts.mode is .Files)
             let reason_not: Option<str> = if by_perl { unsupported_with_perl(opts) } else { unsupported(opts) }
             if reason_not is .Some(reason) { return error("unsupported: $reason") }

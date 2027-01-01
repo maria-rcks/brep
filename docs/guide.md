@@ -276,7 +276,10 @@ ripgrep. It searches one file after the other. With it, color, `--replace`, `--c
 separators, and `-o` or `--count-matches` together with `-v` exit 2. So do files with a NUL byte that
 are named on the command line, unless `-a` is given, and `--count-matches` where a match is empty.
 
-If `RIPGREP_CONFIG_PATH` is set, pass `--no-config` to explicitly skip it.
+`RIPGREP_CONFIG_PATH` (or `BGREP_CONFIG_PATH`) is read: one argument per line,
+blank lines and `#` comments skipped, and the command line overrides it.
+`--no-config` skips it, and unsupported options named in it, like `--pre`, are
+refused by name.
 Diagnostics, built-in type definitions and regex syntax follow bgrep. Files
 with a first NUL beyond 64 KiB can give different binary notices and context.
 

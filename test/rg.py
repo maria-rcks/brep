@@ -251,8 +251,12 @@ with tempfile.TemporaryDirectory() as folder:
     compare("-n", "-g", mixed, "needle", stdin=b"needle\n")
     compare("-n", "-g", mixed, "needle", "src", "missing", unordered=True)
 
+    # The file holds one argument, "temp.txt", which rg prepends as the pattern.
+    # Ours must read RIPGREP_CONFIG_PATH exactly as ripgrep does, the command
+    # line must still override it, and --no-config must skip it.
     config = dict(clean, RIPGREP_CONFIG_PATH=str(root / "repo/.ignore"))
-    reject("needle", env=config)
+    compare("src/app.ts", env=config)
+    compare("-e", "needle", "src/app.ts", env=config)
     compare("--no-config", "needle", "src/app.ts", env=config)
     for flags in [("--sortr", "modified"), ("--sortr", "accessed"), ("--sortr", "created"),
                   ("--sortr", "path", "--stats"), ("--stats",), ("-L",), ("-uuu",),
