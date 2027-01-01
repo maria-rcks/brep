@@ -1,64 +1,95 @@
 /// Chooses lines for `-P` with the engine for the other patterns, which reads a block at once.
 namespace gnugrep
 
-/// What one thread has built for that: for blocks that are all ASCII, and for others.
+/// What one thread has for that: for blocks that are all ASCII, and for others.
 pub struct Sketch { read: u64 = 0,
     /// For the bytes a match can begin with, where those are rare.
-    first: Option<Probe> = .None,
+    first: Option<Probe> = .None, looked: bool = false,
+    /// Places that stand next to each other in every match, and whether it begins with them.
+    shapes: Vec<Aim> = [],
     narrow: Side = Side {}, wide: Side = Side {} }
 
+/// What the first thread leaves for all when others join, so that none begins without the engine or builds its own.
+pub struct Lent { narrow: Option<Made> = .None, wide: Option<Made> = .None, paces: [Pace; 2] = [Pace {}, Pace {}] }
+
+/// The engine for one kind of text.
 @derive(std.Default)
-priv struct Side {
-    made: bool = false
+priv struct Made {
     /// It doesn't help.
     idle: bool = false
     /// Nothing can match.
     never: bool = false
     exact: bool = false
     part: Vec<Part> = []
-    /// How many blocks came, and at which of them both ways are timed.
-    blocks: u64 = 0
-    next: u64 = 1
-    /// Nanoseconds and bytes, without the engine and with it.
-    time: [u64; 2] = [0, 0]
-    size: [u64; 2] = [0, 0]
-    engine: bool = false
 }
 
 priv struct Part { options: bgrep.Options, engine: bgrep.Engine }
 
-priv fn Side.make(mut s: Side, r: perl.Regex, wide: bool) {
-    s.made = true
-    s.idle = true
+/// Which way is faster.
+@derive(Copy)
+priv struct Pace {
+    /// How many blocks came, and at which of them both ways are timed.
+    blocks: u64 = 0
+    next: u64 = 1
+    /// Nanoseconds and bytes, without the engine, with it, and by either shape.
+    time: [u64; 4] = [0, 0, 0, 0]
+    size: [u64; 4] = [0, 0, 0, 0]
+    way: u64 = 0
+}
+
+priv struct Side {
+    /// Its own one, unless that is lent to all.
+    own: Option<Made> = .None
+    lent: bool = false
+    pace: Pace = Pace {}
+}
+
+priv fn make(r: perl.Regex, wide: bool) -> Made {
+    let m: Made = Made { idle: true }
     if r.outline(wide) is .Some(o) {
-        s.exact = o.exact
+        m.exact = o.exact
         if o.text is .Some(text) {
             let options: bgrep.Options = base_options(o.fold, !(wide && r.utf))
             options.patterns.push(text.clone())
-            let engine: bgrep.Engine = bgrep.Engine.new(options) catch { regex.Refused { .. } => return }
-            s.part.push(Part { options: move options, engine: move engine })
-        } else { s.never = true }
-        s.idle = false
+            let engine: bgrep.Engine = bgrep.Engine.new(options) catch { regex.Refused { .. } => return m }
+            m.part.push(Part { options: move options, engine: move engine })
+        } else { m.never = true }
+        m.idle = false
     }
+    m
 }
 
-/// The side for `data`, with what that needs. None if it can't say anything.
-priv fn Sketch.ready(mut s: Sketch, r: perl.Regex, data: [u8]) -> Option<bool> {
+/// Hands over what the first thread has. Much is still to be read then, so what it lacks for plain text is made now.
+fn Sketch.lend(mut s: Sketch, r: perl.Regex) -> Lent {
+    if r.source is .None { return Lent {} }
+    let l: Lent = Lent { narrow: std.mem.replace(mut s.narrow.own, .None), wide: std.mem.replace(mut s.wide.own, .None), paces: [s.narrow.pace, s.wide.pace] }
+    if l.narrow is .None { l.narrow = .Some(make(r, false)) }
+    s.narrow.lent = l.narrow is .Some(_)
+    s.wide.lent = l.wide is .Some(_)
+    l
+}
+
+/// Which side is for `data`, with what that needs. None if it can't say anything.
+priv fn Sketch.ready(mut s: Sketch, r: perl.Regex, lent: Option<Lent>, data: [u8]) -> Option<bool> {
     s.read += data.len
-    if s.read < SMALL || r.source is .None { return .None }
-    if !s.narrow.made && !s.wide.made && r.choosy {
+    if s.read < SMALL && lent is .None || r.source is .None { return .None }
+    if !s.looked && r.choosy {
         let p: Place = NOWHERE
         for b in 0..256u32 { if r.first[b.to_u64()] { p.add(b) } }
         if p.chance() < SELDOM { s.first = .Some(aim_probe(p, 0)) }
     }
+    if !s.looked { s.shapes = aims(r) }
+    s.looked = true
     let wide: bool = std.bytes.find_non_ascii(data, 0, data.len) < data.len
-    if wide {
-        if !s.wide.made { s.wide.make(r, true) }
-        if s.wide.idle || r.utf && !std.bytes.is_valid_utf8(data) { return .None }
-    } else {
-        if !s.narrow.made { s.narrow.make(r, false) }
-        if s.narrow.idle { return .None }
+    let side: Side = if wide { std.mem.replace(mut s.wide, Side {}) } else { std.mem.replace(mut s.narrow, Side {}) }
+    if !side.lent && side.own is .None {
+        if lent is .Some(l) {
+            side.lent = if wide { l.wide is .Some(_) } else { l.narrow is .Some(_) }
+            if side.lent { side.pace = l.paces[if wide { 1u64 } else { 0u64 }] }
+        }
+        if !side.lent { side.own = .Some(make(r, wide)) }
     }
+    if wide { s.wide = move side } else { s.narrow = move side }
     .Some(wide)
 }
 
@@ -78,41 +109,84 @@ priv fn nanoseconds() -> u64 needs { textlib.Sys } {
 priv fn line_end(data: [u8], at: u64) -> u64 { if at >= data.len { data.len } else { std.num.min(std.bytes.find_byte(data, at, data.len, '\n') + 1, data.len) } }
 
 /// The lines of `data` with a match, or with `counting` only how many. Up to the first line that is too much.
-fn MatchWork.perl_block(mut w: MatchWork, r: perl.Regex, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
-    let wide: bool = match w.sketch.ready(r, data) { .Some(x) => x, .None => return w.perl_lines(r, data, 0, most, mut out) }
-    let s: Side = if wide { std.mem.take(mut w.sketch.wide) } else { std.mem.take(mut w.sketch.narrow) }
-    let n: u64 = s.block(mut w, r, data, most, counting, mut out)
-    if wide { w.sketch.wide = move s } else { w.sketch.narrow = move s }
+fn MatchWork.perl_block(mut w: MatchWork, r: perl.Regex, lent: Option<Lent>, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
+    let wide: bool = match w.sketch.ready(r, lent, data) { .Some(x) => x, .None => return w.perl_lines(r, data, 0, most, mut out) }
+    if wide && r.utf {
+        let bad: u64 = if std.bytes.is_valid_utf8(data) { data.len } else { perl.broken(data) }
+        if bad < data.len { return w.around_broken(r, lent, data, bad, most, counting, mut out) }
+    }
+    let pace: Pace = if wide { w.sketch.wide.pace } else { w.sketch.narrow.pace }
+    let own: Option<Made> = if wide { std.mem.replace(mut w.sketch.wide.own, .None) } else { std.mem.replace(mut w.sketch.narrow.own, .None) }
+    let n: u64 = match own {
+        .Some(m) => m.block(mut w, mut pace, r, data, most, counting, mut out),
+        .None => match lent {
+            .Some(l) => match (if wide { l.wide } else { l.narrow }) { .Some(m) => m.block(mut w, mut pace, r, data, most, counting, mut out), .None => 0 },
+            .None => 0,
+        },
+    }
+    if wide { w.sketch.wide.own = move own; w.sketch.wide.pace = pace } else { w.sketch.narrow.own = move own; w.sketch.narrow.pace = pace }
     n
 }
 
-priv fn Side.block(mut s: Side, mut w: MatchWork, r: perl.Regex, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
-    if s.never { return 0 }
+/// The same for a block with a broken character, the first at `bad`. Only lines with one have to go without the engine.
+priv fn MatchWork.around_broken(mut w: MatchWork, r: perl.Regex, lent: Option<Lent>, data: [u8], bad: u64, most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
+    let n: u64 = 0
+    let at: u64 = 0
+    let next: u64 = bad
+    while at < data.len {
+        let from: u64 = if next == data.len { next } else { match std.bytes.rfind_byte(data[at..next], '\n') { .Some(k) => at + k + 1, .None => at } }
+        if from > at {
+            if from - at < LITTLE { n += w.perl_lines(r, data[..from], at, most, mut out) } else {
+                // It holds no other such character, so this goes no deeper.
+                let part: Vec<Hit> = []
+                n += w.perl_block(r, lent, data[at..from], match most { .Some(k) => .Some(k - out.len()), .None => .None }, counting, mut part)
+                for h in part { out.push(Hit { from: h.from + at, to: h.to + at }) }
+            }
+        }
+        if w.trouble != 0 || from == data.len { return n }
+        if most is .Some(k) { if out.len() >= k { return n } }
+        let to: u64 = line_end(data, next)
+        n += w.perl_lines(r, data[..to], from, most, mut out)
+        if w.trouble != 0 { return n }
+        if most is .Some(k) { if out.len() >= k { return n } }
+        at = to
+        next = at + if std.bytes.is_valid_utf8(data[at..]) { data.len - at } else { perl.broken(data[at..]) }
+    }
+    n
+}
+
+/// Less than this is not worth a call of the engine.
+priv const LITTLE: u64 = 1024
+
+priv fn Made.block(m: Made, mut w: MatchWork, mut s: Pace, r: perl.Regex, data: [u8], most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 needs { textlib.Sys } {
+    if m.idle { return w.perl_lines(r, data, 0, most, mut out) }
+    if m.never { return 0 }
     s.blocks += 1
     let at: u64 = 0
     let n: u64 = 0
     if s.blocks == s.next {
         // What is faster depends on the text, so that is tried now and then.
         s.next *= 2
-        for way in 0..2u64 {
+        for way in 0..2 + w.sketch.shapes.len() {
             let to: u64 = line_end(data, at + SAMPLE)
             let from: u64 = nanoseconds()
-            n += s.piece(mut w, r, data, at, to, way == 1, most, counting, mut out)
+            n += m.piece(mut w, r, data, at, to, way, most, counting, mut out)
             s.time[way] += nanoseconds() - from
             s.size[way] += to - at
             at = to
             if w.trouble != 0 || at == data.len { return n }
             if most is .Some(k) { if out.len() >= k { return n } }
         }
-        s.engine = s.time[1] * 1024 / s.size[1] <= s.time[0] * 1024 / s.size[0]
+        s.way = 0
+        for way in 1..4u64 { if s.size[way] > 0 && s.time[way] * 1024 / s.size[way] <= s.time[s.way] * 1024 / s.size[s.way] { s.way = way } }
     }
-    n + s.piece(mut w, r, data, at, data.len, s.engine, most, counting, mut out)
+    n + m.piece(mut w, r, data, at, data.len, s.way, most, counting, mut out)
 }
 
-priv fn Side.piece(s: Side, mut w: MatchWork, r: perl.Regex, whole: [u8], at: u64, end: u64, engine: bool, most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 {
-    if !engine {
+priv fn Made.piece(s: Made, mut w: MatchWork, r: perl.Regex, whole: [u8], at: u64, end: u64, way: u64, most: Option<u64>, counting: bool, mut out: Vec<Hit>) -> u64 {
+    if way != 1 {
         w.perl.clean = true
-        let n: u64 = w.perl_lines(r, whole[..end], at, most, mut out)
+        let n: u64 = if way > 1 { w.shape_lines(r, way - 2, whole[..end], at, most, mut out) } else { w.perl_lines(r, whole[..end], at, most, mut out) }
         w.perl.clean = false
         return n
     }
@@ -129,6 +203,92 @@ priv fn Side.piece(s: Side, mut w: MatchWork, r: perl.Regex, whole: [u8], at: u6
         n += 1
         out.push(Hit { from: at + from, to: at + to })
         if most is .Some(k) { if out.len() >= k { return n } }
+    }
+    n
+}
+
+/// The two rarest places of a shape, which are looked for, and all of them.
+pub struct Aim { first: bool, a: Probe, b: Probe, places: Vec<Place> }
+
+priv fn aims(r: perl.Regex) -> Vec<Aim> {
+    let often: Vec<f64> = []
+    for c in 0..128u32 { let p: Place = NOWHERE; p.add(c); often.push(p.chance()) }
+    let out: Vec<Aim> = []
+    for (row, first) in r.shapes(often) { out.push(aim(row, first)) }
+    out
+}
+
+priv fn aim(row: Vec<[bool; 128]>, first: bool) -> Aim {
+    let places: Vec<Place> = []
+    for x in row { let p: Place = NOWHERE; for c in 0..128u32 { if x[c.to_u64()] { p.add(c) } }; places.push(p) }
+    let (i, j) = (0u64, 1u64)
+    if places[j].chance() < places[i].chance() { i = 1; j = 0 }
+    for k in 2..places.len() {
+        let c: f64 = places[k].chance()
+        if c < places[i].chance() { j = i; i = k } else if c < places[j].chance() { j = k }
+    }
+    Aim { first, a: aim_probe(places[i], i.to_u32()), b: aim_probe(places[j], j.to_u32()), places }
+}
+
+/// The first place from `from` on where the shape fits, or the end.
+priv fn Aim.next(s: Aim, d: [u8], from: u64) -> u64 {
+    let at: u64 = from
+    let most: u64 = s.places.len()
+    while at + 64 <= d.len {
+        let m: u32 = s.a.bits(d, at + s.a.at.to_u64())
+        if m != 0u32 { m = m & s.b.bits(d, at + s.b.at.to_u64()) }
+        while m != 0u32 {
+            let i: u64 = at + m.trailing_zeros().to_u64()
+            if s.fits(d, i) { return i }
+            m = m & (m - 1u32)
+        }
+        at += 32
+    }
+    while at + most <= d.len { if s.fits(d, at) { return at }; at += 1 }
+    d.len
+}
+
+priv fn Aim.fits(s: Aim, d: [u8], at: u64) -> bool {
+    if at + s.places.len() > d.len { return false }
+    for k in 0..s.places.len() { if !s.places[k].has(d[at + k].to_u64()) { return false } }
+    true
+}
+
+/// The lines from `at` on, tried only where the shape is.
+fn MatchWork.shape_lines(mut w: MatchWork, r: perl.Regex, which: u64, data: [u8], from: u64, most: Option<u64>, mut out: Vec<Hit>) -> u64 {
+    let s: Aim = w.sketch.shapes[which].clone()
+    let at: u64 = from
+    let n: u64 = 0
+    w.perl.brief = true
+    defer w.perl.brief = false
+    while at < data.len {
+        let i: u64 = s.next(data, at)
+        if i >= data.len { return n }
+        let begin: u64 = match std.bytes.rfind_byte(data[at..i], '\n') { .Some(k) => at + k + 1, .None => at }
+        let nl: u64 = std.bytes.find_byte(data, i, data.len, '\n')
+        let found: bool = false
+        if s.first {
+            let anew: bool = true
+            while i < nl {
+                match r.begins_at(mut w.perl, data[begin..nl], i - begin, anew) {
+                    .None => {}
+                    .At { .. } => { found = true; break }
+                    .Steps => { w.trouble = 1; return n }
+                    .Memory => { w.trouble = 2; return n }
+                }
+                anew = false
+                i = s.next(data[..nl], i + 1)
+            }
+        } else {
+            found = w.perl_find(r, data[begin..nl], 0) is .Some(_)
+            if w.trouble != 0 { return n }
+        }
+        if found {
+            n += 1
+            out.push(Hit { from: begin, to: nl + 1 })
+            if most is .Some(k) { if out.len() >= k { return n } }
+        }
+        at = nl + 1
     }
     n
 }

@@ -1,0 +1,122 @@
+/// Dead ends. Where a way through the pattern failed from one place of the text, it fails from there every time, unless
+/// something that is read further on has changed: what a group took, how often a loop went round, where a look around
+/// began, or where a call goes back to. So once a search takes long, those are remembered and not tried again. Each counts for as many steps as it took,
+/// so that the limit on steps ends the same searches as without this.
+namespace perl
+
+/// From so many steps on.
+priv const LONG: u64 = 400
+
+/// After so many tries it is seen whether that helps.
+priv const ROUND: u64 = 8192
+
+@derive(Copy)
+priv struct End { age: u32 = 0, pc: u32 = 0, pos: u32 = 0, steps: u32 = 0, rest: u64 = 0 }
+
+/// A way that is being tried: it has failed when the stack is down to `base` again.
+@derive(Copy)
+priv struct Try { base: u64, pc: u32, pos: u32, rest: u64, steps: u64 }
+
+pub struct Dead {
+    /// Only then the rest is used.
+    on: bool = false
+    /// When to begin.
+    from: u64 = LONG
+    age: u32 = 0
+    ends: Vec<End> = []
+    tries: Vec<Try> = []
+    tried: u64 = 0
+    met: u64 = 0
+}
+
+/// Which slots are read where something goes on: those whose value counts, and those for which only counts whether they
+/// are the present place. That is so for the beginning of a round, which is only compared with places further on.
+fn Regex.read_slots(mut r: Regex) {
+    let add: Vec<u32> = []
+    for op in r.ops {
+        match op.k {
+            .Ref | .WhenSet | .Scan => { for g in r.lists[op.a.to_u64()] { add.push(S_GROUPS + g * 2); add.push(S_GROUPS + g * 2 + 1) } }
+            .Loop => { add.push(op.a); r.rounds.push(r.loops[op.b.to_u64()].mark) }
+            .Same => r.rounds.push(op.a),
+            .There | .Come | .Script | .Hide | .Show => add.push(op.a),
+            .Return | .Copy => add.push(op.b),
+            .Unscan => { add.push(op.a); add.push(op.b) }
+            _ => {}
+        }
+        if op.k is .Scan | .Hide { add.push(S_TOP.to_u32()) }
+    }
+    for x in add { if !r.reads.contains(x) { r.reads.push(x) } }
+    // More rounds than bits: then none is told apart from another by this.
+    r.memory = !r.verbs && r.rounds.len() <= 64 && r.reads.len() <= 64
+}
+
+/// For a new text, or a new beginning in it.
+fn Dead.renew(mut m: Dead) { m.on = false; m.from = LONG; m.tried = 0; m.met = 0 }
+
+/// Begins, when the search took `steps` so far.
+fn Dead.begin(mut m: Dead, steps: u64, len: u64) {
+    if m.on || steps < m.from { return }
+    m.on = true
+    m.age = if m.age > 4_000_000_000 { 1 } else { m.age + 1 }
+    let size: u64 = 4096
+    while size < len * 4 && size < 262144 { size *= 2 }
+    if m.ends.len() < size || m.age == 1 { m.ends = Vec.filled(size, End {}) }
+    m.tries.clear()
+}
+
+@overflow(wrap)
+priv fn mixed(h: u64, v: u64) -> u64 { let x: u64 = (h ^ v) * 0x9E37_79B9_7F4A_7C15; x ^ (x >> 29) }
+
+@overflow(wrap)
+priv fn Dead.place(m: Dead, pc: u32, pos: u32, rest: u64) -> u64 { (mixed(mixed(rest, pc.to_u64()), pos.to_u64()) >> 20) & (m.ends.len() - 1) }
+
+/// What a call that goes on at `next` afterwards adds to that. The slots are put back then.
+fn Work.way_back(w: Work, r: Regex, next: u64) -> u64 {
+    let f: i64 = w.slots[S_FRAME]
+    let h: u64 = mixed(if f >= 0 { w.frames[f.to_u64()].rest } else { 1 }, next)
+    for x in r.reads { h = mixed(h, (w.slots[x.to_u64()] + 1).to_u64()) }
+    for x in r.rounds { h = mixed(h, (w.slots[x.to_u64()] + 1).to_u64()) }
+    h
+}
+
+/// Whether going on with operation `pc` at `pos` is a dead end. If that isn't known it is tried now, with `base` ways
+/// left for when it fails.
+fn Work.is_dead(mut w: Work, r: Regex, pc: u64, pos: u64, base: u64) -> bool {
+    let rest: u64 = 0
+    for k in 0..r.rounds.len() { if w.slots[r.rounds[k].to_u64()] == pos.to_i64() { rest |= 1u64 << k } }
+    for x in r.reads { rest = mixed(rest, (w.slots[x.to_u64()] + 1).to_u64()) }
+    if w.slots[S_FRAME] >= 0 { rest = mixed(rest, w.frames[w.slots[S_FRAME].to_u64()].rest) }
+    let (p, q) = (pc.to_u32(), pos.to_u32())
+    let e: End = w.dead.ends[w.dead.place(p, q, rest)]
+    w.dead.tried += 1
+    if e.age == w.dead.age && e.pc == p && e.pos == q && e.rest == rest {
+        w.steps += e.steps.to_u64()
+        w.dead.met += 1
+        return true
+    }
+    if w.dead.tried >= ROUND {
+        // Where nothing comes twice it only costs.
+        if w.dead.met * 16 < w.dead.tried { w.dead.on = false; w.dead.from = w.steps * 4 }
+        w.dead.tried = 0
+        w.dead.met = 0
+        if !w.dead.on { w.dead.tries.clear(); return false }
+    }
+    w.dead.tries.push(Try { base, pc: p, pos: q, rest, steps: w.steps })
+    false
+}
+
+/// Keeps what has failed, now that `left` ways are left.
+fn Work.bury(mut w: Work, left: u64) {
+    while w.dead.tries.len() > 0 {
+        let t: Try = w.dead.tries[w.dead.tries.len() - 1]
+        if t.base < left { return }
+        w.dead.tries.truncate(w.dead.tries.len() - 1)
+        if t.base == left {
+            let at: u64 = w.dead.place(t.pc, t.pos, t.rest)
+            w.dead.ends[at] = End { age: w.dead.age, pc: t.pc, pos: t.pos, steps: std.num.min(w.steps - t.steps, 0xffff_ffff).to_u32(), rest: t.rest }
+        }
+    }
+}
+
+/// Forgets tries that came to an end another way: nobody goes back into what has been cut off.
+fn Work.drop_tries(mut w: Work, height: u64) { while w.dead.tries.len() > 0 && w.dead.tries[w.dead.tries.len() - 1].base > height { w.dead.tries.truncate(w.dead.tries.len() - 1) } }

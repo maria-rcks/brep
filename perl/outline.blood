@@ -58,6 +58,64 @@ pub fn Regex.outline(r: Regex, wide: bool) -> Option<Outline> {
     .None
 }
 
+/// Characters that stand next to each other in every match, each by the ASCII ones that may be there: the two rarest
+/// rows by `often`. The flag says whether a match begins with it. What is rare in most texts may be in every line of one.
+pub fn Regex.shapes(r: Regex, often: [f64]) -> Vec<(Vec<[bool; 128]>, bool)> {
+    let s: Shape = Shape {}
+    if r.source is .Some(source) { r.shape_of(source.pattern, source.root, mut s, 0); s.cut() }
+    let out: Vec<(Vec<[bool; 128]>, bool)> = []
+    let taken: u64 = s.done.len()
+    for _ in 0..2u64 {
+        let best: u64 = s.done.len()
+        let least: f64 = 1.0
+        for k in 0..s.done.len() {
+            if k == taken { continue }
+            let p: f64 = 1.0
+            for x in s.done[k].0 { let sum: f64 = 0.0; for c in 0..128u64 { if x[c] { sum += often[c] } }; p = p * sum }
+            if p < least { least = p; best = k }
+        }
+        if best == s.done.len() { break }
+        out.push((s.done[best].0.clone(), s.done[best].1))
+        taken = best
+    }
+    out
+}
+
+priv struct Shape { row: Vec<[bool; 128]> = [], first: bool = true, done: Vec<(Vec<[bool; 128]>, bool)> = [] }
+
+/// Something of any length stands here.
+priv fn Shape.cut(mut s: Shape) {
+    if s.row.len() > 1 { s.done.push((std.mem.take(mut s.row), s.first)) }
+    s.row.clear()
+    s.first = false
+}
+
+priv fn Regex.shape_of(r: Regex, p: Pattern, n: u32, mut s: Shape, depth: u64) {
+    if depth > 100 { s.cut(); return }
+    match p.nodes[n.to_u64()] {
+        .List { of } => for k in of { r.shape_of(p, k, mut s, depth + 1) },
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => r.shape_of(p, of, mut s, depth + 1),
+        .Empty | .Keep | .Edge { .. } | .Look { .. } => {}
+        .Repeat { of, low, high, .. } => {
+            let one: Option<Ones> = r.ones_of(p, of)
+            if low == 0 || one is .None { s.cut(); return }
+            for _ in 0..std.num.min(low, 32) { r.shape_of(p, of, mut s, depth + 1) }
+            if high != low || low > 32 {
+                // What comes behind is next to the last ones of them.
+                let tail: Vec<[bool; 128]> = []
+                if one is .Some(o) { if o.high.len() == 0 { for _ in 0..std.num.min(low, 4) { tail.push(o.has) } } }
+                s.cut()
+                s.row = move tail
+            }
+        }
+        _ => {
+            // Past ASCII one character is several bytes.
+            if r.ones_of(p, n) is .Some(o) { if o.high.len() == 0 { s.row.push(o.has); if s.row.len() == 32 { s.cut() }; return } }
+            s.cut()
+        }
+    }
+}
+
 /// The pattern as it was read.
 pub struct Source { pattern: Pattern, root: u32 }
 

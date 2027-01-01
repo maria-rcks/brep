@@ -29,6 +29,7 @@ pub struct Matching {
     perl: Option<perl.Regex> = .None
     /// Whether its outline may choose the lines.
     sketched: bool = false
+    lent: Option<Lent> = .None
     /// What chooses the lines where GNU grep reads the pattern in two ways.
     odd: Option<Odd> = .None
 }
@@ -149,8 +150,8 @@ fn MatchWork.perl_lines(mut w: MatchWork, r: perl.Regex, data: [u8], from: u64, 
     w.perl.brief = true
     defer w.perl.brief = false
     while at < data.len {
-        if r.must.len() > 0 {
-            let i: u64 = std.bytes.find(data, at, data.len, r.must)
+        if r.near.len() > 0 {
+            let i: u64 = std.bytes.find(data, at, data.len, r.near)
             if i == data.len { return n }
             at = match std.bytes.rfind_byte(data[at..i], '\n') { .Some(k) => at + k + 1, .None => at }
         } else if w.sketch.first is .Some(p) {
@@ -182,8 +183,9 @@ pub fn Matching.count_nothing(m: Matching, data: [u8], mut lines: u64) -> bool {
     if m.plan is .Some(p) { p.count_nothing(data, mut lines) } else { false }
 }
 
-/// Builds the engine now, for threads to share.
-pub fn Matching.build(mut m: Matching) {
+/// Builds the engine now, for threads to share. `w` is from the thread that began.
+pub fn Matching.build(mut m: Matching, mut w: MatchWork) {
+    if m.sketched && m.lent is .None && m.perl is .Some(r) { m.lent = .Some(w.sketch.lend(r)) }
     if m.exact_only || m.lines is .Some(_) || m.perl is .Some(_) { return }
     if m.engine is .None { m.engine = try { .Some(bgrep.Engine.new(m.options)?) } catch { regex.Refused { .. } => .None } }
 }
@@ -323,7 +325,7 @@ pub fn Matching.lines_into(m: Matching, mut w: MatchWork, data: [u8], most: Opti
     out.clear()
     if m.lines is .Some(l) { return l.find(data, most, mut out) }
     if m.perl is .Some(r) {
-        let _ = if m.sketched { w.perl_block(r, data, most, false, mut out) } else { w.perl_lines(r, data, 0, most, mut out) }
+        let _ = if m.sketched { w.perl_block(r, m.lent, data, most, false, mut out) } else { w.perl_lines(r, data, 0, most, mut out) }
         return
     }
     if m.odd is .Some(o) { return w.odd_lines(m, o, data, most, mut out) }
@@ -404,7 +406,7 @@ priv fn MatchWork.scan(w: MatchWork, m: Matching, choice: Choice, data: [u8], mo
 /// How many lines of `data` match.
 pub fn Matching.count(m: Matching, mut w: MatchWork, data: [u8]) -> u64 needs { textlib.Sys, std.os.Libc } {
     if m.every && m.lines is .None { return std.bytes.count_byte(data, '\n') }
-    if m.sketched && m.perl is .Some(r) { let out: Vec<Hit> = []; return w.perl_block(r, data, .None, true, mut out) }
+    if m.sketched && m.perl is .Some(r) { let out: Vec<Hit> = []; return w.perl_block(r, m.lent, data, .None, true, mut out) }
     if m.lines is .Some(_) || m.perl is .Some(_) || m.engine is .None && w.engine is .None && w.spent + data.len < SMALL { return m.lines(mut w, data, .None).len() }
     let choice: Choice = w.ready(m, m.choose(data), false, data.len)
     if choice is .Exact { return m.lines(mut w, data, .None).len() }

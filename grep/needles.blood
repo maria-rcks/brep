@@ -133,7 +133,7 @@ fn Place.add(mut p: Place, byte: u32) {
     if byte < 64u32 { p.a = p.a | bit } else if byte < 128u32 { p.b = p.b | bit } else if byte < 192u32 { p.c = p.c | bit } else { p.d = p.d | bit }
 }
 
-priv fn Place.has(p: Place, byte: u64) -> bool {
+fn Place.has(p: Place, byte: u64) -> bool {
     let part: u64 = if byte < 64 { p.a } else if byte < 128 { p.b } else if byte < 192 { p.c } else { p.d }
     (part >> (byte % 64)) & 1 == 1
 }

@@ -68,6 +68,8 @@ pub struct Regex {
     fixed: bool = false
     /// Bytes that every match holds.
     pub must: Vec<u8> = []
+    /// Bytes that every line with a match holds: those, or longer ones that it only looks at.
+    pub near: Vec<u8> = []
     /// The run that every match begins with, when it takes one character or more: where it stands, and whether a byte
     /// that the run can't take has to follow.
     lead: Option<(u64, u16)> = .None
@@ -100,6 +102,10 @@ pub struct Regex {
     leaps: Vec<u64> = []
     deep: u32 = 0
     plain_ends: bool = false
+    /// For [[Work.is_dead]]: the slots that count, those that mark rounds, and whether dead ends can be told at all.
+    reads: Vec<u32> = []
+    rounds: Vec<u32> = []
+    memory: bool = false
     /// For [[Regex.outline]], unless it has verbs.
     source: Option<Source> = .None
     /// Whether a run gives nothing back where PCRE2 thinks that what follows can't be in it.
@@ -153,6 +159,7 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
     }
     for (at, g) in r.calls { for (x, to) in r.entries { if x == g { r.ops[at.to_u64()].b = to } } }
     r.look_behind_runs()
+    r.read_slots()
     if r.verbs && p.first_unit(root, cased) is .Known(b, fold) {
         // PCRE2 looks past verbs for the first character that has to be there.
         r.first[b.to_u64()] = true
@@ -184,8 +191,9 @@ pub fn compile(d: [u8], fold: bool, utf: bool, whole_line: bool, minor: u32) -> 
             if l.len() == 1 && S_GROUPS + l[0] * 2 == r.ops[2].b { r.again = r.ops[3].b.to_u64() }
         }
     }
-    let (must, last) = p.needed(root, utf, cased)
-    if !p.accepts { r.must = must; r.last = last }
+    let (must, last) = p.needed(root, utf, cased, false)
+    let (near, _) = p.needed(root, utf, cased, true)
+    if !p.accepts { r.must = must; r.last = last; r.near = near }
     if r.verbs {
         // Where a search begins, and that it does so everywhere, can be seen then.
         r.lead = .None
@@ -745,11 +753,11 @@ priv fn Pattern.spreads(p: Pattern, n: u32) -> bool {
 }
 
 /// The longest text that has to be in every match, and the last one.
-priv fn Pattern.needed(p: Pattern, n: u32, utf: bool, cased: bool) -> (Vec<u8>, Vec<u8>) {
+priv fn Pattern.needed(p: Pattern, n: u32, utf: bool, cased: bool, looks: bool) -> (Vec<u8>, Vec<u8>) {
     let best: Vec<u8> = []
     let last: Vec<u8> = []
     let row: Vec<u8> = []
-    p.gather(n, utf, cased, mut row, mut best, mut last)
+    p.gather(n, utf, cased, looks, mut row, mut best, mut last)
     keep_best(mut row, mut best, mut last)
     if same(best, last) { last.clear() }
     (move best, move last)
@@ -762,16 +770,22 @@ priv fn keep_best(mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
     row.clear()
 }
 
-priv fn Pattern.gather(p: Pattern, n: u32, utf: bool, cased: bool, mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
+priv fn Pattern.gather(p: Pattern, n: u32, utf: bool, cased: bool, looks: bool, mut row: Vec<u8>, mut best: Vec<u8>, mut last: Vec<u8>) {
     match p.nodes[n.to_u64()] {
         .Char { c, fold } => { if !fold || lone(c, cased) { push_char(mut row, c, utf); return } }
-        .List { of } => { for k in of { p.gather(k, utf, cased, mut row, mut best, mut last) }; return }
-        .Group { of, .. } | .Plain { of } | .Atomic { of } => { p.gather(of, utf, cased, mut row, mut best, mut last); return }
-        .Edge { .. } | .Look { .. } | .Keep | .Empty => return,
+        .List { of } => { for k in of { p.gather(k, utf, cased, looks, mut row, mut best, mut last) }; return }
+        .Group { of, .. } | .Plain { of } | .Atomic { of } => { p.gather(of, utf, cased, looks, mut row, mut best, mut last); return }
+        .Look { of, not, .. } => {
+            if not || !looks { return }
+            // What it looks at is in the line too, but not beside what stands around it here.
+            keep_best(mut row, mut best, mut last)
+            p.gather(of, utf, cased, looks, mut row, mut best, mut last)
+        }
+        .Edge { .. } | .Keep | .Empty => return,
         .Repeat { of, low, .. } => {
             if low > 0 {
                 keep_best(mut row, mut best, mut last)
-                p.gather(of, utf, cased, mut row, mut best, mut last)
+                p.gather(of, utf, cased, looks, mut row, mut best, mut last)
             }
         }
         _ => {}
@@ -793,7 +807,8 @@ priv const VERB: u32 = 0xffff_fffb
 priv const NAME: u32 = 0xffff_fffa
 
 @derive(Copy)
-priv struct Frame { ret: u32, below: i64, group: u32 }
+/// `rest` is for [[Work.is_dead]]: where all the calls go back to, and with what.
+priv struct Frame { ret: u32, below: i64, group: u32, rest: u64 = 0, pos: u64 = 0 }
 
 pub struct Work {
     slots: Vec<i64> = []
@@ -820,6 +835,7 @@ pub struct Work {
     pub clean: bool = false
     /// Whether it only matters that there is a match, not where it ends.
     pub brief: bool = false
+    dead: Dead = Dead {}
 }
 
 pub enum Found {

@@ -40,6 +40,7 @@ priv fn Work.undo(mut w: Work, x: Later) {
 
 /// Forgets the ways above `height`, but not the values to put back.
 priv fn Work.cut(mut w: Work, height: u64) {
+    if w.dead.on { w.drop_tries(height) }
     let k: u64 = height
     for i in height..w.stack.len() { let x: Later = w.stack[i]; if x.slot < NAME { w.stack[k] = x; k += 1 } }
     w.stack.truncate(k)
@@ -58,6 +59,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
     w.stack.clear()
     w.frames.clear()
     w.saved.clear()
+    w.dead.tries.clear()
     for i in 0..w.slots.len() { w.slots[i] = -1 }
     w.slots[S_KEEP] = start.to_i64()
     w.slots[S_COUNT] = 0
@@ -143,6 +145,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
             .Return => { s = w.slots[op.b.to_u64()].to_u64(); w.cut(w.slots[op.a.to_u64()].to_u64()) }
             .Refuse => {
                 let h: u64 = w.slots[op.a.to_u64()].to_u64()
+                if w.dead.on { w.drop_tries(h) }
                 while w.stack.len() > h {
                     let x: Later = w.stack[w.stack.len() - 1]
                     w.stack.truncate(w.stack.len() - 1)
@@ -253,8 +256,11 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
             }
             .Call => {
                 if w.frames.len() >= MOST_FRAMES || w.saved.len() > MOST_LATER { return .Steps }
+                // It copies all slots, and without this a pattern could call itself for very long and never go back.
+                w.steps += 4
+                if w.steps > MOST_STEPS || w.is_endless(r, op.a, s) { return .Steps }
                 let n: i64 = w.frames.len().to_i64()
-                w.frames.push(Frame { ret: next.to_u32(), below: w.slots[S_FRAME], group: op.a })
+                w.frames.push(Frame { ret: next.to_u32(), below: w.slots[S_FRAME], group: op.a, rest: if r.memory { w.way_back(r, next) } else { 0 }, pos: s })
                 for i in 0..w.slots.len() { w.saved.push(w.slots[i]) }
                 w.set(S_FRAME.to_u32(), n)
                 w.set(S_COUNT.to_u32(), n + 1)
@@ -275,16 +281,19 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
         // Back to the last thing that can be done in another way.
         loop {
             let n: u64 = w.stack.len()
+            if w.dead.on { w.bury(n) }
             if n == 0 { return .None }
             let x: Later = w.stack[n - 1]
             if x.slot < NAME { w.stack.truncate(n - 1); w.undo(x); continue }
             if r.hides { d = whole[..w.slots[S_TOP].to_u64()] }
             w.steps += 1
             if w.steps > MOST_STEPS { return .Steps }
+            if r.memory && !w.dead.on { w.dead.begin(w.steps, whole.len) }
             if x.slot == WAY {
                 w.stack.truncate(n - 1)
                 s = x.pos
                 pc = x.pc.to_u64()
+                if w.dead.on && w.is_dead(r, pc, s, n - 1) { continue }
                 break
             }
             if x.slot == NAME { w.stack.truncate(n - 1); continue }
@@ -298,6 +307,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 s = x.pos + char_of(d, x.pos, utf).1
                 if x.old == 1 { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s; w.stack[n - 1].old = x.old - 1 }
                 pc = x.pc.to_u64() + 1
+                if w.dead.on && w.is_dead(r, pc, s, w.stack.len()) { continue }
                 break
             }
             let run: Op = r.ops[x.pc.to_u64()]
@@ -316,6 +326,7 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                 }
                 if s <= least { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s }
                 pc = x.pc.to_u64() + 1
+                if w.dead.on && w.is_dead(r, pc, s, w.stack.len()) { continue }
                 break
             }
             // One more for a lazy run.
@@ -326,12 +337,25 @@ priv fn Regex.run(r: Regex, mut w: Work, whole: [u8], start: u64, search: u64, b
                     s += k
                     if x.old == 1 { w.stack.truncate(n - 1) } else { w.stack[n - 1].pos = s; if x.old != FOREVER.to_i64() { w.stack[n - 1].old = x.old - 1 } }
                     pc = x.pc.to_u64() + 1
+                    if w.dead.on && w.is_dead(r, pc, s, w.stack.len()) { continue }
                     break
                 }
             }
             w.stack.truncate(n - 1)
         }
     }
+}
+
+/// Whether a group calls itself again and again at the same place. What led there will lead there again, before any other
+/// way is tried, so it never ends. Where groups taken before have a say that may change, for a few rounds at least.
+priv fn Work.is_endless(w: Work, r: Regex, group: u32, s: u64) -> bool {
+    let rounds: u64 = if r.reads.len() == 0 && !r.verbs { 2 } else { 100 }
+    let f: i64 = w.slots[S_FRAME]
+    while f >= 0 && w.frames[f.to_u64()].pos == s {
+        if w.frames[f.to_u64()].group == group { rounds -= 1; if rounds == 0 { return true } }
+        f = w.frames[f.to_u64()].below
+    }
+    false
 }
 
 /// The end of a call: where it goes on.
@@ -406,6 +430,7 @@ priv fn Regex.run_end(r: Regex, set: u32, d: [u8], at: u64) -> u64 {
 /// The first match at or behind `from` in `d`, which is right UTF-8 if the pattern cares.
 priv fn Regex.exec(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool, ends: bool) -> Found {
     w.steps = 0
+    w.dead.renew()
     w.lead_end = 0
     if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
     if r.must.len() > 0 && std.bytes.find(d, from, d.len, r.must) == d.len { return .None }
@@ -491,7 +516,7 @@ priv fn Regex.exec_verbs(r: Regex, mut w: Work, d: [u8], from: u64, begins: bool
 }
 
 /// Where the first broken character begins, or the end.
-priv fn broken(d: [u8]) -> u64 {
+pub fn broken(d: [u8]) -> u64 {
     let at: u64 = std.bytes.find_non_ascii(d, 0, d.len)
     while at < d.len {
         let k: u64 = std.bytes.utf8_step(d, at) catch { std.Malformed { .. } => return at }
@@ -521,6 +546,17 @@ pub fn Regex.search_bytes(r: Regex, mut w: Work, text: [u8], from: u64, begins: 
         p += 1
     }
     r.search_on(mut w, text, p, begins)
+}
+
+/// Whether a match begins at `start` of `line`, which has no broken character. `anew` for the first try in a line.
+pub fn Regex.begins_at(r: Regex, mut w: Work, line: [u8], start: u64, anew: bool) -> Found {
+    if anew {
+        w.steps = 0
+        w.dead.renew()
+        if w.slots.len() != r.slots.to_u64() { w.slots = Vec.filled(r.slots.to_u64(), -1) }
+    }
+    w.lead_end = 0
+    r.run(mut w, line, start, 0, true, true)
 }
 
 /// Forgets what it knows of the last text.

@@ -476,9 +476,9 @@ priv fn perl_regex(g: Given, utf8: bool) -> perl.Regex needs { std.os.Libc, text
         if g.word && !g.whole_line { one = "(?<!\\w)(?:$one)(?!\\w)" }
         try {
             let r: perl.Regex = perl.compile(std.bytes.of_str(one), g.fold, utf8, g.whole_line, 46)?
-            // The original tries every pattern on an empty line first.
+            // The original tries every pattern on an empty line first, but not as the beginning of one.
             let w: perl.Work = perl.Work {}
-            if !(r.search(mut w, b"", 0) is .Steps | .Memory) { return r }
+            if !(r.search_bytes(mut w, b"", 0, false) is .Steps | .Memory) { return r }
             why = "(standard input): exceeded PCRE's backtracking limit"
         } catch { perl.Bad { msg, .. } => { why = msg } }
     }

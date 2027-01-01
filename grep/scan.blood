@@ -283,6 +283,14 @@ priv fn fit(x: simd<u8, 32>, byte: simd<u8, 32>, fold: simd<u8, 32>, low: simd<u
     }
 }
 
+/// Which of the 32 bytes from `at` on are in it.
+@inline(always)
+@overflow(wrap)
+fn Probe.bits(p: Probe, d: [u8], at: u64) -> u32 {
+    let x: simd<u8, 32> = std.simd.u8x32.load_slice(d, at)
+    std.simd.boolx32.bitmask(if p.plain { (x | std.simd.u8x32.splat(p.fold)) == std.simd.u8x32.splat(p.byte) } else { look(x, p.low, p.high) != std.simd.u8x32.splat(0u8) })
+}
+
 /// The first place from `from` on with a byte of the probe, or close before one: it may stop at a byte too many.
 @overflow(wrap)
 fn Probe.next(p: Probe, d: [u8], from: u64) -> u64 {
